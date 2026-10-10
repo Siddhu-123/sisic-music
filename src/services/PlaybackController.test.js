@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PlaybackController, QUEUE_STORAGE_KEY } from './PlaybackController.js';
+import { MAX_FOLLOW_RATE_STEP, incomingStartPosition, phaseErrorSeconds } from './djBeatMath.js';
 
 const songs = ['a', 'b', 'c', 'd'].map(songKey => ({ songKey, track: songKey, artist: 'Artist', driveFileId: songKey }));
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
@@ -9,7 +10,9 @@ const deferred = () => { let resolve, reject; const promise = new Promise((a, b)
 class FakeAudio {
   constructor() {
     this.listeners = new Map(); this.duration = 0; this.currentTime = 0; this.paused = true; this.src = ''; this.error = null;
-    this.currentGains = [0, 0, 0, 0, 0]; this.fades = []; this.targetMotorRate = 1;
+    this.currentGains = [0, 0, 0, 0, 0]; this.fades = []; this.targetMotorRate = 1; this.pitchModifier = 1; this.rpm = 45;
+    this.pitchModifierCalls = []; this.bassCuts = []; this.seeks = []; this.ducks = [];
+    this.sweeps = []; this.echos = [];
     this.element = { readyState: 4, seeking: false, buffered: { length: 0 } };
   }
   addEventListener(type, cb) { const listeners = this.listeners.get(type) || []; listeners.push(cb); this.listeners.set(type, listeners); }
@@ -19,17 +22,24 @@ class FakeAudio {
   async play() { if (this.playGate) await this.playGate.promise; this.paused = false; this.emit('play'); }
   pause() { this.paused = true; this.emit('pause'); }
   clear() { this.src = ''; this.duration = 0; this.currentTime = 0; this.paused = true; this.emit('timeupdate'); }
-  seek(value) { this.currentTime = value; this.emit('timeupdate'); }
+  seek(value) { this.currentTime = value; this.seeks.push(value); this.emit('timeupdate'); }
   setVolume(value) { this.volume = value; }
-  setRpm() {} setPitchModifier() {} applyPreset() {} setBandGain() {}
-  ensureContext() { return {}; } setFade(value, seconds) { this.fades.push([value, seconds]); return true; }
+  setRpm(value) { this.rpm = Number(value) < 40 ? 100 / 3 : 45; }
+  setPitchModifier(value) { this.pitchModifier = value; this.pitchModifierCalls.push(value); this.targetMotorRate = (this.rpm / 45) * value; }
+  applyPreset() {} setBandGain() {}
+  ensureContext() { return {}; }
+  setFade(value, seconds, options) { this.fades.push([value, seconds, options]); return true; }
+  setBassCut(db, seconds = 0) { this.bassCuts.push([db, seconds]); return true; }
+  setDuck(db, seconds = 0) { this.ducks.push([db, seconds]); return true; }
+  setSweep(type, hz, seconds = 0) { this.sweeps.push([type, hz, seconds]); return true; }
+  setEcho(amount, delaySeconds = 0.3, feedback = 0.4) { this.echos.push([amount, delaySeconds, feedback]); return true; }
   handleVisibilityChange() {} beginScratch() {} endScratch() {} setNeedleLifted() {}
   dispose() { this.clear(); this.disposed = true; }
 }
 function fixture(t, options = {}) {
   const entries = new Map();
   const storage = { getItem: key => entries.get(key), setItem: (key, value) => entries.set(key, value) };
-  const controller = new PlaybackController({ resolveUrl: async song => song.driveFileId, createAudio: () => new FakeAudio(), storage, ...options });
+  const controller = new PlaybackController({ resolveUrl: async song => song.driveFileId, createAudio: () => new FakeAudio(), storage, sleep: async () => {}, ...options });
   controller.activate(); controller.configurePlayback({ enabled: true });
   t.after(() => controller.dispose());
   return { c: controller, storage };
@@ -275,3 +285,864 @@ test('recommendations append after manual queue and stale async responses are sa
   assert.equal(c.state.queue.some(s => s.songKey === 'rec-a'), false);
   assert.deepEqual(c.state.queue.map(s => s.songKey), ['b', 'm1', 'rec-b']);
 });
+
+test('beat-synced DJ mix matches pitch, seeks start, equal-power fades, cuts bass, and finishFade restores settings', async t => {
+  const outRhythm = { bpm: 120, firstDownbeat: 0, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8, rhythmStatus: 'ready' };
+  const inRhythm = { bpm: 125, firstDownbeat: 0, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8, rhythmStatus: 'ready' };
+  const songA = { ...songs[0], djRhythm: outRhythm };
+  const songB = { ...songs[1], djRhythm: inRhythm };
+
+  const { c } = fixture(t);
+  c.setDjModeEnabled(true);
+  c.setQueueAndPlay([songA, songB]);
+  await settle();
+
+  const outgoing = c.audio;
+  outgoing.currentTime = 10;
+
+  const plan = {
+    candidate: songB,
+    sourceSongKey: 'a',
+    transitionAtSeconds: 20,
+    crossfadeSeconds: 8,
+    beatSync: true,
+    mixBars: 4,
+    tempoRatio: 120 / 125,
+    tempoOctave: 0,
+    sourceRhythm: outRhythm,
+    candidateRhythm: inRhythm,
+  };
+  assert.equal(c.planDjTransition(plan), true);
+  await settle();
+
+  const incoming = c.standby;
+  const expectedStart = incomingStartPosition(outRhythm, 20 + 0.06 * outgoing.targetMotorRate, inRhythm, 0);
+
+  outgoing.currentTime = 20;
+  outgoing.emit('timeupdate');
+  await settle();
+
+  // (a) calls setPitchModifier(outPitch * ratio) on the incoming engine
+  assert.equal(incoming.pitchModifier, 1 * (120 / 125));
+  assert.ok(incoming.pitchModifierCalls.includes(1 * (120 / 125)));
+
+  // seeks incoming to incomingStartPosition(...)
+  assert.equal(incoming.seeks[0], expectedStart.position);
+
+  // uses curve: 'equal-power'
+  assert.ok(incoming.fades.some(([val, , opt]) => val === 1 && opt?.curve === 'equal-power'));
+  assert.ok(outgoing.fades.some(([val, , opt]) => val === 0 && opt?.curve === 'equal-power'));
+
+  // applies bass cut -30 to incoming initially
+  assert.ok(incoming.bassCuts.some(([db]) => db === -30));
+
+  // after the fade finishFade restores bass 0 and the user's pitch
+  c.finishFade();
+  assert.equal(incoming.bassCuts.at(-1)[0], 0);
+  assert.equal(outgoing.bassCuts.at(-1)[0], 0);
+  assert.equal(c.audio.pitchModifier, 1);
+});
+
+test('plan without beatSync performs no setBassCut, no pitch change and a linear fade', async t => {
+  const { c } = fixture(t);
+  c.setDjModeEnabled(true);
+  c.setQueueAndPlay(songs);
+  await settle();
+
+  const outgoing = c.audio;
+  outgoing.currentTime = 10;
+
+  const plan = {
+    candidate: songs[1],
+    sourceSongKey: 'a',
+    transitionAtSeconds: 20,
+    crossfadeSeconds: 4,
+    beatSync: false,
+  };
+  assert.equal(c.planDjTransition(plan), true);
+  await settle();
+
+  const incoming = c.standby;
+
+  outgoing.currentTime = 20;
+  outgoing.emit('timeupdate');
+  await settle();
+
+  // No setBassCut during the transition
+  assert.equal(incoming.bassCuts.length, 0);
+  assert.equal(outgoing.bassCuts.length, 0);
+
+  // No pitch change (pitch remains user setting 1)
+  assert.equal(incoming.pitchModifier, 1);
+  assert.deepEqual(incoming.pitchModifierCalls, [1]);
+
+  // Linear fade (no equal-power curve)
+  assert.ok(incoming.fades.some(([val, sec, opt]) => val === 1 && sec === 4 && (!opt || opt.curve !== 'equal-power')));
+  assert.ok(outgoing.fades.some(([val, sec, opt]) => val === 0 && sec === 4 && (!opt || opt.curve !== 'equal-power')));
+});
+
+test('planDjTransition rejects beat-synced plan whose rhythms fail hasBeatGrid by falling back to 7s clamp with beatSync false', async t => {
+  const { c } = fixture(t);
+  c.setDjModeEnabled(true);
+  c.setQueueAndPlay(songs);
+  await settle();
+
+  const badRhythm = { rhythmStatus: 'no-beats', bpm: 0 };
+  const goodRhythm = { bpm: 120, firstDownbeat: 0, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8, rhythmStatus: 'ready' };
+
+  const plan = {
+    candidate: songs[1],
+    sourceSongKey: 'a',
+    transitionAtSeconds: 20,
+    crossfadeSeconds: 16,
+    beatSync: true,
+    sourceRhythm: badRhythm,
+    candidateRhythm: goodRhythm,
+  };
+  assert.equal(c.planDjTransition(plan), true);
+  assert.equal(c.djPlan.beatSync, false);
+  assert.equal(c.djPlan.crossfadeSeconds, 7);
+});
+
+test('phase-correction seek only happens when measured error exceeds 4 ms', async t => {
+  const outRhythm = { bpm: 120, firstDownbeat: 0, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8, rhythmStatus: 'ready' };
+  const inRhythm = { bpm: 120, firstDownbeat: 0, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8, rhythmStatus: 'ready' };
+  const songA = { ...songs[0], djRhythm: outRhythm };
+  const songB = { ...songs[1], djRhythm: inRhythm };
+
+  // Subcase 1: error <= 4ms (no phase correction seek)
+  {
+    const { c } = fixture(t);
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+
+    const plan = {
+      candidate: songB,
+      sourceSongKey: 'a',
+      transitionAtSeconds: 20,
+      crossfadeSeconds: 8,
+      beatSync: true,
+      mixBars: 4,
+      tempoRatio: 1,
+      tempoOctave: 0,
+      sourceRhythm: outRhythm,
+      candidateRhythm: inRhythm,
+    };
+    assert.equal(c.planDjTransition(plan), true);
+    await settle();
+
+    const incoming = c.standby;
+    // Advancing outgoing by 0.06 aligns it with the +0.06 lookahead used to compute start position
+    const originalPlay = incoming.play.bind(incoming);
+    incoming.play = async () => {
+      outgoing.currentTime += 0.06;
+      return originalPlay();
+    };
+
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+
+    // Only 1 seek occurred (initial seek before play)
+    assert.equal(incoming.seeks.length, 1);
+  }
+
+  // Subcase 2: error > 4ms (phase correction seek occurs)
+  {
+    const { c } = fixture(t);
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+
+    const plan = {
+      candidate: songB,
+      sourceSongKey: 'a',
+      transitionAtSeconds: 20,
+      crossfadeSeconds: 8,
+      beatSync: true,
+      mixBars: 4,
+      tempoRatio: 1,
+      tempoOctave: 0,
+      sourceRhythm: outRhythm,
+      candidateRhythm: inRhythm,
+    };
+    assert.equal(c.planDjTransition(plan), true);
+    await settle();
+
+    const incoming = c.standby;
+
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+
+    // 2 seeks occurred: initial seek, then phase correction seek
+    assert.equal(incoming.seeks.length, 2);
+    // The incoming was placed for 60 ms after the outgoing's position, which it has not reached: it is
+    // 60 ms ahead, so the correction moves it back by exactly that much.
+    assert.ok(Math.abs(incoming.seeks[1] - (incoming.seeks[0] - 0.06)) < 1e-6, `expected a 60 ms step back, got ${incoming.seeks}`);
+  }
+
+  // Subcase 3: the outgoing ran 60 ms further than allowed for, so the incoming is behind: step forward.
+  {
+    const { c } = fixture(t);
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    assert.equal(c.planDjTransition({ candidate: songB, sourceSongKey: 'a', transitionAtSeconds: 20, crossfadeSeconds: 8, beatSync: true, mixBars: 4, tempoRatio: 1, tempoOctave: 0, sourceRhythm: outRhythm, candidateRhythm: inRhythm }), true);
+    await settle();
+    const incoming = c.standby;
+    const originalPlay = incoming.play.bind(incoming);
+    incoming.play = async () => { outgoing.currentTime += 0.12; return originalPlay(); };
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+    assert.equal(incoming.seeks.length, 2);
+    assert.ok(Math.abs(incoming.seeks[1] - (incoming.seeks[0] + 0.06)) < 1e-6, `expected a 60 ms step forward, got ${incoming.seeks}`);
+  }
+});
+
+test('a beat mix that is abandoned before it starts does not leave the idle engine with its bass cut', async t => {
+  const outRhythm = { bpm: 120, firstDownbeat: 0, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8, rhythmStatus: 'ready' };
+  const { c } = fixture(t);
+  c.setDjModeEnabled(true);
+  c.setQueueAndPlay([{ ...songs[0], djRhythm: outRhythm }, { ...songs[1], djRhythm: outRhythm }]);
+  await settle();
+  const outgoing = c.audio;
+  outgoing.currentTime = 10;
+  assert.equal(c.planDjTransition({ candidate: { ...songs[1], djRhythm: outRhythm }, sourceSongKey: 'a', transitionAtSeconds: 20, crossfadeSeconds: 8, beatSync: true, mixBars: 4, tempoRatio: 1, tempoOctave: 0, sourceRhythm: outRhythm, candidateRhythm: outRhythm }), true);
+  await settle();
+  const idle = c.standby;
+  idle.play = async () => { throw new Error('autoplay blocked'); };
+  outgoing.currentTime = 20;
+  outgoing.emit('timeupdate');
+  await settle();
+  assert.deepEqual(idle.bassCuts[0], [-30, 0], 'the mix did cut the incoming bass before failing');
+  c.finishFade();
+  assert.deepEqual(idle.bassCuts.at(-1), [0, 0], 'and the cut is undone for whoever uses this engine next');
+});
+
+test('the beat lock waits for real playback, then keeps measuring until the incoming is on the grid even when seeks land late', async t => {
+  const rhythm = { bpm: 120, firstDownbeat: 0, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8, rhythmStatus: 'ready' };
+  let outgoing; let incoming; let live = false; let stall = 0;
+  // A stand-in clock: sleeping advances the outgoing track, and the incoming one once it has really started.
+  const tick = seconds => {
+    outgoing.currentTime += seconds;
+    if (!live) return;
+    const lost = Math.min(stall, seconds);
+    stall -= lost;
+    incoming.currentTime += seconds - lost;
+  };
+  const { c } = fixture(t, { sleep: async ms => tick(ms / 1000) });
+  const next = { ...songs[1], djRhythm: rhythm };
+  c.setDjModeEnabled(true);
+  c.setQueueAndPlay([{ ...songs[0], djRhythm: rhythm }, next]);
+  await settle();
+  outgoing = c.audio;
+  outgoing.currentTime = 10;
+  assert.equal(c.planDjTransition({ candidate: next, sourceSongKey: 'a', transitionAtSeconds: 20, crossfadeSeconds: 8, beatSync: true, mixBars: 4, tempoRatio: 1, tempoOctave: 0, sourceRhythm: rhythm, candidateRhythm: rhythm }), true);
+  await settle();
+  incoming = c.standby;
+  const play = incoming.play.bind(incoming);
+  incoming.play = async () => { live = true; stall = 0.08; return play(); }; // play() resolves 80 ms before any sound
+  const seek = incoming.seek.bind(incoming);
+  incoming.seek = value => { seek(value); if (live) stall = 0.03; }; // every seek costs 30 ms
+  outgoing.currentTime = 20;
+  outgoing.emit('timeupdate');
+  await settle();
+  tick(0.1); // let any seek settle, then check where the incoming really is
+  const error = phaseErrorSeconds(rhythm, outgoing.currentTime, rhythm, incoming.currentTime);
+  assert.ok(Math.abs(error) <= 0.008, `expected the incoming within 8 ms of the grid, off by ${(error * 1000).toFixed(1)} ms after ${incoming.seeks.length - 1} corrections`);
+  assert.ok(incoming.seeks.length >= 3, 'more than one correction was needed');
+  assert.ok(incoming.seeks.length <= 5, 'and it converged instead of chasing');
+  assert.deepEqual(incoming.fades.at(-1).slice(0, 3), [1, 8, { curve: 'equal-power' }], 'the fade-in only starts after the lock');
+});
+
+test('after a beat mix the pitch eases home over seconds instead of jumping, and a user change stops the glide', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const { c } = fixture(t, { now: () => Date.now() });
+  c.setQueueAndPlay([songs[0]]);
+  await settle();
+  const engine = c.audio;
+  engine.pitchModifier = 1 / 1.05; // matched to a track 5% faster during the mix
+  c.beatMixPitchShifted = true;
+  c.finishFade({ glide: true });
+  assert.equal(engine.pitchModifier, 1 / 1.05, 'nothing moves at the instant the mix ends');
+  t.mock.timers.tick(1500);
+  assert.ok(engine.pitchModifier > 1 / 1.05 && engine.pitchModifier < 0.99, `partway home after 1.5 s, got ${engine.pitchModifier}`);
+  const steps = engine.pitchModifierCalls.slice(-6);
+  assert.ok(steps.every((value, i) => i === 0 || (value >= steps[i - 1] && value - steps[i - 1] < 0.01)), 'in small steps');
+  t.mock.timers.tick(6000);
+  assert.equal(engine.pitchModifier, 1, 'home after the glide');
+
+  engine.pitchModifier = 0.96;
+  c.beatMixPitchShifted = true;
+  c.finishFade({ glide: true });
+  t.mock.timers.tick(1000);
+  c.setPitchModifier(1.04);
+  t.mock.timers.tick(7000);
+  assert.equal(engine.pitchModifier, 1.04, 'the listener\'s own pitch move wins');
+
+  engine.pitchModifier = 0.96;
+  c.beatMixPitchShifted = true;
+  c.finishFade();
+  assert.equal(engine.pitchModifier, 1.04, 'an abrupt end (scratch, skip) restores at once');
+});
+
+function createTestTimer() {
+  let cb = null;
+  const setIntervalFn = fn => { cb = fn; return 1; };
+  const clearIntervalFn = () => { cb = null; };
+  const tick = () => { if (cb) cb(); };
+  return {
+    setIntervalFn,
+    clearIntervalFn,
+    tick,
+    get registered() { return Boolean(cb); },
+  };
+}
+
+test('beat follower PLL loop wiring in PlaybackController', async t => {
+  const outBeats = [10000, ...Array(31).fill(500)];
+  const inBeats = [0, ...Array(31).fill(500)];
+  const outRhythm = {
+    bpm: 120, firstDownbeat: 10, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8,
+    rhythmStatus: 'ready', outroStart: 10, outroBars: 8,
+    outroBeats: outBeats, outroVirtual: 0, beatListVersion: 1,
+  };
+  const inRhythm = {
+    bpm: 120, firstDownbeat: 0, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8,
+    rhythmStatus: 'ready', introBars: 8, startBpm: 120,
+    introBeats: inBeats, introVirtual: 0, beatListVersion: 1,
+  };
+
+  // (a) with valid beat lists and an incoming engine whose fake currentTime runs 30 ms ahead of the desired beat,
+  // after some 100 ms ticks the requested pitch modifier is lower than the feed-forward ratio (slowing down),
+  // and the applied rates stay within MAX_FOLLOW_RATE_STEP of the feed-forward rate; with a 30 ms lag it speeds up
+  // (mutating the sign of the correction must fail a test)
+  {
+    const timer = createTestTimer();
+    const songA = { ...songs[0], djRhythm: outRhythm };
+    const songB = { ...songs[1], djRhythm: inRhythm };
+    const { c } = fixture(t, { followTimers: timer });
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    const plan = {
+      candidate: songB,
+      sourceSongKey: 'a',
+      transitionAtSeconds: 20,
+      crossfadeSeconds: 8,
+      beatSync: true,
+      mixBars: 4,
+      tempoRatio: 1,
+      tempoOctave: 0,
+      sourceRhythm: outRhythm,
+      candidateRhythm: inRhythm,
+    };
+    assert.equal(c.planDjTransition(plan), true);
+    await settle();
+
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+
+    const incoming = c.audio;
+    assert.equal(c.retiring, outgoing);
+    assert.ok(c.followLoop?.running, 'followLoop should be running');
+    assert.equal(timer.registered, true);
+
+    const feedForwardRatio = 1.0;
+    const initialOut = outgoing.currentTime;
+    const initialIn = incoming.currentTime;
+
+    // Simulate tick: outgoing advances by 0.1s, incoming runs 30 ms ahead (+0.03s) of desired beat
+    outgoing.currentTime = initialOut + 0.1;
+    incoming.currentTime = initialIn + 0.1 + 0.03;
+    timer.tick();
+
+    assert.ok(
+      incoming.pitchModifier < feedForwardRatio,
+      `expected pitch modifier to slow down (< ${feedForwardRatio}), got ${incoming.pitchModifier}`
+    );
+    assert.ok(
+      feedForwardRatio - incoming.pitchModifier <= MAX_FOLLOW_RATE_STEP + 1e-6,
+      `expected rate correction within MAX_FOLLOW_RATE_STEP, got ${feedForwardRatio - incoming.pitchModifier}`
+    );
+    const slowModifier = incoming.pitchModifier;
+
+    // Simulate tick: incoming lags 30 ms behind (-0.03s) desired beat
+    outgoing.currentTime = initialOut + 0.2;
+    incoming.currentTime = initialIn + 0.2 - 0.03;
+    timer.tick();
+
+    assert.ok(
+      incoming.pitchModifier > feedForwardRatio,
+      `expected pitch modifier to speed up (> ${feedForwardRatio}), got ${incoming.pitchModifier}`
+    );
+    assert.ok(
+      incoming.pitchModifier - feedForwardRatio <= MAX_FOLLOW_RATE_STEP + 1e-6,
+      `expected rate correction within MAX_FOLLOW_RATE_STEP, got ${incoming.pitchModifier - feedForwardRatio}`
+    );
+    assert.ok(incoming.pitchModifier > slowModifier, 'speed-up must be higher than slow-down');
+  }
+
+  // (b) an outgoing list whose tempo ramps makes the requested rate follow it beat by beat
+  {
+    const timer = createTestTimer();
+    const rampOutBeats = [10000, 500, 480, 450, 400, ...Array(27).fill(400)];
+    const rampOutRhythm = { ...outRhythm, outroBeats: rampOutBeats };
+    const songA = { ...songs[0], djRhythm: rampOutRhythm };
+    const songB = { ...songs[1], djRhythm: inRhythm };
+    const { c } = fixture(t, { followTimers: timer });
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+
+    const outgoing = c.audio;
+    outgoing.currentTime = 5;
+    assert.equal(c.planDjTransition({
+      candidate: songB,
+      sourceSongKey: 'a',
+      transitionAtSeconds: 10,
+      crossfadeSeconds: 8,
+      beatSync: true,
+      mixBars: 4,
+      tempoRatio: 1,
+      tempoOctave: 0,
+      sourceRhythm: rampOutRhythm,
+      candidateRhythm: inRhythm,
+    }), true);
+    await settle();
+
+    outgoing.currentTime = 10;
+    outgoing.emit('timeupdate');
+    await settle();
+
+    const incoming = c.audio;
+    assert.ok(c.followLoop?.running);
+
+    outgoing.currentTime = 10.6;
+    incoming.currentTime = 0.604167;
+    timer.tick();
+    const rate1 = incoming.pitchModifier;
+    const windowed = interval => {
+      const lo = Math.max(0, interval + 1 - 4);
+      const hi = Math.min(rampOutBeats.length - 1, interval + 4);
+      const beatTimes = rampOutBeats.slice(0, hi + 1).reduce((times, gap, i) => [...times, i === 0 ? gap / 1000 : times[i - 1] + gap / 1000], []);
+      return 0.5 / ((beatTimes[hi] - beatTimes[lo]) / (hi - lo));
+    };
+    assert.ok(Math.abs(rate1 - windowed(1)) < 1e-4, `expected ~${windowed(1)}, got ${rate1}`);
+
+    outgoing.currentTime = 11.1;
+    incoming.currentTime = 1.13333;
+    timer.tick();
+    const rate2 = incoming.pitchModifier;
+    assert.ok(Math.abs(rate2 - windowed(2)) < 1e-4, `expected ~${windowed(2)}, got ${rate2}`);
+    assert.ok(rate2 > rate1, 'requested rate accelerates beat by beat following outgoing tempo ramp');
+  }
+
+  // (c) without lists, or with introVirtual over 25 %, no follower loop is started and the pitch modifier stays at the constant ratio
+  {
+    const timer = createTestTimer();
+    const noListsOut = { ...outRhythm, outroBeats: null };
+    const noListsIn = { ...inRhythm, introBeats: null };
+    const songA = { ...songs[0], djRhythm: noListsOut };
+    const songB = { ...songs[1], djRhythm: noListsIn };
+    const { c } = fixture(t, { followTimers: timer });
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    assert.equal(c.planDjTransition({
+      candidate: songB,
+      sourceSongKey: 'a',
+      transitionAtSeconds: 20,
+      crossfadeSeconds: 8,
+      beatSync: true,
+      mixBars: 4,
+      tempoRatio: 1,
+      tempoOctave: 0,
+      sourceRhythm: noListsOut,
+      candidateRhythm: noListsIn,
+    }), true);
+    await settle();
+
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+
+    assert.equal(c.followLoop, null, 'no follower loop started without beat lists');
+    assert.equal(timer.registered, false);
+    assert.equal(c.audio.pitchModifier, 1, 'pitch modifier stays at constant ratio');
+  }
+  {
+    const timer = createTestTimer();
+    const highVirtualIn = { ...inRhythm, introVirtual: 9 };
+    const songA = { ...songs[0], djRhythm: outRhythm };
+    const songB = { ...songs[1], djRhythm: highVirtualIn };
+    const { c } = fixture(t, { followTimers: timer });
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    assert.equal(c.planDjTransition({
+      candidate: songB,
+      sourceSongKey: 'a',
+      transitionAtSeconds: 20,
+      crossfadeSeconds: 8,
+      beatSync: true,
+      mixBars: 4,
+      tempoRatio: 1,
+      tempoOctave: 0,
+      sourceRhythm: outRhythm,
+      candidateRhythm: highVirtualIn,
+    }), true);
+    await settle();
+
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+
+    assert.equal(c.followLoop, null, 'no follower loop started when introVirtual > 25%');
+    assert.equal(timer.registered, false);
+    assert.equal(c.audio.pitchModifier, 1, 'pitch modifier stays at constant ratio');
+  }
+
+  // (d) finishFade stops the follower loop and restores pitch as before
+  {
+    const timer = createTestTimer();
+    const songA = { ...songs[0], djRhythm: outRhythm };
+    const songB = { ...songs[1], djRhythm: inRhythm };
+    const { c } = fixture(t, { followTimers: timer });
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    assert.equal(c.planDjTransition({
+      candidate: songB,
+      sourceSongKey: 'a',
+      transitionAtSeconds: 20,
+      crossfadeSeconds: 8,
+      beatSync: true,
+      mixBars: 4,
+      tempoRatio: 1,
+      tempoOctave: 0,
+      sourceRhythm: outRhythm,
+      candidateRhythm: inRhythm,
+    }), true);
+    await settle();
+
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+
+    assert.ok(c.followLoop?.running);
+    assert.equal(timer.registered, true);
+
+    c.finishFade({ glide: false });
+    assert.equal(c.followLoop, null, 'followLoop stopped and cleared on finishFade');
+    assert.equal(timer.registered, false, 'timer cleared on finishFade');
+    assert.equal(c.audio.pitchModifier, 1, 'pitch modifier restored to state setting');
+  }
+
+  // (e) a large error (over 0.75 beat) stops following (the loop reports 'lost-lock')
+  {
+    const timer = createTestTimer();
+    const songA = { ...songs[0], djRhythm: outRhythm };
+    const songB = { ...songs[1], djRhythm: inRhythm };
+    const { c } = fixture(t, { followTimers: timer });
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    assert.equal(c.planDjTransition({
+      candidate: songB,
+      sourceSongKey: 'a',
+      transitionAtSeconds: 20,
+      crossfadeSeconds: 8,
+      beatSync: true,
+      mixBars: 4,
+      tempoRatio: 1,
+      tempoOctave: 0,
+      sourceRhythm: outRhythm,
+      candidateRhythm: inRhythm,
+    }), true);
+    await settle();
+
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+
+    const incoming = c.audio;
+    assert.ok(c.followLoop?.running);
+
+    const initialOut = outgoing.currentTime;
+    const initialIn = incoming.currentTime;
+    outgoing.currentTime = initialOut + 0.1;
+    incoming.currentTime = initialIn + 0.1 + 0.40;
+    timer.tick();
+
+    assert.equal(c.followLoop.running, false, 'loop stopped following after large error');
+    assert.equal(c.followLoop.stopReason, 'lost-lock', 'loop reported lost-lock');
+    assert.equal(timer.registered, false, 'timer was cleared on lost-lock');
+  }
+
+  // (f) setPitchModifier during a mix stops the follower
+  {
+    const timer = createTestTimer();
+    const songA = { ...songs[0], djRhythm: outRhythm };
+    const songB = { ...songs[1], djRhythm: inRhythm };
+    const { c } = fixture(t, { followTimers: timer });
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([songA, songB]);
+    await settle();
+
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    assert.equal(c.planDjTransition({
+      candidate: songB,
+      sourceSongKey: 'a',
+      transitionAtSeconds: 20,
+      crossfadeSeconds: 8,
+      beatSync: true,
+      mixBars: 4,
+      tempoRatio: 1,
+      tempoOctave: 0,
+      sourceRhythm: outRhythm,
+      candidateRhythm: inRhythm,
+    }), true);
+    await settle();
+
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+
+    assert.ok(c.followLoop?.running);
+    assert.equal(timer.registered, true);
+
+    c.setPitchModifier(1.05);
+    assert.equal(c.followLoop, null, 'setPitchModifier stops and clears followLoop');
+    assert.equal(timer.registered, false, 'timer cleared on setPitchModifier');
+    assert.equal(c.audio.pitchModifier, 1.05);
+  }
+});
+
+
+test('the beat follower only starts on lists it can trust and applies the rate the engine really plays', async t => {
+  const beats = (first, count = 32) => [first, ...Array(count - 1).fill(500)];
+  const rhythm = extra => ({ bpm: 120, firstDownbeat: 10, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8, rhythmStatus: 'ready', outroStart: 10, outroBars: 8,
+    introBars: 8, startBpm: 120, beatListVersion: 1, outroVirtual: 0, introVirtual: 0, outroBeats: beats(10000), introBeats: beats(0), ...extra });
+  const start = async ({ source = {}, incomingRhythm = {}, outRate = 1, incomingRpm = 45 } = {}) => {
+    const timer = createTestTimer();
+    const outRhythm = rhythm(source);
+    const inRhythm = rhythm(incomingRhythm);
+    const { c } = fixture(t, { followTimers: timer });
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([{ ...songs[0], djRhythm: outRhythm }, { ...songs[1], djRhythm: inRhythm }]);
+    await settle();
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    outgoing.targetMotorRate = outRate;
+    assert.equal(c.planDjTransition({ candidate: { ...songs[1], djRhythm: inRhythm }, sourceSongKey: 'a', transitionAtSeconds: 20, crossfadeSeconds: 8, beatSync: true, mixBars: 4,
+      tempoRatio: 1, tempoOctave: 0, sourceRhythm: outRhythm, candidateRhythm: inRhythm }), true);
+    await settle();
+    outgoing.currentTime = 20;
+    outgoing.emit('timeupdate');
+    await settle();
+    const incoming = c.audio;
+    incoming.setRpm(incomingRpm);
+    return { c, timer, outgoing, incoming };
+  };
+
+  assert.equal((await start()).c.followLoop?.running, true, 'trusted lists start a follower');
+  assert.equal((await start({ source: { outroVirtual: 16 } })).c.followLoop, null, 'half the outgoing list guessed');
+  assert.equal((await start({ incomingRhythm: { introVirtual: 16 } })).c.followLoop, null, 'half the incoming list guessed');
+  assert.equal((await start({ source: { beatListVersion: 2 } })).c.followLoop, null, 'unknown outgoing list version');
+  assert.equal((await start({ incomingRhythm: { beatListVersion: 2 } })).c.followLoop, null, 'unknown incoming list version');
+  assert.equal((await start({ source: { outroBeats: beats(30000) } })).c.followLoop, null, 'lock far before the outgoing list begins');
+
+  for (const [outRate, incomingRpm] of [[1.05, 45], [1, 100 / 3]]) {
+    const { timer, outgoing, incoming } = await start({ outRate, incomingRpm });
+    const outAt = outgoing.currentTime;
+    const inAt = incoming.currentTime;
+    outgoing.currentTime = outAt + 0.1 * outRate;
+    incoming.currentTime = inAt + 0.1 * outRate;
+    timer.tick();
+    assert.ok(Math.abs(incoming.targetMotorRate - outRate) < 1e-6, `engine rate ${incoming.targetMotorRate} should equal the outgoing rate ${outRate} when on the beat (rpm ${incomingRpm})`);
+  }
+});
+
+test('controller voice: disabled returns "disabled" and never calls the voice', async t => {
+  let speakCalls = 0;
+  const fakeVoice = {
+    speak: async () => { speakCalls += 1; return 'done'; },
+    cancel: () => {},
+  };
+  const { c } = fixture(t, { createVoice: () => fakeVoice });
+  assert.equal(c.state.djVoiceEnabled, false);
+  const result = await c.speakDj('Testing voice');
+  assert.equal(result, 'disabled');
+  assert.equal(speakCalls, 0);
+});
+
+test('controller voice: enabling persists and survives restore', async t => {
+  const { c, storage } = fixture(t);
+  assert.equal(c.state.djVoiceEnabled, false);
+  c.setDjVoiceEnabled(true);
+  assert.equal(c.state.djVoiceEnabled, true);
+
+  const restored = new PlaybackController({
+    storage,
+    createAudio: () => new FakeAudio(),
+    createVoice: () => ({ speak: async () => 'done', cancel: () => {} }),
+  });
+  t.after(() => restored.dispose());
+  assert.equal(restored.state.djVoiceEnabled, true);
+
+  c.setDjVoiceEnabled(false);
+  assert.equal(c.state.djVoiceEnabled, false);
+  const restoredDisabled = new PlaybackController({
+    storage,
+    createAudio: () => new FakeAudio(),
+    createVoice: () => ({ speak: async () => 'done', cancel: () => {} }),
+  });
+  t.after(() => restoredDisabled.dispose());
+  assert.equal(restoredDisabled.state.djVoiceEnabled, false);
+});
+
+test('controller voice: turning off, pause, select, seek, dispose cancel speech', async t => {
+  let cancelCalls = 0;
+  const fakeVoice = {
+    speak: async () => 'done',
+    cancel: () => { cancelCalls += 1; },
+  };
+  const { c } = fixture(t, { createVoice: () => fakeVoice });
+  c.setDjVoiceEnabled(true);
+  c.setQueueAndPlay(songs);
+  await settle();
+  cancelCalls = 0;
+
+  // Turning off cancels
+  c.setDjVoiceEnabled(false);
+  assert.equal(cancelCalls, 1);
+  c.setDjVoiceEnabled(true);
+
+  // Pause cancels
+  c.pause();
+  assert.equal(cancelCalls, 2);
+
+  // Select cancels
+  c.select(1);
+  assert.equal(cancelCalls, 3);
+
+  // Seek cancels
+  c.audio.duration = 100;
+  c.seek(50);
+  assert.equal(cancelCalls, 4);
+
+  // Dispose cancels
+  c.dispose();
+  assert.equal(cancelCalls, 5);
+});
+
+test('controller setDuck applies ducking to playing and retiring engines', async t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs);
+  await settle();
+
+  const retiring = new FakeAudio();
+  c.retiring = retiring;
+
+  c.setDuck(-12, 0.3);
+  assert.deepEqual(c.audio.ducks, [[-12, 0.3]]);
+  assert.deepEqual(retiring.ducks, [[-12, 0.3]]);
+
+  c.setDuck(0, 0.5);
+  assert.deepEqual(c.audio.ducks, [[-12, 0.3], [0, 0.5]]);
+  assert.deepEqual(retiring.ducks, [[-12, 0.3], [0, 0.5]]);
+});
+
+test('the controller path speaks once per transition when mix starts, and not when voice is off', async t => {
+  let spokenTexts = [];
+  const fakeVoice = {
+    speak: async (text) => { spokenTexts.push(text); return 'done'; },
+    cancel: () => {},
+  };
+  const { c } = fixture(t, { createVoice: () => fakeVoice });
+  c.setQueueAndPlay(songs);
+  await settle();
+
+  c.setDjModeEnabled(true);
+  c.setDjVoiceEnabled(true);
+
+  c.audio.currentTime = 10;
+  assert.equal(c.planDjTransition({
+    sourceSongKey: 'a',
+    candidate: songs[2],
+    transitionAtSeconds: 20,
+    crossfadeSeconds: 4,
+    commentaryText: 'Up next is track C',
+  }), true);
+  await settle();
+
+  // Trigger DJ transition
+  c.audio.currentTime = 20;
+  c.audio.emit('timeupdate');
+  await settle();
+
+  assert.equal(c.state.currentSongKey, 'c');
+  assert.equal(spokenTexts.length, 1);
+  assert.equal(spokenTexts[0], 'Up next is track C');
+
+  // Verify second timeupdate doesn't speak again
+  c.audio.currentTime = 21;
+  c.audio.emit('timeupdate');
+  await settle();
+  assert.equal(spokenTexts.length, 1);
+
+  // Finish crossfade so controller is ready for next transition
+  c.finishFade();
+  await settle();
+
+  // When voice is disabled, does not speak
+  spokenTexts = [];
+  c.setDjVoiceEnabled(false);
+  c.audio.currentTime = 10;
+  assert.equal(c.planDjTransition({
+    sourceSongKey: 'c',
+    candidate: songs[3],
+    transitionAtSeconds: 20,
+    crossfadeSeconds: 4,
+    commentaryText: 'Up next is track D',
+  }), true);
+  await settle();
+
+  c.audio.currentTime = 20;
+  c.audio.emit('timeupdate');
+  await settle();
+
+  assert.equal(c.state.currentSongKey, 'd');
+  assert.equal(spokenTexts.length, 0);
+});
+
+

@@ -249,6 +249,9 @@ export class VinylAudioEngine {
     this.pendingSeek = null;
     this.needleLifted = false;
     this.graph.setFade(1);
+    this.graph.setSweep('off');
+    this.graph.setEcho(0);
+    this.graph.setBassCut(0);
     this._stopScratchTicker();
     this._stopTicker();
     this._cancelBrake();
@@ -681,6 +684,18 @@ export class VinylAudioEngine {
     this.graph.setBandGain(index, gain);
   }
 
+  // The web audio graph is only built when the EQ is doing something, so a flat EQ keeps
+  // ordinary playback on the native media path.
+  setEqGains(gains) {
+    if (gains?.some(gain => Number(gain) !== 0)) this.ensureContext();
+    this.graph.setGains(gains);
+  }
+
+  setEqEnabled(enabled) {
+    if (enabled !== false && this.graph.currentGains.some(gain => gain !== 0)) this.ensureContext();
+    this.graph.setEnabled(enabled);
+  }
+
   getFrequencyData() {
     return this.graph.isAttachedTo(this.element) ? this.graph.getFrequencyData() : new Uint8Array(32);
   }
@@ -694,8 +709,24 @@ export class VinylAudioEngine {
     this._applyOutputVolume();
   }
 
-  setFade(value, seconds = 0) {
-    return this.graph.setFade(value, seconds);
+  setFade(value, seconds = 0, options) {
+    return this.graph.setFade(value, seconds, options);
+  }
+
+  setBassCut(db, seconds = 0) {
+    return this.graph.setBassCut(db, seconds);
+  }
+
+  setDuck(db, seconds = 0) {
+    return this.graph.setDuck(db, seconds);
+  }
+
+  setSweep(type, hz, seconds) {
+    return this.graph.setSweep(type, hz, seconds);
+  }
+
+  setEcho(amount, delaySeconds, feedback) {
+    return this.graph.setEcho(amount, delaySeconds, feedback);
   }
 
   handleVisibilityChange(hidden) {

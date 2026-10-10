@@ -1,7 +1,10 @@
 import { VinylAudioEngine } from './VinylAudioEngine.js';
 import { EQ_PRESETS } from './audioGraph.js';
+import { beatFollower, beatSeconds, decodeBeatList, followerStep, hasBeatGrid, incomingStartPosition, phaseErrorSeconds } from './djBeatMath.js';
+import { createFollowLoop } from './followLoop.js';
 import { rememberDjTransition } from './djModeService.js';
 import { dedupeQueue, insertAfter, insertAtEnd, queueItemKey, reorderQueue, restoreQueueState, serializeQueueState } from '../queueManager.js';
+import { createDjVoice } from './djVoice.js';
 
 export const QUEUE_STORAGE_KEY = 'sisic:queue-state:v1';
 const keyOf = queueItemKey;
@@ -25,7 +28,9 @@ const shuffle = songs => {
 // One synchronous owner for transport intent, async requests and queue identity.
 // React observes snapshots; no queue mutation waits for an effect to update a ref.
 export class PlaybackController {
-  constructor({ resolveUrl, createAudio = () => new VinylAudioEngine(), storage, now = Date.now, getRecommendations } = {}) {
+  constructor({ resolveUrl, createAudio = () => new VinylAudioEngine(), storage, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), getRecommendations, followTimers, createVoice = createDjVoice } = {}) {
+    this.sleep = sleep;
+    this.followTimers = followTimers;
     this.resolveUrl = resolveUrl;
     this.createAudio = createAudio;
     this.storage = storage;
@@ -33,6 +38,7 @@ export class PlaybackController {
     this.getRecommendations = getRecommendations || null;
     this.recommendationSequence = 0;
     this.recommendationAbort = null;
+    this.voice = createVoice({ duck: (db, s) => this.setDuck(db, s) });
     let saved;
     try { saved = restoreQueueState(storage?.getItem(QUEUE_STORAGE_KEY)); } catch { /* storage may be disabled */ }
     this.state = {
@@ -44,9 +50,9 @@ export class PlaybackController {
       resumeOnRestore: Boolean(saved?.isPlaying), resumePosition: saved?.positionSeconds || 0,
       volume: saved?.volume ?? 1, muted: saved?.muted || false, crossfadeSeconds: saved?.crossfadeSeconds || 0,
       sleepTimer: saved?.sleepTimer || null, sleepRemaining: 0,
-      djModeEnabled: Boolean(saved?.djModeEnabled), djPrediction: null, djPlan: null,
-      djHistory: saved?.djHistory || { candidateKeys: [], timingBuckets: [] },
-      eqPreset: saved?.eqPreset || 'flat', eqGains: saved?.eqGains || [...EQ_PRESETS.flat.gains],
+      djModeEnabled: Boolean(saved?.djModeEnabled), djVoiceEnabled: Boolean(saved?.djVoiceEnabled), djPrediction: null, djPlan: null,
+      djHistory: saved?.djHistory || { candidateKeys: [], timingBuckets: [], styles: [] },
+      eqPreset: saved?.eqPreset || 'flat', eqGains: saved?.eqGains || [...EQ_PRESETS.flat.gains], eqEnabled: saved?.eqEnabled !== false,
       rpm: 45, pitchModifier: 1, pitchRange: 0.08,
     };
     this.originalQueue = saved?.originalQueue || [];
@@ -66,6 +72,15 @@ export class PlaybackController {
     this.preloadPending = null;
     this.smartNextKey = null;
     this.djPlan = null;
+    this.fadeTimer = null;
+    this.bassTimer = null;
+    this.filterTimer = null;
+    this.beatMixPitchShifted = false;
+    this.bassCutApplied = false;
+    this.filterSweepApplied = false;
+    this.echoApplied = false;
+    this.pitchGlide = null;
+    this.followLoop = null;
     this.loading = false;
     this.transitioning = false;
     this.lastPersisted = 0;
@@ -135,6 +150,7 @@ export class PlaybackController {
     audio.setVolume(this.state.muted ? 0 : this.state.volume);
     audio.setRpm(this.state.rpm);
     audio.setPitchModifier(this.state.pitchModifier);
+    audio.setEqEnabled?.(this.state.eqEnabled);
     if (this.state.eqPreset === 'custom') this.state.eqGains.forEach((gain, i) => audio.setBandGain(i, gain));
     else audio.applyPreset(this.state.eqPreset);
   }
@@ -160,6 +176,7 @@ export class PlaybackController {
     this.sequence += 1;
     this.loadAbort?.abort();
     this.loadAbort = null;
+    this.finishFade();
     if (this.pendingAudio && this.pendingAudio !== this.audio) {
       this.pendingAudio.clear();
       this.standby = this.pendingAudio;
@@ -176,9 +193,57 @@ export class PlaybackController {
     this.preloaded = null;
     this.standby?.clear();
   }
-  finishFade = () => {
+  // After a beat-synced mix the new track keeps the tempo it was matched to, then eases back to the user's
+  // own pitch setting over several seconds, like sliding a pitch fader home. Jumping back would be heard
+  // as a pitch bend of up to a semitone.
+  glidePitchHome = (engine, seconds = 6) => {
+    clearInterval(this.pitchGlide);
+    const from = engine.pitchModifier;
+    const startedAt = this.now();
+    this.pitchGlide = setInterval(() => {
+      if (this.audio !== engine) { clearInterval(this.pitchGlide); this.pitchGlide = null; return; }
+      const progress = Math.min(1, (this.now() - startedAt) / (seconds * 1000));
+      const eased = progress * progress * (3 - 2 * progress);
+      engine.setPitchModifier(from + (this.state.pitchModifier - from) * eased);
+      if (progress >= 1) { clearInterval(this.pitchGlide); this.pitchGlide = null; }
+    }, 250);
+  };
+  finishFade = ({ glide = false } = {}) => {
     clearTimeout(this.fadeTimer);
     this.fadeTimer = null;
+    clearTimeout(this.bassTimer);
+    this.bassTimer = null;
+    clearTimeout(this.filterTimer);
+    this.filterTimer = null;
+    if (this.bassCutApplied) {
+      this.bassCutApplied = false;
+      this.audio?.setBassCut?.(0);
+      this.retiring?.setBassCut?.(0);
+      this.standby?.setBassCut?.(0); // A mix abandoned before it started leaves the cut on the idle engine.
+    }
+    if (this.filterSweepApplied) {
+      this.filterSweepApplied = false;
+    }
+    this.audio?.setSweep?.('off');
+    this.retiring?.setSweep?.('off');
+    this.standby?.setSweep?.('off');
+
+    if (this.echoApplied) {
+      this.echoApplied = false;
+    }
+    this.audio?.setEcho?.(0);
+    this.retiring?.setEcho?.(0);
+    this.standby?.setEcho?.(0);
+
+    this.followLoop?.stop('finished');
+    this.followLoop = null;
+    clearInterval(this.pitchGlide);
+    this.pitchGlide = null;
+    if (this.beatMixPitchShifted) {
+      this.beatMixPitchShifted = false;
+      if (glide && this.audio) this.glidePitchHome(this.audio);
+      else this.audio?.setPitchModifier?.(this.state.pitchModifier);
+    }
     if (this.retiring) {
       this.retiring.clear();
       this.standby = this.retiring;
@@ -193,6 +258,7 @@ export class PlaybackController {
   }
   select(index, { autoplay = true, keepAudio = false, resetPosition = true, autoLoad = true } = {}) {
     if (!Number.isInteger(index) || !this.state.queue[index]) return false;
+    this.voice?.cancel?.();
     this.invalidateSelection({ keepAudio });
     this.desiredPlaying = autoplay;
     this.smartNextKey = null;
@@ -213,7 +279,30 @@ export class PlaybackController {
     }
     return true;
   }
-  loadAndPlay = async (song, { autoplay = true, startAt = 0, signal, crossfade = 0 } = {}) => {
+  // `play()` resolves before the first audible sample, so the start position chosen up front is off by the
+  // start-up latency. Once the element is really advancing, measure the beat-phase error against the
+  // outgoing track and step the incoming track onto the grid. It is still at gain 0 (the fade-in has not
+  // begun), so the seeks are inaudible; a seek takes a moment to settle, so measure again and repeat.
+  lockBeatPhase = async (mix, outgoing, incoming, isCurrent) => {
+    const octave = mix.tempoOctave || 0;
+    const beat = beatSeconds(mix.candidateRhythm);
+    if (!beat) return;
+    let reference = incoming.currentTime;
+    let lead = 0; // Time a seek costs before audio resumes; learned from the error left after the previous seek.
+    for (let attempt = 0; attempt < 4 && isCurrent(); attempt++) {
+      if (attempt === 0) for (let waited = 0; waited < 300 && incoming.currentTime - reference < 0.01; waited += 20) await this.sleep(20);
+      else await this.sleep(60);
+      if (!isCurrent()) return;
+      const outNow = outgoing.currentTime;
+      const inNow = incoming.currentTime;
+      const err = phaseErrorSeconds(mix.sourceRhythm, outNow, mix.candidateRhythm, inNow, octave);
+      if (!Number.isFinite(err) || Math.abs(err) <= 0.008 || Math.abs(err) >= 0.75 * beat) return;
+      if (attempt > 0) lead = Math.max(0, Math.min(0.15, lead - err));
+      incoming.seek(inNow - err + lead);
+      reference = inNow - err + lead;
+    }
+  };
+  loadAndPlay = async (song, { autoplay = true, startAt = 0, signal, crossfade = 0, mix = null } = {}) => {
     if (!this.active || !song || signal?.aborted) return false;
     if (sameSource(this.loadedSong, song) && this.audio?.getAttribute('src') && !this.audio.error && !this.loading) return true;
     this.cancelLoad();
@@ -228,6 +317,7 @@ export class PlaybackController {
     this.loading = true;
     this.desiredPlaying = autoplay;
     this.loadedSong = null;
+    this.commentarySpoken = false;
     this.update({ currentSong: cleanSong(song), currentSongKey: keyOf(song), error: '', isBuffering: true, progress: 0, duration: 0 });
     try {
       // Await the existing preload rather than start a second stream for the same song.
@@ -240,6 +330,7 @@ export class PlaybackController {
         this.preloaded = null;
         this.preloadSong = null;
       } else {
+        mix = null;
         crossfade = 0;
         outgoing.clear();
         const url = await this.resolveUrl(song, abort.signal);
@@ -249,12 +340,54 @@ export class PlaybackController {
       if (!latest()) return false;
       this.applySettings(incoming);
       if (startAt > 0) incoming.seek(bounded(startAt, Math.max(0, incoming.duration - 0.25)));
+      const style = mix ? (mix.style || 'beat-blend') : 'plain';
       let canFade = false;
       if (crossfade > 0 && this.desiredPlaying && incoming !== outgoing && !outgoing.paused) {
         const incomingContext = incoming.ensureContext();
         const outgoingContext = outgoing.ensureContext();
         canFade = Boolean(incomingContext && outgoingContext);
-        if (canFade) incoming.setFade(0);
+        if (canFade) {
+          if (style === 'cut' || style === 'echo-out') {
+            incoming.setFade(1);
+          } else {
+            incoming.setFade(0);
+          }
+        }
+      }
+      const isBeatMix = Boolean(canFade && mix && (style === 'beat-blend' || style === 'filter-blend'));
+      if (isBeatMix) {
+        this.beatMixPitchShifted = true;
+        const outPitch = Number.isFinite(outgoing.pitchModifier) ? outgoing.pitchModifier : (this.state.pitchModifier || 1);
+        incoming.setPitchModifier(outPitch * (mix.tempoRatio || 1));
+        const outRate = Math.max(0.05, Number(outgoing.targetMotorRate) || 1);
+        const start = incomingStartPosition(
+          mix.sourceRhythm,
+          outgoing.currentTime + 0.06 * outRate,
+          mix.candidateRhythm,
+          mix.tempoOctave || 0
+        );
+        if (start && Number.isFinite(start.position)) {
+          const maxPosition = incoming.duration ? Math.max(0, incoming.duration - 0.25) : start.position;
+          incoming.seek(Math.max(0, Math.min(maxPosition, start.position)));
+        }
+        if (style === 'beat-blend') {
+          this.bassCutApplied = true;
+          incoming.setBassCut(-30);
+        } else if (style === 'filter-blend') {
+          this.filterSweepApplied = true;
+          incoming.setSweep('highpass', 400);
+        }
+      } else if (canFade && mix && style === 'echo-out') {
+        this.echoApplied = true;
+        const outBeat = beatSeconds(mix.sourceRhythm);
+        const delaySec = outBeat || 0.5;
+        outgoing.setEcho(1, delaySec);
+        if (mix.candidateRhythm?.firstDownbeat != null) {
+          incoming.seek(mix.candidateRhythm.firstDownbeat);
+        }
+      } else if (canFade && mix && style === 'cut') {
+        const inDownbeat = mix.candidateRhythm?.firstDownbeat != null ? mix.candidateRhythm.firstDownbeat : 0;
+        incoming.seek(inDownbeat);
       }
       if (this.desiredPlaying) await incoming.play();
       if (!latest()) return false;
@@ -263,11 +396,88 @@ export class PlaybackController {
         this.audio = incoming;
         this.audioRef.current = incoming;
         if (canFade && this.desiredPlaying) {
-          incoming.setFade(1, crossfade);
-          outgoing.setFade(0, crossfade);
           this.retiring = outgoing;
+          if (isBeatMix) {
+            await this.lockBeatPhase(mix, outgoing, incoming, latest);
+            if (!latest()) return false;
+            this.speakTransitionCommentary(mix);
+            const outBeats = decodeBeatList(mix.sourceRhythm?.outroBeats);
+            const inBeats = decodeBeatList(mix.candidateRhythm?.introBeats);
+            if (
+              outBeats &&
+              inBeats &&
+              mix.sourceRhythm?.beatListVersion === 1 &&
+              mix.candidateRhythm?.beatListVersion === 1 &&
+              (mix.sourceRhythm?.outroVirtual ?? 0) <= 0.25 * outBeats.length &&
+              (mix.candidateRhythm?.introVirtual ?? 0) <= 0.25 * inBeats.length &&
+              outgoing.currentTime >= outBeats[0] - 8 &&
+              outgoing.currentTime <= outBeats[outBeats.length - 1] + 8
+            ) {
+              const follower = beatFollower({
+                outBeats,
+                inBeats,
+                octave: mix.tempoOctave || 0,
+                outTime: outgoing.currentTime,
+                inTime: incoming.currentTime,
+              });
+              if (follower) {
+                const incomingBeatPeriod = beatSeconds(mix.candidateRhythm, mix.candidateRhythm?.startBpm)
+                  || (inBeats.length >= 2 ? inBeats[1] - inBeats[0] : null)
+                  || beatSeconds(mix.candidateRhythm)
+                  || 0.5;
+                const read = () => {
+                  if (!latest() || this.retiring !== outgoing || this.audio !== incoming) return null;
+                  if (outgoing.paused || incoming.paused) return null;
+                  return {
+                    outTime: outgoing.currentTime,
+                    inTime: incoming.currentTime,
+                    outRate: Number.isFinite(outgoing.targetMotorRate) ? outgoing.targetMotorRate : 1,
+                  };
+                };
+                const step = reading => followerStep(follower, reading);
+                const apply = rate => incoming.setPitchModifier(rate / ((incoming.rpm || 45) / 45));
+                this.followLoop?.stop('finished');
+                this.followLoop = createFollowLoop({
+                  intervalMs: 100,
+                  maxErrorSeconds: 0.75 * incomingBeatPeriod,
+                  read,
+                  step,
+                  apply,
+                  ...this.followTimers,
+                });
+                this.followLoop.start();
+              }
+            }
+            const inBeat = beatSeconds(mix.candidateRhythm);
+            incoming.setFade(1, crossfade, { curve: 'equal-power' });
+            outgoing.setFade(0, crossfade, { curve: 'equal-power' });
+            if (style === 'beat-blend') {
+              const rate = Math.max(0.05, Number(incoming.targetMotorRate || outgoing.targetMotorRate) || 1);
+              const r = Math.max(0.25, Math.min(1.5, (inBeat || 0.5) / rate));
+              this.bassTimer = setTimeout(() => {
+                this.bassTimer = null;
+                outgoing?.setBassCut?.(-30, r);
+                incoming?.setBassCut?.(0, r);
+              }, crossfade * 500);
+            } else if (style === 'filter-blend') {
+              outgoing.setSweep('lowpass', 250, crossfade);
+              incoming.setSweep('off', 10, crossfade / 2);
+              this.filterTimer = setTimeout(() => {
+                this.filterTimer = null;
+                incoming?.setSweep?.('off');
+              }, crossfade * 500);
+            }
+          } else if (style === 'echo-out' || style === 'cut') {
+            this.speakTransitionCommentary(mix);
+            incoming.setFade(1);
+            outgoing.setFade(0, crossfade);
+          } else {
+            incoming.setFade(1, crossfade);
+            outgoing.setFade(0, crossfade);
+            this.speakTransitionCommentary(mix);
+          }
           this.fadeDeadline = this.now() + crossfade * 1000;
-          this.fadeTimer = setTimeout(() => { this.finishFade(); this.preloadNext(); }, crossfade * 1000 + 50);
+          this.fadeTimer = setTimeout(() => { this.finishFade({ glide: isBeatMix }); this.preloadNext(); }, crossfade * 1000 + 50);
         } else {
           outgoing.clear();
           this.standby = outgoing;
@@ -279,7 +489,10 @@ export class PlaybackController {
       this.failed.delete(keyOf(song));
       this.played.add(keyOf(song));
       const completedDjPlan = this.djPlan && keyOf(this.djPlan.candidate) === keyOf(song);
-      const djHistory = completedDjPlan ? rememberDjTransition(this.state.djHistory, keyOf(song), this.djPlan.transitionAtSeconds) : this.state.djHistory;
+      if (completedDjPlan && !this.commentarySpoken) {
+        this.speakTransitionCommentary(mix);
+      }
+      const djHistory = completedDjPlan ? rememberDjTransition(this.state.djHistory, keyOf(song), this.djPlan.transitionAtSeconds, this.djPlan.mixBars, this.djPlan.style) : this.state.djHistory;
       if (completedDjPlan) this.djPlan = null;
       this.update({ currentSong: this.loadedSong, currentSongKey: keyOf(song), duration: incoming.duration,
         progress: incoming.duration ? incoming.currentTime / incoming.duration * 100 : 0,
@@ -391,7 +604,7 @@ export class PlaybackController {
   };
   handleAudioEvent(type, event) {
     if (type === 'timeupdate' || type === 'durationchange' || type === 'progress') {
-      if (this.retiring && this.now() >= this.fadeDeadline) { this.finishFade(); this.preloadNext(); }
+      if (this.retiring && this.now() >= this.fadeDeadline) { this.finishFade({ glide: true }); this.preloadNext(); }
       if (this.checkSleep()) return;
       const duration = this.audio.duration || 0;
       let buffered = 0;
@@ -405,7 +618,10 @@ export class PlaybackController {
       const djDue = this.djPlan
         && keyOf(this.djPlan.source) === keyOf(this.state.currentSong)
         && this.audio.currentTime >= this.djPlan.transitionAtSeconds;
-      const requestedFade = djDue ? Math.min(this.djPlan.crossfadeSeconds, remaining) : remaining;
+      const isSynced = Boolean(djDue && this.djPlan.beatSync);
+      const requestedFade = djDue
+        ? Math.min(isSynced ? this.djPlan.crossfadeSeconds / Math.max(0.0625, this.audio.targetMotorRate || 1) : this.djPlan.crossfadeSeconds, remaining)
+        : remaining;
       if (duration > 0 && remaining > 0 && (djDue || remaining <= Math.min(this.state.crossfadeSeconds, duration / 2))
         && this.preloaded && this.desiredPlaying && !this.loading && !this.transitioning && !this.audio.isScratching
         && !this.audio.needleLifted && !this.audio.element?.seeking && this.state.repeatMode !== 'one'
@@ -422,7 +638,7 @@ export class PlaybackController {
           this.event(djDue ? 'dj-transition' : 'playback-complete', this.state.currentSong, { expectedFullPlay: !djDue, message: djDue ? 'Adaptive DJ crossfaded before a predicted skip.' : 'Crossfaded into the next track.' });
           this.select(index, { keepAudio: true, autoLoad: false });
           this.transitioning = true;
-          this.loadAndPlay(song, { crossfade: requestedFade });
+          this.loadAndPlay(song, { crossfade: requestedFade, ...(djDue ? { mix: this.djPlan } : (isSynced ? { mix: this.djPlan } : {})) });
         }
       }
       return;
@@ -468,6 +684,7 @@ export class PlaybackController {
     }
   };
   pause = () => {
+    this.voice?.cancel?.();
     this.desiredPlaying = false;
     this.finishFade();
     this.clearDjPlan({ persist: false });
@@ -479,6 +696,7 @@ export class PlaybackController {
   };
   togglePlay = () => this.desiredPlaying ? this.pause() : this.play();
   seek = pct => {
+    this.voice?.cancel?.();
     if (!this.audio?.duration || !Number.isFinite(Number(pct))) return;
     this.finishFade();
     this.clearDjPlan({ persist: false });
@@ -529,7 +747,7 @@ export class PlaybackController {
 
     this.failed.clear(); this.played.clear(); this.originalQueue = [];
     let queue;
-    let index = 0;
+    let index;
 
     if (isSearch) {
       // ONLY the selected track starts; the rest of that search batch must not enter the queue.
@@ -739,6 +957,20 @@ export class PlaybackController {
     this.preloadNext();
     this.persist();
   };
+  setDjVoiceEnabled = enabled => {
+    const djVoiceEnabled = Boolean(enabled);
+    if (!djVoiceEnabled) this.voice?.cancel?.();
+    this.update({ djVoiceEnabled });
+    this.persist();
+  };
+  setDuck(db, seconds = 0) {
+    this.audio?.setDuck?.(db, seconds);
+    this.retiring?.setDuck?.(db, seconds);
+  }
+  speakDj(text) {
+    if (!this.state.djVoiceEnabled) return Promise.resolve('disabled');
+    return this.voice?.speak(text) ?? Promise.resolve('unavailable');
+  }
   setDjPrediction = prediction => this.update({ djPrediction: prediction ? { ...prediction } : null });
   clearDjPlan = ({ persist = true } = {}) => {
     if (!this.djPlan && !this.state.djPlan) return;
@@ -758,18 +990,55 @@ export class PlaybackController {
     const currentIndex = this.state.queueIndex;
     const current = this.state.queue[currentIndex];
     if (!current || keyOf(current) !== keyOf(source)) return false;
-    const crossfadeSeconds = Math.max(2, Math.min(7, Number(plan.crossfadeSeconds) || 4));
+    const beatSync = Boolean(plan.beatSync) && hasBeatGrid(plan.sourceRhythm) && hasBeatGrid(plan.candidateRhythm);
+    const style = plan.style || (beatSync ? 'beat-blend' : 'plain');
+    const isCut = style === 'cut';
+    const crossfadeSeconds = isCut
+      ? Math.max(0.05, Math.min(1, Number(plan.crossfadeSeconds) || 0.06))
+      : beatSync
+        ? Math.max(2, Math.min(40, Number(plan.crossfadeSeconds) || 4))
+        : Math.max(0.05, Math.min(7, Number(plan.crossfadeSeconds) || 4));
     const transitionAtSeconds = Number(plan.transitionAtSeconds);
     if (!Number.isFinite(transitionAtSeconds) || transitionAtSeconds <= this.audio.currentTime || transitionAtSeconds > this.audio.duration - crossfadeSeconds) return false;
     this.cancelPreload();
-    this.djPlan = { ...plan, source, candidate, sourceSongKey: keyOf(source), transitionAtSeconds, crossfadeSeconds };
+    this.djPlan = {
+      ...plan,
+      source,
+      candidate,
+      sourceSongKey: keyOf(source),
+      transitionAtSeconds,
+      crossfadeSeconds,
+      beatSync,
+      style,
+      styleReason: plan.styleReason || null,
+      mixBars: plan.mixBars,
+      tempoRatio: plan.tempoRatio,
+      tempoOctave: plan.tempoOctave,
+      sourceRhythm: plan.sourceRhythm,
+      candidateRhythm: plan.candidateRhythm,
+      commentaryText: plan.commentaryText || plan.commentary || null,
+    };
     this.update({ djPlan: {
       candidateSongKey: keyOf(candidate), candidateTitle: candidate.track, transitionAtSeconds, crossfadeSeconds, probability: Number(plan.probability || 0), fallback: Boolean(plan.fallback),
+      beatSync,
+      style,
     } });
     this.preloadNext();
     this.persist();
     return true;
   };
+  speakTransitionCommentary(mix) {
+    if (this.commentarySpoken) return;
+    const text = mix?.commentaryText || mix?.commentary || this.djPlan?.commentaryText || this.djPlan?.commentary;
+    if (text) {
+      this.commentarySpoken = true;
+      try {
+        Promise.resolve(this.speakDj(text)).catch(() => {});
+      } catch {
+        /* catch and ignore */
+      }
+    }
+  }
   setSleepTimer = value => {
     this.clearDjPlan({ persist: false });
     const sleepTimer = value === 'track' ? { mode: 'track' } : Number(value) > 0 ? { mode: 'time', deadline: this.now() + Number(value) * 60000 } : null;
@@ -790,7 +1059,7 @@ export class PlaybackController {
     this.persist();
   }
   setRpm = value => { const rpm = Number(value) === 33 ? 33 : 45; this.audio?.setRpm(rpm); this.update({ rpm }); };
-  setPitchModifier = value => { const pitchModifier = Math.max(1 - this.state.pitchRange, bounded(value, 1 + this.state.pitchRange, 1)); this.audio?.setPitchModifier(pitchModifier); this.update({ pitchModifier }); };
+  setPitchModifier = value => { this.followLoop?.stop('finished'); this.followLoop = null; clearInterval(this.pitchGlide); this.pitchGlide = null; const pitchModifier = Math.max(1 - this.state.pitchRange, bounded(value, 1 + this.state.pitchRange, 1)); this.audio?.setPitchModifier(pitchModifier); this.update({ pitchModifier }); };
   setPitchRange = value => { this.update({ pitchRange: Number(value) >= 0.16 ? 0.16 : 0.08 }); this.setPitchModifier(this.state.pitchModifier); };
   beginScratch = resume => { this.finishFade(); this.audio?.beginScratch({ resume }); };
   setScratchAngularVelocity = value => this.audio?.setScratchAngularVelocity(value);
@@ -798,14 +1067,18 @@ export class PlaybackController {
   setNeedleLifted = value => { this.finishFade(); this.audio?.setNeedleLifted(value); };
   setEqPreset = preset => { if (!EQ_PRESETS[preset]) return; this.update({ eqPreset: preset, eqGains: [...EQ_PRESETS[preset].gains] }); this.applySettings(this.audio); this.persist(); };
   setBandGain = (index, gain) => { this.audio?.setBandGain(index, gain); this.update({ eqPreset: 'custom', eqGains: this.audio.currentGains }); this.persist(); };
+  setEqGains = gains => { this.audio?.setEqGains?.(gains); this.update({ eqPreset: 'custom', eqGains: this.audio?.currentGains || [...gains] }); this.persist(); };
+  setEqEnabled = enabled => { this.audio?.setEqEnabled?.(enabled); this.update({ eqEnabled: enabled !== false }); this.persist(); };
   clearError = () => this.update({ error: '' });
   setPlayerError = message => this.update({ error: message || '', isBuffering: false });
   visibilityChanged = hidden => { this.audio?.handleVisibilityChange(hidden); this.retiring?.handleVisibilityChange(hidden); this.checkSleep(); this.persist(); };
   dispose = () => {
+    this.voice?.cancel?.();
     this.djPlan = null;
     this.recommendationAbort?.abort();
     this.update({ djPlan: null, djPrediction: null });
     this.persist(); this.active = false; this.enabled = false; this.cancelLoad(); this.cancelPreload(); this.finishFade();
+    this.followLoop?.stop('finished'); this.followLoop = null;
     this.audio?.dispose(); this.standby?.dispose(); this.audio = null; this.standby = null; this.loadedSong = null;
   };
 }
