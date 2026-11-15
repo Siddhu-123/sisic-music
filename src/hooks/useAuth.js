@@ -14,11 +14,10 @@ import { clearAgentTestSession, isAgentTestSessionActive } from '../services/age
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || '';
 export const SPOTIFY_JSON_FILE_ID = import.meta.env.VITE_SPOTIFY_JSON_FILE_ID?.trim() || '';
 export const DRIVE_FOLDER_ID = import.meta.env.VITE_DRIVE_FOLDER_ID?.trim() || '';
-const AGENT_TEST_TOKEN = import.meta.env.VITE_AGENT_TEST_TOKEN?.trim() || '';
 const RECONNECT_MESSAGE = 'Drive connection paused. Reconnect to continue syncing and streaming.';
 const TEST_SESSION_MESSAGE = 'Agent test session active (Drive not connected).';
 const DEV_UI_PREVIEW = import.meta.env.DEV && new URLSearchParams(window.location.search).has('ui-preview');
-const AGENT_TEST_SESSION = isAgentTestSessionActive(AGENT_TEST_TOKEN);
+const AGENT_TEST_SESSION = import.meta.env.DEV && isAgentTestSessionActive(import.meta.env.VITE_AGENT_TEST_TOKEN?.trim() || '');
 const BYPASS_LOGIN_GATE = DEV_UI_PREVIEW || AGENT_TEST_SESSION;
 
 const REQUIRED_CONFIG = {
