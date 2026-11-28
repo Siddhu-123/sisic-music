@@ -1,27 +1,40 @@
-# Sisic Music
+<a id="readme-top"></a>
 
-> A personal Spotify-style music library that streams from your own Google Drive and runs as a static React app.
+<div align="center">
 
-![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)
-![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)
-![Google Drive](https://img.shields.io/badge/Google%20Drive-API%20v3-4285F4?logo=googledrive&logoColor=white)
-![Status](https://img.shields.io/badge/status-active-brightgreen)
-![License](https://img.shields.io/badge/license-MIT-blue)
+<h1>Sisic Music</h1>
 
-[Live site](https://siddhu-123.github.io/sisic-music/) · [Quick start](#quick-start) · [How it works](#how-it-works)
+<p><b>A personal Spotify-style music library that streams from your own Google Drive and runs as a static React app.</b><br/>
+Drive is the storage, IndexedDB is the cache, and songs stream byte-range by byte-range instead of being downloaded in full.</p>
 
-![Sisic Music: vinyl turntable now-playing view](docs/screenshots/player.png)
+<p>
+  <a href="https://siddhu-123.github.io/sisic-music/"><b>Live site</b></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white" alt="React 19" />
+  <img src="https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white" alt="Vite 8" />
+  <img src="https://img.shields.io/badge/Google%20Drive-API%20v3-4285F4?logo=googledrive&logoColor=white" alt="Google Drive API v3" />
+  <img src="https://img.shields.io/badge/status-active-brightgreen" alt="Status active" />
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="License MIT" />
+</p>
+
+</div>
+
+<p align="center"><img src="docs/screenshots/player.png" alt="Sisic Music vinyl turntable now-playing view" width="900" /></p>
 
 > The live site signs in with Google and reads the owner's Drive, so visitors see a login screen unless they run their own copy with their own OAuth client. Screenshots use fictional sample tracks.
 
-## At a glance
+## Highlights
 
-| | |
-|---|---|
-| **What** | Self-owned music player: Drive is the storage, IndexedDB is the cache |
-| **Stack** | React 19, Vite, Dexie, Google Identity Services, Drive API v3 |
-| **Status** | Active |
-| **Run it** | `npm install && cp .env.example .env` then `npm run dev` |
+- **Range-based streaming.** `stream-sw.js` proxies Drive audio with HTTP range requests; whole songs are never loaded into memory or device storage.
+- **Vinyl as a real control surface.** 33⅓ / 45 RPM, pitch control, drag-to-scrub, and a tonearm that follows progress and pauses when lifted.
+- **Local-first metadata.** Dexie / IndexedDB holds song and playlist state, while a compact index keeps routine Drive API traffic low.
+- **Context-aware recommendations.** Session length, skips, time of day and device feed a recommender with artist-diversity adjustments.
+- **Tested in layers.** `node --test` unit tests cover identity, queue, streaming and audio logic, with browser verification scripts in `scripts/`.
 
 ## Features
 
@@ -33,6 +46,37 @@
 - Optional adaptive DJ mode: beat/key-aware transitions with early crossfades ([DJ_MODE.md](DJ_MODE.md)).
 - Local import by drag and drop; files are identified by SHA-256 and metadata is kept in IndexedDB.
 - Missing songs become jobs for a local Mac worker; ambiguous matches go to a review panel that remembers your choice.
+
+| Home | Mobile player |
+|---|---|
+| <img src="docs/screenshots/home.png" alt="Sisic Music home library view" width="420" /><br/>Home | <img src="docs/screenshots/mobile-player.png" alt="Sisic Music mobile player" width="420" /><br/>Mobile player |
+
+## How it works
+
+```mermaid
+flowchart LR
+  A["Google Identity Services"] --> B["Drive API v3"]
+  B --> C["Sisic JSON indexes"]
+  C --> D["Dexie IndexedDB cache"]
+  C --> E["stream-sw.js range requests"]
+  E --> F["Drive audio stream"]
+  F --> G["PlaybackController and audio graph"]
+  G --> H["Turntable and Media Session"]
+  G --> I["Queue, jobs and playback log"]
+```
+
+The app syncs `spotify_data.json`, a Spotify library export, from Drive into IndexedDB, and keys every song by `normalize(artist) + "::" + normalize(track)`. Ready audio is found in the compact index `sisic-songs.json`; a deeper Drive scan runs only when playback or validation fails, which keeps Drive API traffic low. The service worker turns each seek into a byte-range request, so the audio graph decodes one segment at a time. A song missing from Drive appends one job to the canonical `sisic-queue.json`. A local Mac worker (Python, `yt-dlp`, FFmpeg) claims queued jobs, validates the result, uploads the MP3 to Drive and updates the indexes; downloads over 8 minutes need confirmation, and the worker is a separate companion not in this repository yet. Playlist edits go to `sisic-playlists.json`, while playback events go to `sisic-playback-log.json` with an offline outbox.
+
+### Drive metadata files
+
+| File | Purpose |
+|---|---|
+| `sisic-songs.json` | Compact source of truth for ready Drive audio |
+| `sisic-queue.json` | Browser-visible queue summary for worker job state |
+| `sisic-deleted.json` | Songs intentionally offloaded from Drive (never re-downloaded) |
+| `sisic-playlists.json` | App-owned playlist membership |
+| `sisic-playback-log.json` | Starts, pauses, seeks, stops, completions, errors, skips |
+| `sisic-imports.json` | Metadata-only manifest for local imports |
 
 ## Progress
 
@@ -54,6 +98,8 @@
 
 Requires Node 20+.
 
+1. Clone and install:
+
 ```bash
 git clone https://github.com/Siddhu-123/sisic-music.git
 cd sisic-music
@@ -62,7 +108,7 @@ cp .env.example .env   # fill in the values below
 npm run dev
 ```
 
-`.env`:
+2. Fill in `.env`:
 
 ```bash
 VITE_GOOGLE_CLIENT_ID="your OAuth web client id"
@@ -71,7 +117,7 @@ VITE_DRIVE_FOLDER_ID="Drive folder id for Sisic audio and JSON indexes"
 VITE_AUTH_WORKER_URL=            # optional token-exchange worker URL
 ```
 
-One-time Google Cloud setup: enable the Drive API, create a **Web** OAuth client, and add your dev origin (and the deployed Pages origin) as an authorized JavaScript origin. Keep `.env` out of version control; it is already in `.gitignore`.
+3. One-time Google Cloud setup: enable the Drive API, create a **Web** OAuth client, and add your dev origin (and the deployed Pages origin) as an authorized JavaScript origin. Keep `.env` out of version control; it is already in `.gitignore`.
 
 ### Scripts
 
@@ -86,33 +132,8 @@ One-time Google Cloud setup: enable the Drive API, create a **Web** OAuth client
 
 CI runs `lint`, `test` and `build` on pushes and pull requests.
 
-## How it works
-
-1. The app syncs `spotify_data.json` (a Spotify library export) from Drive into IndexedDB.
-2. Songs are keyed by `normalize(artist) + "::" + normalize(track)`.
-3. Ready audio is read from the compact index `sisic-songs.json`. A deeper Drive scan only happens when playback or validation fails, which keeps Drive API traffic low.
-4. A song that is not on Drive appends one job to the canonical `sisic-queue.json`.
-5. A local Mac worker (Python, `yt-dlp`, FFmpeg) claims queued jobs, validates the result, uploads the MP3 to Drive and updates the indexes. Downloads over 8 minutes need confirmation. The worker is a separate companion and is not part of this repository yet.
-6. Playlist edits are written to `sisic-playlists.json`; playback events go to `sisic-playback-log.json` with an offline outbox.
-
-### Drive metadata files
-
-| File | Purpose |
-|---|---|
-| `sisic-songs.json` | Compact source of truth for ready Drive audio |
-| `sisic-queue.json` | Browser-visible queue summary for worker job state |
-| `sisic-deleted.json` | Songs intentionally offloaded from Drive (never re-downloaded) |
-| `sisic-playlists.json` | App-owned playlist membership |
-| `sisic-playback-log.json` | Starts, pauses, seeks, stops, completions, errors, skips |
-| `sisic-imports.json` | Metadata-only manifest for local imports |
-
-## Screenshots
-
-| Home | Mobile player |
-|---|---|
-| ![Home](docs/screenshots/home.png) | ![Mobile player](docs/screenshots/mobile-player.png) |
-
-## Project structure
+<details>
+<summary><b>Project structure</b></summary>
 
 ```
 src/
@@ -129,14 +150,18 @@ DJ_MODE.md              adaptive DJ design notes
 BUG_FIXES.md            log of notable fixes
 ```
 
+</details>
+
 ## Tech stack
 
-- React 19 + Vite
-- Dexie / IndexedDB for the local cache
-- Google Identity Services + Drive API v3
-- lucide-react icons
-- Node's built-in test runner and ESLint
-- Deployed as static files to GitHub Pages
+| Layer | Technology |
+|---|---|
+| UI | React 19 + Vite |
+| Local cache | Dexie / IndexedDB |
+| Auth and storage | Google Identity Services + Drive API v3 |
+| Icons | lucide-react |
+| Tests and lint | Node's built-in test runner and ESLint |
+| Hosting | Static files on GitHub Pages |
 
 ## Known limitations
 
@@ -153,3 +178,5 @@ Issues and pull requests are welcome. Please run `npm run lint && npm test && np
 ## License
 
 [MIT](LICENSE) © 2026 B S Siddhartha
+
+<p align="right"><a href="#readme-top">Back to top ↑</a></p>
