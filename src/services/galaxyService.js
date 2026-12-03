@@ -296,14 +296,28 @@ export function computeGalaxyTasteOverlay(points = [], {
   const vectors = new Array(points.length);
   const vectorByKey = new Map();
   let dims = 0;
+  let activeModel = null;
   for (let i = 0; i < points.length; i++) {
     const point = points[i];
     const resolved = mode === 'audio' ? resolveSongAudioVector(point, gemmaVectors) : null;
-    const vec = resolved?.vector || getSongEmbedding(point);
-    vectors[i] = vec;
-    if (vec?.length) {
-      if (!dims) dims = vec.length;
-      vectorByKey.set(point.songKey, vec);
+    if (mode === 'audio') {
+      if (!resolved?.vector?.length) continue;
+      if (!dims) {
+        dims = resolved.vector.length;
+        activeModel = resolved.model;
+      }
+      if (resolved.vector.length !== dims || (activeModel && resolved.model !== activeModel)) continue;
+      vectors[i] = resolved.vector;
+      vectorByKey.set(point.songKey, resolved.vector);
+    } else {
+      const vec = getSongEmbedding(point);
+      if (vec?.length) {
+        if (!dims) dims = vec.length;
+        if (vec.length === dims) {
+          vectors[i] = vec;
+          vectorByKey.set(point.songKey, vec);
+        }
+      }
     }
   }
 
@@ -510,13 +524,23 @@ export function describeGalaxyTrackAndTransition(point, {
   if (prevPoint && prevPoint.songKey !== point.songKey) {
     const prevKey = prevPoint.songKey || getSongKey(prevPoint);
     const curKey = point.songKey || getSongKey(point);
-    const prevAudio = resolveSongAudioVector(prevPoint, gemmaVectors)?.vector || getSongEmbedding(prevPoint);
-    const curAudio = resolveSongAudioVector(point, gemmaVectors)?.vector || getSongEmbedding(point);
+    const prevResolved = resolveSongAudioVector(prevPoint, gemmaVectors);
+    const curResolved = resolveSongAudioVector(point, gemmaVectors);
+    const sameAudioModel = prevResolved && curResolved
+      && prevResolved.model === curResolved.model
+      && prevResolved.dimensions === curResolved.dimensions;
+    const prevAudio = sameAudioModel ? prevResolved.vector : getSongEmbedding(prevPoint);
+    const curAudio = sameAudioModel ? curResolved.vector : getSongEmbedding(point);
     const soundCos = (prevAudio && curAudio && prevAudio.length === curAudio.length) ? dot(prevAudio, curAudio) : null;
 
     const prevG = gemmaVectors?.get?.(prevKey);
     const curG = gemmaVectors?.get?.(curKey);
-    const seamCos = (prevG?.endVector && curG?.startVector && prevG.endVector.length === curG.startVector.length)
+    const seamCos = (
+      prevG?.endVector
+      && curG?.startVector
+      && prevG.endVector.length === curG.startVector.length
+      && (!prevG.embeddingModel || !curG.embeddingModel || prevG.embeddingModel === curG.embeddingModel)
+    )
       ? dot(prevG.endVector, curG.startVector)
       : null;
 

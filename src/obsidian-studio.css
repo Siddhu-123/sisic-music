@@ -1954,6 +1954,14 @@
 :root[data-theme="light"] .playlist-tile,
 :root[data-theme="light"] .song-card,
 :root[data-theme="light"] .drive-summary > div,
+/* The queue slides over the page without a backdrop: blur what is behind its translucent
+   surface so library text never shows through the queue list. */
+:root[data-theme="dark"] .queue-panel,
+:root[data-theme="light"] .queue-panel {
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  backdrop-filter: blur(18px) saturate(1.1);
+}
+
 :root[data-theme="light"] .login-card,
 :root[data-theme="light"] .taste-profile-modal,
 :root[data-theme="light"] .queue-panel,
@@ -2399,3 +2407,9 @@
   gap: 6px;
 }
 
+
+/* Cluster labels take their neon bar colour inline; on the light surface those colours fall to
+   ~1.6:1 contrast. Darken the same hue so the label stays readable (>= 4.5:1) and matched to its bar. */
+:root[data-theme="light"] .taste-deck-bar__label {
+  filter: brightness(0.55) saturate(1.2);
+}

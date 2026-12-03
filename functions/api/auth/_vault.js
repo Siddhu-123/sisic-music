@@ -116,8 +116,22 @@ export function buildSetCookie(name, value, { maxAgeSeconds, path = '/', secure 
 
 export function sanitizeReturnTo(raw = '/') {
   const text = String(raw || '/').trim();
-  if (!text.startsWith('/') || text.startsWith('//') || /^\/\\/.test(text)) return '/';
-  return text;
+  // URL parsers drop tabs/newlines and read "\" as "/", so "/\t/evil.example" would become
+  // "//evil.example". Reject control characters and backslashes outright, then confirm the
+  // parsed target still resolves to this origin.
+  const unsafeChar = [...text].some(ch => {
+    const code = ch.charCodeAt(0);
+    return code < 0x20 || code === 0x7f || ch === '\\';
+  });
+  if (!text.startsWith('/') || unsafeChar) return '/';
+  try {
+    const base = 'https://return-to.invalid';
+    const parsed = new URL(text, base);
+    if (parsed.origin !== base) return '/';
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return '/';
+  }
 }
 
 export function constantTimeEqual(a, b) {

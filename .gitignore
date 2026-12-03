@@ -37,3 +37,6 @@ dist-ssr
 *.bin
 models/
 .cache/
+
+# Wrangler local state (local D1 database, dev cache)
+.wrangler/

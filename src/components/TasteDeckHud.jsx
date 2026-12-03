@@ -6,6 +6,7 @@ import { labelCluster } from '../services/galaxyService.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 import { dot } from '../services/tasteInterests.js';
 import { getSongKey } from '../songIdentity.js';
+import { calibrateMatchCosine } from '../services/matchCalibration.js';
 
 const CLUSTER_PALETTE = ['#4de2ff', '#ffb84d', '#a78bfa', '#74d99f'];
 
@@ -15,6 +16,7 @@ export function StudioTopBar({
   hasLocalData = false,
   vectorCount = 0,
   vectorDimensions = 64,
+  vectorModel = '',
   readyCount = 0,
   searchQuery = '',
   onSearchChange,
@@ -37,9 +39,15 @@ export function StudioTopBar({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const activeDimLabel = vectorCount > 0 ? `${vectorDimensions}D V3` : `${vectorDimensions}D META`;
+  const packVersionTag = vectorModel.includes('v4')
+    ? 'V4'
+    : (vectorModel.includes('v3') || vectorDimensions === 128 ? 'V3' : 'AUDIO');
+  const activeDimLabel = vectorCount > 0 ? `${vectorDimensions}D ${packVersionTag}` : `${vectorDimensions}D META`;
+  const coverage = vectorCount > 0 && readyCount > 0
+    ? ` (${vectorCount.toLocaleString()} of ${readyCount.toLocaleString()} songs have audio vectors)`
+    : '';
   const vectorTitle = vectorCount > 0
-    ? `Open Taste Profile & ${vectorDimensions}D Vector Analytics`
+    ? `Open Taste Profile & ${vectorDimensions}D Vector Analytics${coverage}`
     : `Open Taste Profile & ${vectorDimensions}D Metadata Vector Analytics`;
 
   const vaultLabel = isSyncing
@@ -209,8 +217,7 @@ function calibratedMatchPct(song, profileVector, clusterVector, gemmaVectors) {
   const target = clusterVector || profileVector;
   const cos = target ? songCosine(vec, target) : null;
   if (cos == null) return null;
-  // Whitened 128D cosine matches typically sit in [-0.2..0.75]; calibrate cleanly onto [0..99]%
-  return Math.max(1, Math.min(99, Math.round(((cos + 0.15) / 0.85) * 100)));
+  return calibrateMatchCosine(cos, entry?.embeddingModel);
 }
 
 export function TasteDeckHud({
@@ -241,11 +248,16 @@ export function TasteDeckHud({
       maxInterests: 4,
     });
 
+    const labelCounts = new Map();
     const interests = (profile.interests || []).map((interest, idx) => {
       const clusterSongs = (interest.songKeys || [])
         .map(key => songByKey.get(key))
         .filter(Boolean);
-      const label = labelCluster(clusterSongs) || `Cluster ${idx + 1}`;
+      // Same naming as the Taste Profile: repeated artist names get " 2", " 3".
+      const base = labelCluster(clusterSongs) || `Cluster ${idx + 1}`;
+      const seen = (labelCounts.get(base) || 0) + 1;
+      labelCounts.set(base, seen);
+      const label = seen > 1 ? `${base} ${seen}` : base;
       return {
         id: `interest-${idx}`,
         label,
@@ -333,8 +345,14 @@ export function TasteDeckHud({
       .map(entry => entry.song)
       .slice(0, 5);
 
+    const firstVecRow = gemmaVectors?.size ? gemmaVectors.values().next().value : null;
+    // Without audio vectors the profile runs on 64D metadata vectors, not 128D.
+    const activeDims = Number(firstVecRow?.dimensions || firstVecRow?.vector?.length)
+      || Number(songs[0]?.dimensions || songs[0]?.vector?.length) || 64;
+
     return {
       interests,
+      activeDims,
       hasSignal: profile.hasSignal,
       sessionCount: profile.sessionCount || 0,
       profileVector: profile.vector || interests[0]?.vector || null,
@@ -380,7 +398,7 @@ export function TasteDeckHud({
                     />
                   </div>
                   <div className="taste-deck-bar__meta">
-                    <span className="taste-deck-bar__label" style={{ color: cluster.color }}>
+                    <span className="taste-deck-bar__label" style={{ color: cluster.color }} title={cluster.label}>
                       {cluster.label}
                     </span>
                     <strong className="taste-deck-bar__pct">{cluster.pct}%</strong>
@@ -390,7 +408,7 @@ export function TasteDeckHud({
             </div>
           ) : (
             <p className="taste-deck-hud__empty">
-              Play or like tracks to separate your listening modes into live 128D clusters.
+              Play or like tracks to separate your listening modes into live {telemetry.activeDims}D clusters.
             </p>
           )}
         </div>
@@ -442,7 +460,7 @@ export function TasteDeckHud({
                     {mix.seam != null ? `SEAM ${mix.seam.toFixed(2)}` : `${mix.tracks.length} TRACKS`}
                   </span>
                   <span className="focus-mix-badge focus-mix-badge--muted">
-                    {gemmaVectors?.size ? '128D' : 'META'}
+                    {gemmaVectors?.size ? `${telemetry.activeDims}D` : 'META'}
                   </span>
                 </div>
               </button>

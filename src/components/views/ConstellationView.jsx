@@ -1192,7 +1192,7 @@ export function ConstellationView({
             </summary>
             <div className="constellation-popover__panel" onClick={e => e.stopPropagation()}>
               <div className="constellation-popover__section">
-                <span>Performance ({PERF_PRESETS[perfMode]?.label})</span>
+                <span>Performance: {PERF_PRESETS[perfMode]?.label}</span>
                 <div className="constellation-filters" role="group" aria-label="Rendering performance">
                   <Gauge size={12} className="constellation-perf-icon" aria-hidden="true" />
                   {Object.entries(PERF_PRESETS).map(([key, cfg]) => (

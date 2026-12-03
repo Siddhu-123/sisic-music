@@ -22,9 +22,12 @@ test('manages refresh token in storage safely', () => {
   try {
     assert.equal(getStoredRefreshToken(), null);
 
+    // A token left in localStorage by an older build is wiped, never reused.
+    store.set(REFRESH_TOKEN_STORAGE_KEY, 'stale-token');
     setStoredRefreshToken('test-refresh-token-123');
     assert.equal(getStoredRefreshToken(), 'test-refresh-token-123');
-    assert.equal(globalThis.localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY), 'test-refresh-token-123');
+    // Without sessionStorage the refresh token stays in memory: it must never reach localStorage.
+    assert.equal(globalThis.localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY), null);
 
     clearStoredRefreshToken();
     assert.equal(getStoredRefreshToken(), null);

@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { CheckCircle2, Clock3, ExternalLink, Link2, Play, RefreshCw, ShieldAlert, Square, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { formatDurationSeconds, getKnownDurationSeconds, MAX_DOWNLOAD_DURATION_SECONDS } from '../services/downloadPolicy.js';
+import { toSafeHttpUrl } from '../services/outboundLinks.js';
 
 function candidateUrl(candidate = {}) {
   const value = candidate.url || candidate.webpage_url || candidate.original_url || '';
-  if (/^https?:\/\//i.test(String(value))) return String(value);
+  if (/^https?:\/\//i.test(String(value))) return toSafeHttpUrl(String(value));
   const videoId = candidate.videoId || candidate.id || value;
   return videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}` : '';
 }
@@ -71,7 +72,7 @@ export function SongReviewPanel({
   const [pinnedPreviewId, setPinnedPreviewId] = useState('');
   const [rejectedIds, setRejectedIds] = useState(() => new Set());
   const activePreviewId = pinnedPreviewId || hoverPreviewId;
-  const sourceUrl = song.sourceUrl || song.selectedSourceUrl || '';
+  const sourceUrl = toSafeHttpUrl(song.sourceUrl || song.selectedSourceUrl || '');
   const job = song.downloadJob;
   const candidates = Array.isArray(job?.reviewCandidates)
     ? job.reviewCandidates

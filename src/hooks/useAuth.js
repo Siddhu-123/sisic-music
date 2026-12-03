@@ -17,6 +17,7 @@ export const DRIVE_FOLDER_ID = import.meta.env.VITE_DRIVE_FOLDER_ID?.trim() || '
 const RECONNECT_MESSAGE = 'Drive connection paused. Reconnect to continue syncing and streaming.';
 const TEST_SESSION_MESSAGE = 'Agent test session active (Drive not connected).';
 const DEV_UI_PREVIEW = import.meta.env.DEV && new URLSearchParams(window.location.search).has('ui-preview');
+// Keep the bypass and its configured token out of production bundles.
 const AGENT_TEST_SESSION = import.meta.env.DEV && isAgentTestSessionActive(import.meta.env.VITE_AGENT_TEST_TOKEN?.trim() || '');
 const BYPASS_LOGIN_GATE = DEV_UI_PREVIEW || AGENT_TEST_SESSION;
 
@@ -159,6 +160,10 @@ export function useAuth() {
       try {
         if (!isSameOriginAuthAvailable()) {
           if (await restoreSessionFromBackend()) return;
+        } else {
+          // Option H signs in with a top-level redirect and restores through the session cookie
+          // (above). A GIS popup token here would race it and never be backed by the vault.
+          return;
         }
 
         if (!CLIENT_ID) return;

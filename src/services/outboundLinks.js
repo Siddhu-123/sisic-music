@@ -52,6 +52,23 @@ export function isSafeOutboundUrl(url) {
   }
 }
 
+/**
+ * Returns the URL only when it is a plain http(s) link (no credentials), else ''.
+ * Stored source URLs come from Drive metadata, so they must never reach an href as
+ * javascript:, data: or another scheme.
+ */
+export function toSafeHttpUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return '';
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (parsed.username || parsed.password) return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
 export function buildOutboundLinks(song, config = defaultConfig) {
   const artist = String(song?.artist ?? '').trim();
   const track = String(song?.track ?? '').trim();

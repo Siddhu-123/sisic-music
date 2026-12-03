@@ -9,6 +9,9 @@ import {
   RECS_V3_BOUNDARY_DIMENSIONS,
   RECS_V3_DIMENSIONS,
   RECS_V3_MODEL,
+  RECS_V4_BOUNDARY_DIMENSIONS,
+  RECS_V4_DIMENSIONS,
+  RECS_V4_MODEL,
   decodeInt8Base64Unit,
   gemmaNeighbors,
   importGemmaVectors,
@@ -315,5 +318,157 @@ test('imports Recommender v3 int8 base64 vectors and boundary vectors with high 
   } finally {
     db.songVectors.bulkPut = originalBulkPut;
     db.songVectors.put = originalPut;
+  }
+});
+
+test('imports Recommender v4 256D fusion int8 vectors with 64D boundaries, rejects wrong dimensions, and prefers v4 > v3 > gemma', async () => {
+  const originalBulkPut = db.songVectors.bulkPut;
+  const originalPut = db.songVectors.put;
+  const originalWhere = db.songVectors.where;
+  const saved = [];
+  db.songVectors.bulkPut = async rows => { saved.push(...rows); };
+  db.songVectors.put = async row => { saved.push(row); };
+
+  const encodeI8 = (arr) => {
+    const maxAbs = Math.max(...arr.map(Math.abs), 1e-8);
+    const scale = maxAbs / 127;
+    const i8 = Int8Array.from(arr.map(v => Math.max(-127, Math.min(127, Math.round(v / scale)))));
+    return {
+      b64: globalThis.Buffer.from(i8.buffer).toString('base64'),
+      scale,
+    };
+  };
+
+  try {
+    assert.equal(RECS_V4_MODEL, 'sisic-recs-v4/fusion-wh128-effnet128-int8');
+    assert.equal(RECS_V4_DIMENSIONS, 256);
+    assert.equal(RECS_V4_BOUNDARY_DIMENSIONS, 64);
+
+    const library = [
+      { songKey: 'v4-seed', artist: 'A', track: 'Seed' },
+      { songKey: 'v4-near', artist: 'B', track: 'Near' },
+      { songKey: 'v4-far', artist: 'C', track: 'Far' },
+    ];
+
+    // Wrong-dimension v4 payload (e.g. 128 instead of 256) must be rejected
+    const badRes = await importGemmaVectors({
+      model: RECS_V4_MODEL,
+      dimensions: 128,
+      songs: [{ songKey: 'v4-seed', vector: new Array(128).fill(1) }],
+    }, library);
+    assert.deepEqual(badRes, { imported: 0, unmatched: 0, skipped: 1 });
+    assert.equal(saved.length, 0);
+
+    const make256 = (idxA, valA, idxB = 0, valB = 0) => {
+      const arr = new Array(RECS_V4_DIMENSIONS).fill(0);
+      arr[idxA] = valA;
+      if (valB) arr[idxB] = valB;
+      return arr;
+    };
+    const seedEnc = encodeI8(make256(10, 0.8, 200, 0.6));
+    const nearEnc = encodeI8(make256(10, 0.82, 200, 0.57));
+    const farEnc = encodeI8(make256(50, 1.0));
+    const startEnc = encodeI8(Array.from({ length: RECS_V4_BOUNDARY_DIMENSIONS }, (_, i) => (i === 5 ? 1 : 0)));
+    const endEnc = encodeI8(Array.from({ length: RECS_V4_BOUNDARY_DIMENSIONS }, (_, i) => (i === 6 ? 1 : 0)));
+    const tagEnc = encodeI8(Array.from({ length: 16 }, (_, i) => (i === 2 ? 1 : 0)));
+
+    // Import v4 payload without clusterId or clusterCentroids (both optional and absent in v4)
+    const res = await importGemmaVectors({
+      model: RECS_V4_MODEL,
+      dimensions: RECS_V4_DIMENSIONS,
+      boundaryDimensions: RECS_V4_BOUNDARY_DIMENSIONS,
+      tagDimensions: 16,
+      songs: [
+        {
+          songKey: 'v4-seed',
+          fileHash: 'fh-seed',
+          vectorI8: seedEnc.b64,
+          vectorScale: seedEnc.scale,
+          startI8: startEnc.b64,
+          startScale: startEnc.scale,
+          endI8: endEnc.b64,
+          endScale: endEnc.scale,
+          tagI8: tagEnc.b64,
+          tagScale: tagEnc.scale,
+        },
+        {
+          songKey: 'v4-near',
+          fileHash: 'fh-near',
+          vectorI8: nearEnc.b64,
+          vectorScale: nearEnc.scale,
+          startI8: startEnc.b64,
+          startScale: startEnc.scale,
+          endI8: endEnc.b64,
+          endScale: endEnc.scale,
+        },
+        {
+          songKey: 'v4-far',
+          fileHash: 'fh-far',
+          vectorI8: farEnc.b64,
+          vectorScale: farEnc.scale,
+        },
+      ],
+    }, library);
+
+    assert.deepEqual(res, { imported: 3, unmatched: 0, skipped: 0 });
+    assert.equal(saved.length, 3);
+    assert.equal(saved[0].embeddingModel, RECS_V4_MODEL);
+    assert.equal(saved[0].dimensions, 256);
+    assert.equal(saved[0].vector.length, 256);
+    const norm = Math.sqrt(saved[0].vector.reduce((s, v) => s + v * v, 0));
+    assert.ok(Math.abs(norm - 1) < 1e-6);
+    assert.equal(saved[0].boundaryDimensions, 64);
+    assert.equal(saved[0].startVector.length, 64);
+    assert.equal(saved[0].endVector.length, 64);
+    assert.equal(saved[0].tagVector.length, 16);
+    assert.equal(saved[0].clusterId, undefined);
+
+    // Verify loadLearnedAudioEmbeddings routes v4 payload to importGemmaVectors
+    const viaLoader = await loadLearnedAudioEmbeddings({
+      model: RECS_V4_MODEL,
+      dimensions: RECS_V4_DIMENSIONS,
+      boundaryDimensions: RECS_V4_BOUNDARY_DIMENSIONS,
+      songs: [{ songKey: 'v4-seed', vectorI8: seedEnc.b64, vectorScale: seedEnc.scale }],
+    }, library);
+    assert.equal(viaLoader.imported, 1);
+
+    // Verify gemmaNeighbors works with 256-D v4 rows and does not mix with v3 or gemma2 rows
+    const mixedPool = [
+      ...saved.slice(0, 3),
+      { songKey: 'v3-other', embeddingModel: RECS_V3_MODEL, dimensions: 128, vector: new Array(128).fill(0).map((_, i) => (i === 0 ? 1 : 0)) },
+      { songKey: 'gemma-other', embeddingModel: GEMMA2_MODEL, dimensions: 256, vector: saved[0].vector },
+    ];
+    const nbrs = gemmaNeighbors('v4-seed', mixedPool, 5);
+    assert.deepEqual(nbrs.map(r => r.songKey), ['v4-near', 'v4-far']);
+    assert.ok(nbrs[0].similarityScore > 0.99);
+    assert.ok(nbrs[1].similarityScore < 0.05);
+
+    // Verify loadPreferredSongVectors preference order: v4 > v3 > gemma2
+    const rowsByModel = new Map([
+      [RECS_V4_MODEL, [saved[0]]],
+      [RECS_V3_MODEL, [{ songKey: 'v3-1', embeddingModel: RECS_V3_MODEL }]],
+      [GEMMA2_MODEL, [{ songKey: 'g2-1', embeddingModel: GEMMA2_MODEL }]],
+    ]);
+    db.songVectors.where = () => ({
+      equals: model => ({
+        toArray: async () => rowsByModel.get(model) || [],
+      }),
+    });
+
+    const prefAll = await loadPreferredSongVectors();
+    assert.equal(prefAll.model, RECS_V4_MODEL);
+    assert.equal(prefAll.rows[0].songKey, 'v4-seed');
+
+    rowsByModel.set(RECS_V4_MODEL, []);
+    const prefNoV4 = await loadPreferredSongVectors();
+    assert.equal(prefNoV4.model, RECS_V3_MODEL);
+
+    rowsByModel.set(RECS_V3_MODEL, []);
+    const prefOnlyGemma = await loadPreferredSongVectors();
+    assert.equal(prefOnlyGemma.model, GEMMA2_MODEL);
+  } finally {
+    db.songVectors.bulkPut = originalBulkPut;
+    db.songVectors.put = originalPut;
+    db.songVectors.where = originalWhere;
   }
 });

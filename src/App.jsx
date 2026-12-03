@@ -60,7 +60,17 @@ import {
   selectCanonicalDriveSongs,
 } from './services/libraryViewModel.js';
 import { EMBEDDING_DIMENSIONS } from './services/tasteEmbeddingService.js';
-import { GEMMA2_DIMENSIONS, GEMMA2_MODEL, RECS_V3_DIMENSIONS, RECS_V3_MODEL, importGemmaVectors, loadPreferredSongVectors, syncGemmaVectorsFromService } from './services/gemmaVectors.js';
+import {
+  GEMMA2_DIMENSIONS,
+  GEMMA2_MODEL,
+  RECS_V3_DIMENSIONS,
+  RECS_V3_MODEL,
+  RECS_V4_DIMENSIONS,
+  RECS_V4_MODEL,
+  importGemmaVectors,
+  loadPreferredSongVectors,
+  syncGemmaVectorsFromService,
+} from './services/gemmaVectors.js';
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
 import { useAdaptiveDjMode } from './hooks/useAdaptiveDjMode.js';
 import { getActiveRadio } from './services/infiniteRadio.js';
@@ -1563,7 +1573,8 @@ function App() {
     try {
       const payload = JSON.parse(await file.text());
       const isSupportedModel = (payload?.model === GEMMA2_MODEL && payload?.dimensions === GEMMA2_DIMENSIONS)
-        || (payload?.model === RECS_V3_MODEL && payload?.dimensions === RECS_V3_DIMENSIONS);
+        || (payload?.model === RECS_V3_MODEL && payload?.dimensions === RECS_V3_DIMENSIONS)
+        || (payload?.model === RECS_V4_MODEL && payload?.dimensions === RECS_V4_DIMENSIONS);
       if (!isSupportedModel || !Array.isArray(payload?.songs)) {
         throw new Error('This file is not a supported EmbeddingGemma vectors export.');
       }
@@ -2077,6 +2088,7 @@ function App() {
   const mobileMoreActive = view === VIEWS.DUPLICATES || isTasteProfileOpen || isEqOpen || showPlaylistsDrawer || Boolean(selectedPlaylistKey);
   const firstGemmaVectorRow = gemmaVectors.size > 0 ? gemmaVectors.values().next().value : null;
   const activeVectorDimensions = Number(firstGemmaVectorRow?.dimensions || firstGemmaVectorRow?.vector?.length) || EMBEDDING_DIMENSIONS;
+  const activeVectorModel = firstGemmaVectorRow?.embeddingModel || '';
 
   const renderSongCard = (song, list, options = {}) => (
     <SongCard
@@ -2277,6 +2289,7 @@ function App() {
           hasLocalData={allSongs.length > 0}
           vectorCount={gemmaVectors.size}
           vectorDimensions={activeVectorDimensions}
+          vectorModel={activeVectorModel}
           readyCount={driveReadySongs.length}
           searchQuery={searchQuery}
           onSearchChange={value => {
@@ -2536,9 +2549,9 @@ function App() {
               ) : (
                 <>
                   <div className="library-count">
-                    {filtered.length} {filtered.length === 1 ? 'song' : 'songs'}
+                    {filtered.length.toLocaleString()} {filtered.length === 1 ? 'song' : 'songs'}
                     {!selectedPlaylist && trimmedQuery && (
-                      <span> · {readyMatches} ready · {catalogueMatches} in catalogue</span>
+                      <span> · {readyMatches.toLocaleString()} ready · {catalogueMatches.toLocaleString()} in catalogue</span>
                     )}
                     {duplicateSongs.length > 0 && (
                       <button type="button" className="btn-primary" style={{ marginLeft: 12, padding: "4px 12px" }} onClick={handleRemoveAllDuplicates}>
@@ -2591,7 +2604,7 @@ function App() {
                 </div>
               ) : (
                 <>
-                  <div className="library-count">{filtered.length} songs</div>
+                  <div className="library-count">{filtered.length.toLocaleString()} {filtered.length === 1 ? 'song' : 'songs'}</div>
                   <VirtualSongGrid
                     songs={filtered}
                     renderSong={song => renderSongCard(song, trimmedDuplicates ? null : filtered, { isSearch: Boolean(trimmedDuplicates) })}

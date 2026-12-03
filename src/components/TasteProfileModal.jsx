@@ -85,13 +85,16 @@ export function TasteProfileModal({
     return playable.length ? playable : songs;
   }, [songs]);
   const theirMix = useMemo(
-    () => (imported ? scoreLibraryWithPassport(imported.passport, pool, { limit: MIX_SIZE }) : null),
-    [imported, pool],
+    () => (imported ? scoreLibraryWithPassport(imported.passport, pool, { limit: MIX_SIZE, gemmaVectors }) : null),
+    [imported, pool, gemmaVectors],
   );
 
   const topArtists = (() => {
-    if (metrics.topArtistsByStarts && metrics.topArtistsByStarts.length > 0) {
-      return metrics.topArtistsByStarts.slice(0, 8);
+    // Playback events fall back to "Unknown" when a song has no artist; never rank that as an artist.
+    const fromStarts = (metrics.topArtistsByStarts || [])
+      .filter(item => item?.artist && !/^unknown( artist)?$/i.test(String(item.artist).trim()));
+    if (fromStarts.length > 0) {
+      return fromStarts.slice(0, 8);
     }
     const artistMap = new Map();
     for (const song of songs) {
@@ -245,7 +248,7 @@ export function TasteProfileModal({
               </div>
               <div className="metric-text-group">
                 <span className="metric-card-label">Library Songs</span>
-                <div className="metric-card-val">{metrics.totalSongs || songs.length}</div>
+                <div className="metric-card-val">{(metrics.totalSongs || songs.length).toLocaleString()}</div>
                 <span className="metric-card-sub">Your music universe</span>
               </div>
             </div>
@@ -266,7 +269,7 @@ export function TasteProfileModal({
               </div>
               <div className="metric-text-group">
                 <span className="metric-card-label">Listening Time</span>
-                <div className="metric-card-val">{listeningMinutes}m</div>
+                <div className="metric-card-val">{listeningMinutes.toLocaleString()}m</div>
                 <span className="metric-card-sub">Total listening time</span>
               </div>
             </div>
@@ -591,7 +594,7 @@ export function TasteProfileModal({
                   type="button"
                   className="taste-export-btn passport-btn--ghost"
                   disabled={!passport || !onPlayMix}
-                  onClick={() => playMix(scoreLibraryWithPassport(blendedPassport(), pool, { limit: MIX_SIZE }), 'a blend of you both')}
+                  onClick={() => playMix(scoreLibraryWithPassport(blendedPassport(), pool, { limit: MIX_SIZE, gemmaVectors }), 'a blend of you both')}
                 >
                   <Merge size={15} />
                   <span>Play a blend of us</span>

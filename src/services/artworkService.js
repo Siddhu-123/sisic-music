@@ -1,8 +1,49 @@
 import { getSongKey } from '../songIdentity.js';
 
-const ARTWORK_MEMORY_LIMIT = 128;
+// Entries are small URL strings, so a library-sized grid can scroll without refetching.
+const ARTWORK_MEMORY_LIMIT = 1024;
 const artworkMemory = new Map();
 const activeFetchPromises = new Map();
+
+// iTunes Search answers 403/429 once a client sends too many requests. Without limits a
+// 4,000-song grid fires one lookup per card and keeps hammering it while blocked.
+const ITUNES_MAX_IN_FLIGHT = 4;
+const ITUNES_BASE_COOLDOWN_MS = 60 * 1000;
+const ITUNES_MAX_COOLDOWN_MS = 15 * 60 * 1000;
+const ITUNES_THROTTLE_STATUSES = new Set([403, 429, 503]);
+let itunesInFlight = 0;
+const itunesWaiters = [];
+let itunesBlockedUntil = 0;
+let itunesCooldownMs = 0;
+
+function acquireITunesSlot() {
+  if (itunesInFlight < ITUNES_MAX_IN_FLIGHT) {
+    itunesInFlight += 1;
+    return Promise.resolve();
+  }
+  return new Promise(resolve => itunesWaiters.push(resolve));
+}
+
+function releaseITunesSlot() {
+  const next = itunesWaiters.shift();
+  if (next) next();
+  else itunesInFlight = Math.max(0, itunesInFlight - 1);
+}
+
+/** True while iTunes lookups are paused after a rate-limit response. */
+export function isITunesCoolingDown(now = Date.now()) {
+  return now < itunesBlockedUntil;
+}
+
+/** Test hook: clears the throttle, cooldown and artwork caches. */
+export function resetArtworkStateForTests() {
+  itunesInFlight = 0;
+  itunesWaiters.length = 0;
+  itunesBlockedUntil = 0;
+  itunesCooldownMs = 0;
+  artworkMemory.clear();
+  activeFetchPromises.clear();
+}
 
 function rememberArtwork(songKey, artwork) {
   if (!songKey || !artwork) return artwork;
@@ -118,12 +159,22 @@ export async function searchITunesArtwork({ artist = '', track = '', album = '' 
   const query = `${cleanArtist} ${cleanTrack}`.trim();
 
   const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=1`;
+  if (isITunesCoolingDown()) return null;
+  await acquireITunesSlot();
   try {
+    // Re-check: the cooldown may have started while this lookup waited for a slot.
+    if (isITunesCoolingDown()) return null;
     const response = await fetch(url, {
       method: 'GET',
       headers: { 'Accept': 'application/json' },
     });
+    if (ITUNES_THROTTLE_STATUSES.has(response.status)) {
+      itunesCooldownMs = Math.min(ITUNES_MAX_COOLDOWN_MS, itunesCooldownMs ? itunesCooldownMs * 2 : ITUNES_BASE_COOLDOWN_MS);
+      itunesBlockedUntil = Date.now() + itunesCooldownMs;
+      return null;
+    }
     if (!response.ok) return null;
+    itunesCooldownMs = 0;
     const data = await response.json();
     if (!data.results || data.results.length === 0) return null;
 
@@ -144,6 +195,8 @@ export async function searchITunesArtwork({ artist = '', track = '', album = '' 
   } catch (error) {
     console.debug('iTunes artwork lookup failed (network or rate limit):', error);
     return null;
+  } finally {
+    releaseITunesSlot();
   }
 }
 
@@ -193,9 +246,10 @@ export async function getSongArtwork(song = {}) {
       activeFetchPromises.delete(songKey);
     }
 
-    // Fallback: Deterministic procedural art
+    // Fallback: Deterministic procedural art. While iTunes is rate limiting, don't cache the
+    // fallback, so the real cover can load once the cooldown ends.
     const procedural = generateProceduralArtwork(song);
-    return rememberArtwork(songKey, procedural);
+    return isITunesCoolingDown() ? procedural : rememberArtwork(songKey, procedural);
   })();
 
   activeFetchPromises.set(songKey, fetchPromise);

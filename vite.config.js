@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isAllowedDevCacheRequest } from './vite-dev-cache-guard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -10,7 +11,12 @@ function sisicDevCachePlugin() {
   return {
     name: 'sisic-dev-cache',
     configureServer(server) {
-      server.middlewares.use('/@sisic-dev-cache/snapshot', (_req, res) => {
+      server.middlewares.use('/@sisic-dev-cache/snapshot', (req, res) => {
+        if (!isAllowedDevCacheRequest(req.headers)) {
+          res.statusCode = 403;
+          res.end();
+          return;
+        }
         try {
           const cacheRoot = path.resolve(__dirname, '../mac-app/.cache');
           const readJson = relPath => {
@@ -20,7 +26,8 @@ function sisicDevCachePlugin() {
           const songsDoc = readJson('sisic-songs.json');
           const playlistsDoc = readJson('sisic-playlists.json');
           const playbackDoc = readJson('sisic-playback-log.json');
-          const vectorsDoc = readJson('embeddinggemma2/vectors-v3.json');
+          // Prefer the v4 fusion pack (fusion/build_fusion_pack.py output) when it has been built.
+          const vectorsDoc = readJson('fusion-v4/vectors-v4.json') || readJson('embeddinggemma2/vectors-v3.json');
           const mergedHistoryDoc = readJson('sisic-merged-history.json');
 
           const payload = {
