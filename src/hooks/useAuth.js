@@ -401,7 +401,7 @@ export function useAuth() {
   const logout = useCallback(async () => {
     setIsAuthorizing(true);
     try {
-      clearAgentTestSession();
+      if (import.meta.env.DEV) clearAgentTestSession();
       const res = await driveService.logout();
       setIsAuthenticated(false);
       setHasAuthorizedSession(false);

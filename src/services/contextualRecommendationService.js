@@ -966,6 +966,7 @@ export async function buildUpNextRecommendations({
   signal,
   getEmbedding,
   gemmaVectors: gemmaVectorsOption,
+  metadataOnly = false,
   sessionSteer,
   rankerWeights,
   fullScanBelow = DEFAULT_FULL_SCAN_THRESHOLD,
@@ -977,7 +978,7 @@ export async function buildUpNextRecommendations({
   collabWeight = 0,
 } = {}) {
   // An empty map means "no Gemma vectors yet": keep the old MusiCNN/metadata path untouched.
-  const gemmaVectors = gemmaVectorsOption?.size ? gemmaVectorsOption : null;
+  const gemmaVectors = !metadataOnly && gemmaVectorsOption?.size ? gemmaVectorsOption : null;
   if (!currentSong || !Array.isArray(librarySongs) || librarySongs.length === 0) return [];
   const currentKey = currentSong.songKey || getSongKey(currentSong);
   if (!currentKey) return [];
@@ -1010,12 +1011,14 @@ export async function buildUpNextRecommendations({
   if (signal?.aborted) return [];
 
   const activeSteer = sessionSteer || createSessionSteer();
+  const gemmaCurrent = gemmaVectors?.get?.(currentKey);
+  const gemmaModel = gemmaCurrent?.embeddingModel || GEMMA2_MODEL;
   if (!sessionSteer && gemmaVectors) {
     // Steer from the current listening session only, not the whole history.
     for (const event of currentSessionEvents(playbackEvents)) {
-      const vector = gemmaVectors?.get?.(event.songKey)?.vector;
+      const row = gemmaVectors.get(event.songKey);
       const weight = outcomeWeight(event);
-      if (vector && weight) activeSteer.observe(vector, weight);
+      if (row?.vector && weight && (row.embeddingModel || GEMMA2_MODEL) === gemmaModel) activeSteer.observe(row.vector, weight);
     }
   }
   const gemmaDimensions = gemmaVectors?.values?.().next?.().value?.vector?.length;
@@ -1024,13 +1027,15 @@ export async function buildUpNextRecommendations({
   let currentMeta = null;
   let currentVector = null;
   let currentEndVector = null;
-  const gemmaCurrent = gemmaVectors?.get?.(currentKey);
-  if (gemmaCurrent?.vector) {
+  if (metadataOnly) {
+    currentVector = getSongVector(currentSong);
+    currentMeta = { vectorType: 'metadata', model: 'sisic-metadata-heuristics', dimensions: EMBEDDING_DIMENSIONS };
+  } else if (gemmaCurrent?.vector) {
     currentVector = validateAndNormalizeVector(gemmaCurrent.vector, gemmaCurrent.vector.length);
     if (currentVector) {
       currentMeta = {
         vectorType: 'gemma',
-        model: gemmaCurrent.embeddingModel || GEMMA2_MODEL,
+        model: gemmaModel,
         dimensions: currentVector.length,
       };
     }
@@ -1123,7 +1128,10 @@ export async function buildUpNextRecommendations({
     let candVector = null;
     let candStartVector = null;
     const gemmaCandidate = gemmaVectors?.get?.(candKey);
-    if (gemmaCandidate?.vector) {
+    if (metadataOnly) {
+      candVector = getSongVector(candidate);
+      candMeta = currentMeta;
+    } else if (gemmaCandidate?.vector) {
       candVector = validateAndNormalizeVector(gemmaCandidate.vector, gemmaCandidate.vector.length);
       if (candVector) {
         candMeta = {
@@ -1180,6 +1188,7 @@ export async function buildUpNextRecommendations({
       candidate,
       candKey,
       candMeta,
+      candVector,
       embeddingSimilarity,
       seamSimilarity,
       isCompatible,
@@ -1229,7 +1238,7 @@ export async function buildUpNextRecommendations({
       similarityScore: hasEmbeddingMatch ? item.embeddingSimilarity : undefined,
       seamSimilarity: typeof item.seamSimilarity === 'number' ? item.seamSimilarity : undefined,
       isFallback: !hasEmbeddingMatch,
-      _vector: item.candMeta?.vectorType === 'gemma' ? gemmaVectors?.get?.(item.candKey)?.vector : item.candidate.vector,
+      _vector: hasEmbeddingMatch ? item.candVector : null,
     };
   });
 

@@ -111,8 +111,9 @@ async function probeDriveStream(streamUrl, signal) {
 
 export async function resolvePlaybackUrl(song, signal) {
   signal?.throwIfAborted();
-  if (song?.isTestTrack && isAgentTestSessionActive(import.meta.env?.VITE_AGENT_TEST_TOKEN, import.meta.env?.VITE_AGENT_TEST_TOKEN_SHA256)) {
-    if (song.testAudioUrl && typeof window !== 'undefined') {
+  if (song?.isTestTrack && typeof window !== 'undefined' && import.meta.env.DEV
+    && isAgentTestSessionActive(import.meta.env.VITE_AGENT_TEST_TOKEN, import.meta.env.VITE_AGENT_TEST_TOKEN_SHA256)) {
+    if (song.testAudioUrl) {
       return new URL(song.testAudioUrl, window.location.href).href;
     }
     return createSynthWavUrl(song.testFreqHz || 220);

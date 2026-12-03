@@ -8,7 +8,7 @@ import {
   buildArtistMix, buildDailyMixes, buildDecadeMix, buildGenreMix, buildMoodMix, buildNicheMix,
   buildTextMix,
 } from './mixEngine.js';
-import { queryTextVector } from './gemmaVectors.js';
+import { GEMMA2_MODEL, queryTextVector } from './gemmaVectors.js';
 import { computeAffinities, createSessionSteer, outcomeWeight } from './behaviourLearning.js';
 
 const GENRE_RULES = [
@@ -144,7 +144,10 @@ export async function buildExploreTextMix(text, ctx = {}, serviceOptions = {}) {
   if (!query) return { id: 'text-mix', title: 'Inspired by your search', songs: [] };
   const result = await queryTextVector({ ...serviceOptions, text: query });
   const textVector = result?.vector || result?.textVector;
-  const songs = textVector ? buildTextMix(textVector, ctx, { size: serviceOptions.size || 40 }) : [];
+  const source = ctx.gemmaVectors || ctx.vectors;
+  const model = result?.model || GEMMA2_MODEL;
+  const gemmaVectors = new Map([...(source || [])].filter(([, row]) => (row.embeddingModel || GEMMA2_MODEL) === model));
+  const songs = textVector ? buildTextMix(textVector, { ...ctx, gemmaVectors, vectors: null }, { size: serviceOptions.size || 40 }) : [];
   return { id: `text-${normalizeText(query)}`, title: `Inspired by “${query}”`, subtitle: 'Expanded from your search with EmbeddingGemma', songs };
 }
 
@@ -168,6 +171,7 @@ export function buildExploreMixes(songs = [], {
   gemmaVectors,
   affinities,
   textVector,
+  textVectorModel = GEMMA2_MODEL,
 } = {}) {
   const pool = songs.filter(song => songKey(song));
   const liked = new Set(likedSongKeys);
@@ -179,7 +183,7 @@ export function buildExploreMixes(songs = [], {
   const hasGemma = gemmaVectors instanceof Map && gemmaVectors.size > 0;
   const firstGemmaRow = hasGemma ? gemmaVectors.values().next().value : null;
   const dimensions = firstGemmaRow?.vector?.length || null;
-  const targetModel = firstGemmaRow?.embeddingModel || 'embeddinggemma-2@fp32/clip30/v1';
+  const targetModel = firstGemmaRow?.embeddingModel || GEMMA2_MODEL;
   const sessionSteer = hasGemma ? createSessionSteer() : null;
   if (sessionSteer) currentSessionEvents(playbackEvents).forEach(event => {
     const vector = gemmaVectors.get(event.songKey)?.vector;
@@ -214,7 +218,7 @@ export function buildExploreMixes(songs = [], {
 
   if (gemmaVectors instanceof Map && gemmaVectors.size) {
     // Affinities once for all mixes; size 12 keeps each flow ordering small.
-    const context = { songs: pool, gemmaVectors, affinities: affinities || computeAffinities(playbackEvents, { now: new Date(now) }), events: playbackEvents, now, textVector, size: 12, timeBudgetMs: 150 };
+    const context = { songs: pool, gemmaVectors, affinities: affinities || computeAffinities(playbackEvents, { now: new Date(now) }), events: playbackEvents, now, textVector: textVectorModel === targetModel ? textVector : null, size: 12, timeBudgetMs: 150 };
     const artists = [...new Set(ranked.map(song => song.artist).filter(Boolean))].slice(0, 2);
     const decades = [...new Set(pool.map(song => Math.floor(Number(song.year || String(song.releaseDate || '').slice(0, 4)) / 10) * 10).filter(Number.isFinite))].sort((a, b) => b - a).slice(0, 2);
     for (const artist of artists) mixes.push({ id: `artist-${normalizeText(artist)}`, title: `${artist} mix`, subtitle: 'Artist essentials and close matches', songs: buildArtistMix(artist, context, { size: 12 }).slice(0, 12) });

@@ -14,7 +14,7 @@ import numpy as np
 from sisic_embed import core
 
 PCA_MODEL_ID = "discogs-effnet-bsdynamic-1"
-VECTORS_MODEL_ID = "sisic-recs-v4/fusion-wh128-effnet128-int8"
+VECTORS_MODEL_ID = "fusion-v4"
 PCA_DIMS = 128
 FUSED_DIMS = 256
 BOUNDARY_DIMS = 64

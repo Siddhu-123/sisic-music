@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import { db } from '../db.js';
 import { getPreferredVectorSpace, loadLearnedAudioEmbeddings } from './embeddingService.js';
@@ -6,6 +7,7 @@ import { transitionCost } from './flowPath.js';
 import {
   GEMMA2_DIMENSIONS,
   GEMMA2_MODEL,
+  LEGACY_RECS_V4_MODEL,
   RECS_V3_BOUNDARY_DIMENSIONS,
   RECS_V3_DIMENSIONS,
   RECS_V3_MODEL,
@@ -18,6 +20,7 @@ import {
   loadPreferredSongVectors,
   matchExportToLibrary,
   queryTextVector,
+  syncFusionVectorsFromDrive,
   syncGemmaVectorsFromService,
 } from './gemmaVectors.js';
 
@@ -340,7 +343,7 @@ test('imports Recommender v4 256D fusion int8 vectors with 64D boundaries, rejec
   };
 
   try {
-    assert.equal(RECS_V4_MODEL, 'sisic-recs-v4/fusion-wh128-effnet128-int8');
+    assert.equal(RECS_V4_MODEL, 'fusion-v4');
     assert.equal(RECS_V4_DIMENSIONS, 256);
     assert.equal(RECS_V4_BOUNDARY_DIMENSIONS, 64);
 
@@ -425,7 +428,7 @@ test('imports Recommender v4 256D fusion int8 vectors with 64D boundaries, rejec
 
     // Verify loadLearnedAudioEmbeddings routes v4 payload to importGemmaVectors
     const viaLoader = await loadLearnedAudioEmbeddings({
-      model: RECS_V4_MODEL,
+      model: LEGACY_RECS_V4_MODEL,
       dimensions: RECS_V4_DIMENSIONS,
       boundaryDimensions: RECS_V4_BOUNDARY_DIMENSIONS,
       songs: [{ songKey: 'v4-seed', vectorI8: seedEnc.b64, vectorScale: seedEnc.scale }],
@@ -434,6 +437,7 @@ test('imports Recommender v4 256D fusion int8 vectors with 64D boundaries, rejec
 
     // Verify gemmaNeighbors works with 256-D v4 rows and does not mix with v3 or gemma2 rows
     const mixedPool = [
+      { songKey: 'v4-seed', embeddingModel: GEMMA2_MODEL, dimensions: 256, vector: saved[0].vector },
       ...saved.slice(0, 3),
       { songKey: 'v3-other', embeddingModel: RECS_V3_MODEL, dimensions: 128, vector: new Array(128).fill(0).map((_, i) => (i === 0 ? 1 : 0)) },
       { songKey: 'gemma-other', embeddingModel: GEMMA2_MODEL, dimensions: 256, vector: saved[0].vector },
@@ -443,32 +447,103 @@ test('imports Recommender v4 256D fusion int8 vectors with 64D boundaries, rejec
     assert.ok(nbrs[0].similarityScore > 0.99);
     assert.ok(nbrs[1].similarityScore < 0.05);
 
-    // Verify loadPreferredSongVectors preference order: v4 > v3 > gemma2
-    const rowsByModel = new Map([
-      [RECS_V4_MODEL, [saved[0]]],
-      [RECS_V3_MODEL, [{ songKey: 'v3-1', embeddingModel: RECS_V3_MODEL }]],
-      [GEMMA2_MODEL, [{ songKey: 'g2-1', embeddingModel: GEMMA2_MODEL }]],
-    ]);
-    db.songVectors.where = () => ({
-      equals: model => ({
-        toArray: async () => rowsByModel.get(model) || [],
-      }),
-    });
-
-    const prefAll = await loadPreferredSongVectors();
-    assert.equal(prefAll.model, RECS_V4_MODEL);
-    assert.equal(prefAll.rows[0].songKey, 'v4-seed');
-
-    rowsByModel.set(RECS_V4_MODEL, []);
-    const prefNoV4 = await loadPreferredSongVectors();
-    assert.equal(prefNoV4.model, RECS_V3_MODEL);
-
-    rowsByModel.set(RECS_V3_MODEL, []);
-    const prefOnlyGemma = await loadPreferredSongVectors();
-    assert.equal(prefOnlyGemma.model, GEMMA2_MODEL);
   } finally {
     db.songVectors.bulkPut = originalBulkPut;
     db.songVectors.put = originalPut;
     db.songVectors.where = originalWhere;
   }
+});
+
+test('loads one preferred space for the library or current song', async t => {
+  const row = (songKey, embeddingModel) => ({ songKey, embeddingModel });
+  const rowsByModel = new Map([
+    [RECS_V4_MODEL, [row('all', RECS_V4_MODEL)]],
+    [GEMMA2_MODEL, [row('all', GEMMA2_MODEL), row('raw', GEMMA2_MODEL)]],
+    [RECS_V3_MODEL, [row('all', RECS_V3_MODEL), row('raw', RECS_V3_MODEL), row('v3', RECS_V3_MODEL)]],
+    [LEGACY_RECS_V4_MODEL, [row('old', LEGACY_RECS_V4_MODEL)]],
+  ]);
+  t.mock.method(db.songVectors, 'where', () => ({
+    equals: model => ({
+      count: async () => rowsByModel.get(model)?.length || 0,
+      toArray: async () => rowsByModel.get(model) || [],
+    }),
+  }));
+  t.mock.method(db.songVectors, 'get', async ([songKey, model]) => rowsByModel.get(model)?.find(item => item.songKey === songKey));
+  assert.deepEqual(await loadPreferredSongVectors(), { model: RECS_V4_MODEL, rows: [row('all', RECS_V4_MODEL)] });
+  assert.equal((await loadPreferredSongVectors('all')).model, RECS_V4_MODEL);
+  assert.equal((await loadPreferredSongVectors('raw')).model, GEMMA2_MODEL);
+  assert.equal((await loadPreferredSongVectors('v3')).model, RECS_V3_MODEL);
+  assert.deepEqual(await loadPreferredSongVectors('old'), { model: null, rows: [] });
+  assert.deepEqual(await loadPreferredSongVectors('absent'), { model: null, rows: [] });
+
+  rowsByModel.delete(RECS_V4_MODEL);
+  assert.deepEqual(await loadPreferredSongVectors(), { model: RECS_V4_MODEL, rows: [row('old', RECS_V4_MODEL)] });
+  rowsByModel.delete(LEGACY_RECS_V4_MODEL);
+  assert.equal((await loadPreferredSongVectors()).model, GEMMA2_MODEL);
+  rowsByModel.delete(GEMMA2_MODEL);
+  assert.equal((await loadPreferredSongVectors()).model, RECS_V3_MODEL);
+});
+
+test('Drive sync loads one compact fusion pack, skips unchanged downloads, and replaces the prior fusion space', async t => {
+  const metadata = new Map();
+  const written = new Map([[RECS_V4_MODEL, [{ songKey: 'stale' }]], [GEMMA2_MODEL, [{ songKey: 'raw' }]]]);
+  t.mock.method(db, 'transaction', async (...args) => args.at(-1)());
+  t.mock.method(db.metadata, 'get', async key => metadata.get(key));
+  t.mock.method(db.metadata, 'put', async row => metadata.set(row.key, row));
+  t.mock.method(db.songVectors, 'where', index => {
+    assert.equal(index, 'embeddingModel');
+    return { anyOf: (...models) => ({ delete: async () => models.forEach(model => written.delete(model)) }) };
+  });
+  t.mock.method(db.songVectors, 'bulkPut', async rows => written.set(rows[0].embeddingModel, rows));
+
+  let remote = null;
+  const pack = {
+    model: 'fusion-v4',
+    dimensions: 256,
+    boundaryDimensions: 64,
+    songs: ['alpha', 'beta'].map(songKey => ({
+      songKey,
+      vectorI8: Buffer.from(vector(0)).toString('base64'),
+      vectorScale: 0.01,
+      startI8: Buffer.from(vector(1, 64)).toString('base64'),
+      startScale: 0.01,
+    })),
+  };
+  const downloads = [];
+  const driveService = {
+    async findJsonIndexFile(folder, filename, options) {
+      assert.equal(folder, 'music-folder');
+      assert.equal(filename, 'vectors-v4.json');
+      assert.equal(options.forceRefresh, true);
+      return remote;
+    },
+    async readJsonFile(fileId, filename) {
+      downloads.push([fileId, filename]);
+      return pack;
+    },
+  };
+  const sync = (...songKeys) => syncFusionVectorsFromDrive({
+    driveService, folderId: 'music-folder', librarySongs: songKeys.map(songKey => ({ songKey })),
+  });
+  assert.equal(await sync('alpha'), null);
+  remote = { id: 'pack-file', modifiedTime: '2026-12-03T00:00:00Z' };
+  assert.deepEqual(await sync('alpha'), { imported: 1, unmatched: 1, skipped: 0 });
+  assert.equal(written.get(RECS_V4_MODEL)[0].vector[0], 1);
+  assert.equal(written.get(RECS_V4_MODEL)[0].startVector[1], 1);
+  assert.equal(await sync('alpha'), null);
+  assert.deepEqual(downloads, [['pack-file', 'vectors-v4.json']]);
+
+  assert.deepEqual(await sync('alpha', 'beta'), { imported: 2, unmatched: 0, skipped: 0 });
+  assert.equal(await sync('beta', 'alpha'), null);
+  pack.songs.shift();
+  remote = { ...remote, modifiedTime: '2026-12-04T00:00:00Z' };
+  assert.deepEqual(await sync('alpha', 'beta'), { imported: 1, unmatched: 0, skipped: 0 });
+  assert.deepEqual(written.get(RECS_V4_MODEL).map(item => item.songKey), ['beta']);
+  assert.equal(written.get(GEMMA2_MODEL)[0].songKey, 'raw');
+  assert.equal(downloads.length, 3);
+
+  pack.dimensions = 128;
+  remote = { ...remote, modifiedTime: '2026-12-05T00:00:00Z' };
+  await assert.rejects(sync('alpha', 'beta'), /not a fusion-v4 256D vector pack/);
+  assert.deepEqual(written.get(RECS_V4_MODEL).map(item => item.songKey), ['beta']);
 });

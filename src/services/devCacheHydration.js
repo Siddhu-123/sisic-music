@@ -1,5 +1,5 @@
 import { bulkSeedSnapshotToDb, db } from '../db.js';
-import { importGemmaVectors, RECS_V3_MODEL, RECS_V4_MODEL } from './gemmaVectors.js';
+import { canonicalGemmaModel, importGemmaVectors, RECS_V3_MODEL, RECS_V4_MODEL } from './gemmaVectors.js';
 import { EXTERNAL_HISTORY_STORAGE_KEY, saveExternalHistoryPack } from './personalRanker.js';
 import { asSongRecord } from '../songIdentity.js';
 
@@ -28,7 +28,7 @@ export async function hydrateFromDevCache({ force = false, fetchImpl = fetch } =
       ]);
       const existingPackVecCount = existingV4Count > 0 ? existingV4Count : existingV3Count;
       const hasExternalHistory = Boolean(existingExtMeta?.value?.events?.length);
-      if (existingCount >= 4000 && existingPackVecCount >= 3900 && existingEventCount > 0 && hasExternalHistory && !force) {
+      if (existingCount >= 4000 && existingV4Count >= 3900 && existingEventCount > 0 && hasExternalHistory && !force) {
         return { hydrated: false, songCount: existingCount, vectorCount: existingVecCount, eventCount: existingEventCount };
       }
 
@@ -71,10 +71,10 @@ export async function hydrateFromDevCache({ force = false, fetchImpl = fetch } =
       }
 
       let importedVectors = existingVecCount;
-      const payloadModel = snapshot.vectorsPayload?.model;
+      const payloadModel = canonicalGemmaModel(snapshot.vectorsPayload?.model);
       const targetModelCount = payloadModel === RECS_V4_MODEL ? existingV4Count : existingPackVecCount;
       if ((targetModelCount < 3900 || force) && snapshot.vectorsPayload) {
-        const vecRes = await importGemmaVectors(snapshot.vectorsPayload, normalizedSongs);
+        const vecRes = await importGemmaVectors(snapshot.vectorsPayload, normalizedSongs, { replaceFusionPack: true });
         importedVectors = vecRes?.imported || 0;
       }
 

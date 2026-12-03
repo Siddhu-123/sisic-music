@@ -700,10 +700,10 @@ export class GoogleDriveService {
     }
   }
 
-  async findJsonIndexFile(folderId, filename) {
+  async findJsonIndexFile(folderId, filename, { forceRefresh = false } = {}) {
     const cacheKey = `${folderId}:${filename}`;
     const cached = this.indexFileCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached && !forceRefresh) return cached;
 
     const escapedFolder = escapeDriveQuery(folderId);
     const escapedName = escapeDriveQuery(filename);

@@ -254,3 +254,22 @@ test('buildTastePassport derives a 128D learned-audio primary space when gemmaVe
   assert.equal(passport.spaces[0].dimensions, 128);
   assert.equal(passport.spaces[0].interoperable, true);
 });
+
+test('fusion passports match only the local fusion pack revision', () => {
+  const songs = Array.from({ length: 14 }, (_, i) => ({
+    songKey: `fusion-${i}`, artist: `Artist ${i % 3}`, track: `Track ${i}`,
+  }));
+  const vectorsFor = packRevision => new Map(songs.map((song, i) => [song.songKey, {
+    embeddingModel: 'fusion-v4',
+    dimensions: 256,
+    vector: Array.from({ length: 256 }, (_, d) => (d === i ? 1 : 0.05)),
+    packRevision,
+  }]));
+  const original = vectorsFor('2026-12-03T00:00:00.000Z');
+  const updated = vectorsFor('2026-12-04T00:00:00.000Z');
+  const passport = buildTastePassport({
+    songs, likedSongKeys: ['fusion-0', 'fusion-1'], gemmaVectors: original,
+  });
+  assert.equal(scoreLibraryWithPassport(passport, songs, { gemmaVectors: original }).mode, 'audio-space');
+  assert.equal(scoreLibraryWithPassport(passport, songs, { gemmaVectors: updated }).mode, 'metadata-space');
+});

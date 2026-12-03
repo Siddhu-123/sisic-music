@@ -21,7 +21,6 @@ import {
   updateSongMetadataInDb,
   updateSyncOutbox,
   upsertSongToDb,
-  db,
 } from './db.js';
 import { driveService } from './services/GoogleDriveService.js';
 import { useAudioPlayer } from './hooks/useAudioPlayer.js';
@@ -68,8 +67,10 @@ import {
   RECS_V3_MODEL,
   RECS_V4_DIMENSIONS,
   RECS_V4_MODEL,
+  canonicalGemmaModel,
   importGemmaVectors,
   loadPreferredSongVectors,
+  syncFusionVectorsFromDrive,
   syncGemmaVectorsFromService,
 } from './services/gemmaVectors.js';
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
@@ -318,7 +319,7 @@ function App() {
 
 
   useEffect(() => {
-    if (!isTestSession) return;
+    if (!import.meta.env.DEV || !isTestSession) return;
     seedTestLibraryIfEmpty().catch(err => console.warn('Test library seed failed:', err));
   }, [isTestSession]);
   const player = useAudioPlayer();
@@ -413,6 +414,7 @@ function App() {
   const [catalogue, setCatalogue] = useState([]);
   const [catalogueLoading, setCatalogueLoading] = useState(false);
   const [driveIndexSongs, setDriveIndexSongs] = useState([]);
+  const [driveIndexesLoaded, setDriveIndexesLoaded] = useState(false);
   const [driveDeletedSongs, setDriveDeletedSongs] = useState([]);
   const [driveDuplicateSongs, setDriveDuplicateSongs] = useState([]);
   const [drivePlaybackEvents, setDrivePlaybackEvents] = useState([]);
@@ -963,6 +965,8 @@ function App() {
       .filter(song => song?.songKey)
       .filter(song => !deletedSongKeySet.has(song.songKey) && !duplicateSongKeySet.has(song.songKey));
   }, [allSongsByKey, deletedSongKeySet, duplicateSongKeySet]);
+  const exploreLibrarySongsRef = useRef(exploreLibrarySongs);
+  exploreLibrarySongsRef.current = exploreLibrarySongs;
 
   const exploreBrowseSongs = useMemo(() => {
     const byKey = new Map(exploreLibrarySongs.map(song => [song.songKey, song]));
@@ -1037,6 +1041,8 @@ function App() {
         setHasPendingJobs((result.jobs || []).some(job => job.status === 'queued' || job.status === 'downloading'));
       } catch (error) {
         console.error('Drive index load failed:', error);
+      } finally {
+        if (!cancelled) setDriveIndexesLoaded(true);
       }
     };
 
@@ -1046,6 +1052,38 @@ function App() {
       cancel();
     };
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !DRIVE_FOLDER_ID || !libraryLoaded || !driveIndexesLoaded) return undefined;
+    let cancelled = false;
+    let syncing = false;
+    const syncVectors = async () => {
+      if (syncing || !driveService.isAuthenticated) return;
+      syncing = true;
+      try {
+        const result = await syncFusionVectorsFromDrive({
+          driveService,
+          folderId: DRIVE_FOLDER_ID,
+          librarySongs: exploreLibrarySongsRef.current,
+        });
+        if (!cancelled && result?.imported) {
+          await reloadGemmaVectors();
+          broadcastTabMessage('library-updated', { reason: 'fusion-vectors' });
+        }
+      } catch (error) {
+        if (!cancelled) console.warn('Drive fusion vector sync failed:', error);
+      } finally {
+        syncing = false;
+      }
+    };
+    const cancel = scheduleIdleWork(syncVectors, 2500);
+    const interval = window.setInterval(syncVectors, 30 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      cancel();
+      window.clearInterval(interval);
+    };
+  }, [driveIndexSongs, driveIndexesLoaded, isAuthenticated, libraryLoaded, reloadGemmaVectors]);
 
   useEffect(() => {
     if (!isAuthenticated || !hasPendingJobs) return undefined;
@@ -1475,13 +1513,20 @@ function App() {
   const collabScoring = useMemo(() => resolvePersonalRankerCollab(personalRankerState), [personalRankerState]);
 
   const handleGetRecommendations = useCallback(async ({ currentSong, manualQueue = [], signal }) => {
-    const hasGemmaVectors = gemmaVectors.size > 0;
+    if (!currentSong) return [];
+    const key = currentSong.songKey || getSongKey(currentSong);
+    let seedVectors = gemmaVectors;
+    if (!seedVectors.has(key)) {
+      const { rows } = await loadPreferredSongVectors(key).catch(() => ({ rows: [] }));
+      seedVectors = new Map(rows.map(row => [row.songKey, row]));
+    }
     const learnedWeights = personalRankerState?.rankerEnabled ? personalRankerState.rankerWeights : undefined;
     const recs = await computeUpNextRecommendationsAsync({
       currentSong,
       librarySongs: exploreLibrarySongs,
       playbackEvents: canonicalPlaybackEvents,
-      ...(hasGemmaVectors ? { gemmaVectors } : {}),
+      gemmaVectors: seedVectors,
+      metadataOnly: seedVectors.size === 0,
       ...(learnedWeights ? { rankerWeights: learnedWeights } : {}),
       ...(collabScoring.collabGraph ? { collabGraph: collabScoring.collabGraph, collabWeight: collabScoring.collabWeight } : {}),
       likedSongKeys: canonicalLikedKeys,
@@ -1489,11 +1534,6 @@ function App() {
       manualQueue,
       limit: 6,
       signal,
-      ...(!hasGemmaVectors ? {
-        getEmbedding: async (key) => {
-          try { return await db.songEmbeddings.get(key); } catch { return null; }
-        },
-      } : {}),
     });
     return signal?.aborted ? [] : recs;
   }, [canonicalLikedKeys, canonicalPlaybackEvents, collabScoring.collabGraph, collabScoring.collabWeight, exploreLibrarySongs, gemmaVectors, personalRankerState]);
@@ -1620,11 +1660,11 @@ function App() {
       const payload = JSON.parse(await file.text());
       const isSupportedModel = (payload?.model === GEMMA2_MODEL && payload?.dimensions === GEMMA2_DIMENSIONS)
         || (payload?.model === RECS_V3_MODEL && payload?.dimensions === RECS_V3_DIMENSIONS)
-        || (payload?.model === RECS_V4_MODEL && payload?.dimensions === RECS_V4_DIMENSIONS);
+        || (canonicalGemmaModel(payload?.model) === RECS_V4_MODEL && payload?.dimensions === RECS_V4_DIMENSIONS);
       if (!isSupportedModel || !Array.isArray(payload?.songs)) {
         throw new Error('This file is not a supported EmbeddingGemma vectors export.');
       }
-      const result = await importGemmaVectors(payload, allSongs);
+      const result = await importGemmaVectors(payload, exploreLibrarySongs, { replaceFusionPack: true });
       await reloadGemmaVectors();
       addToast(`EmbeddingGemma import: ${result.imported} imported · ${result.unmatched} unmatched · ${result.skipped} skipped`);
     } catch (error) {
@@ -1632,7 +1672,7 @@ function App() {
     } finally {
       event.target.value = '';
     }
-  }, [addToast, allSongs, reloadGemmaVectors]);
+  }, [addToast, exploreLibrarySongs, reloadGemmaVectors]);
 
   // Drive audio uses native streaming; no whole-track JavaScript audio buffer is created.
 

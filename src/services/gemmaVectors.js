@@ -1,4 +1,4 @@
-import { db, getSongVectors, saveSongVectors } from '../db.js';
+import { db, getSongVector, getSongVectors, saveSongVectors } from '../db.js';
 import { findSimilarSongMatch, getSongKey, tokenSet } from '../songIdentity.js';
 import { DEFAULT_FULL_SCAN_THRESHOLD, selectStage1Candidates } from './candidateIndex.js';
 
@@ -7,9 +7,13 @@ export const GEMMA2_DIMENSIONS = 256;
 export const RECS_V3_MODEL = 'sisic-recs-v3/softwhiten-128d-int8';
 export const RECS_V3_DIMENSIONS = 128;
 export const RECS_V3_BOUNDARY_DIMENSIONS = 64;
-export const RECS_V4_MODEL = 'sisic-recs-v4/fusion-wh128-effnet128-int8';
+export const RECS_V4_MODEL = 'fusion-v4';
 export const RECS_V4_DIMENSIONS = 256;
 export const RECS_V4_BOUNDARY_DIMENSIONS = 64;
+export const LEGACY_RECS_V4_MODEL = 'sisic-recs-v4/fusion-wh128-effnet128-int8';
+export const GEMMA_MODEL_PREFERENCE = [RECS_V4_MODEL, GEMMA2_MODEL, RECS_V3_MODEL];
+const FUSION_PACK_FILENAME = 'vectors-v4.json';
+const FUSION_DRIVE_STATE_KEY = 'driveFusionPack';
 const BOUNDARY_DIMENSIONS = 128;
 const CURSOR_KEY = `gemmaVectorsCursor:${GEMMA2_MODEL}`;
 
@@ -47,13 +51,23 @@ export function decodeInt8Base64Unit(b64, scale = 1, expectedDims = null) {
   return out;
 }
 
-export async function loadPreferredSongVectors() {
-  const v4Rows = await getSongVectors(RECS_V4_MODEL);
-  if (v4Rows.length > 0) return { model: RECS_V4_MODEL, rows: v4Rows };
-  const v3Rows = await getSongVectors(RECS_V3_MODEL);
-  if (v3Rows.length > 0) return { model: RECS_V3_MODEL, rows: v3Rows };
-  const legacyRows = await getSongVectors(GEMMA2_MODEL);
-  return { model: GEMMA2_MODEL, rows: legacyRows };
+export function canonicalGemmaModel(model) {
+  return model === LEGACY_RECS_V4_MODEL ? RECS_V4_MODEL : model;
+}
+
+export async function loadPreferredSongVectors(songKey = '') {
+  for (const model of GEMMA_MODEL_PREFERENCE) {
+    let storedModel = model;
+    if (model === RECS_V4_MODEL && !await db.songVectors.where('embeddingModel').equals(model).count()) {
+      storedModel = LEGACY_RECS_V4_MODEL;
+    }
+    if (songKey && !await getSongVector(songKey, storedModel)) continue;
+    const rows = await getSongVectors(storedModel);
+    if (songKey ? rows.some(row => row.songKey === songKey) : rows.length > 0) {
+      return { model, rows: storedModel === model ? rows : rows.map(row => ({ ...row, embeddingModel: model })) };
+    }
+  }
+  return { model: null, rows: [] };
 }
 
 function normalizeVector(vector, dimensions) {
@@ -189,16 +203,19 @@ export function matchExportToLibrary(records = [], librarySongs = []) {
   return { matches, unmatched };
 }
 
-export async function importGemmaVectors(payload, librarySongs = []) {
+export async function importGemmaVectors(payload, librarySongs = [], { replaceFusionPack = false, driveRevision } = {}) {
   const isLegacy = payload?.model === GEMMA2_MODEL && payload?.dimensions === GEMMA2_DIMENSIONS;
   const isV3 = payload?.model === RECS_V3_MODEL && payload?.dimensions === RECS_V3_DIMENSIONS;
-  const isV4 = payload?.model === RECS_V4_MODEL && payload?.dimensions === RECS_V4_DIMENSIONS;
+  const isV4 = canonicalGemmaModel(payload?.model) === RECS_V4_MODEL && payload?.dimensions === RECS_V4_DIMENSIONS;
   const isRecsPack = isV3 || isV4;
   if (!payload || (!isLegacy && !isRecsPack) || !Array.isArray(payload.songs)) {
     return { imported: 0, unmatched: 0, skipped: Array.isArray(payload?.songs) ? payload.songs.length : 0 };
   }
-  const targetModel = payload.model;
+  const targetModel = canonicalGemmaModel(payload.model);
   const targetDims = payload.dimensions;
+  const packRevision = isV4 && Number.isFinite(Date.parse(payload.generatedAt))
+    ? new Date(payload.generatedAt).toISOString()
+    : '';
   const defaultPackBoundaryDims = isV4 ? RECS_V4_BOUNDARY_DIMENSIONS : RECS_V3_BOUNDARY_DIMENSIONS;
   const targetBoundaryDims = isRecsPack
     ? (Number(payload.boundaryDimensions) || defaultPackBoundaryDims)
@@ -209,7 +226,7 @@ export async function importGemmaVectors(payload, librarySongs = []) {
   let skipped = 0;
   const rows = [];
   for (const { record, song } of matches) {
-    if (record.model && record.model !== targetModel) {
+    if (record.model && canonicalGemmaModel(record.model) !== targetModel) {
       skipped++;
       continue;
     }
@@ -241,6 +258,7 @@ export async function importGemmaVectors(payload, librarySongs = []) {
     rows.push({
       songKey: song.songKey || getSongKey(song),
       embeddingModel: targetModel,
+      ...(packRevision ? { packRevision } : {}),
       vector,
       dimensions: targetDims,
       boundaryDimensions: targetBoundaryDims,
@@ -259,7 +277,31 @@ export async function importGemmaVectors(payload, librarySongs = []) {
     });
   }
   // One bulkPut per 500 rows instead of a transaction per song (a full export is ~5,000 rows).
-  const imported = await saveSongVectors(rows);
+  const imported = isV4 && replaceFusionPack
+    ? await db.transaction('rw', db.songVectors, db.metadata, async () => {
+      if (driveRevision) {
+        const previous = (await db.metadata.get(FUSION_DRIVE_STATE_KEY))?.value;
+        if (previous?.folderId === driveRevision.folderId && previous.modifiedTime > driveRevision.modifiedTime) return 0;
+      }
+      if (rows.length) {
+        // A rebuild can refit PCA, so all rows from an older fusion pack must leave together.
+        await db.songVectors.where('embeddingModel').anyOf(RECS_V4_MODEL, LEGACY_RECS_V4_MODEL).delete();
+      }
+      const count = await saveSongVectors(rows);
+      if (driveRevision) {
+        await db.metadata.put({
+          key: FUSION_DRIVE_STATE_KEY,
+          value: {
+            ...driveRevision,
+            librarySignature: unmatched.length ? driveRevision.librarySignature : null,
+          },
+        });
+      } else if (count) {
+        await db.metadata.delete(FUSION_DRIVE_STATE_KEY);
+      }
+      return count;
+    })
+    : await saveSongVectors(rows);
   if (isRecsPack && Array.isArray(payload.clusterCentroids) && db?.metadata) {
     const centroids = payload.clusterCentroids
       .map(c => decodeInt8Base64Unit(c?.vectorI8, c?.vectorScale, targetDims))
@@ -272,6 +314,32 @@ export async function importGemmaVectors(payload, librarySongs = []) {
     }
   }
   return { imported, unmatched: unmatched.length, skipped };
+}
+
+export async function syncFusionVectorsFromDrive({ driveService, folderId, librarySongs = [] }) {
+  if (!folderId || !librarySongs.length) return null;
+  const file = await driveService.findJsonIndexFile(folderId, FUSION_PACK_FILENAME, { forceRefresh: true });
+  if (!file) return null;
+  const previous = (await db.metadata.get(FUSION_DRIVE_STATE_KEY))?.value;
+  const sameRevision = previous?.folderId === folderId && previous.fileId === file.id
+    && previous.modifiedTime === file.modifiedTime;
+  if (sameRevision && previous.librarySignature === null) return null;
+  const identities = librarySongs.map(song => JSON.stringify([
+    song.songKey || getSongKey(song), song.artist, song.track, song.filename || song.fileName,
+  ])).sort();
+  const signatureBytes = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(identities.join('\n')));
+  const librarySignature = Array.from(new Uint8Array(signatureBytes)).join(',');
+  if (sameRevision && previous.librarySignature === librarySignature) return null;
+
+  const payload = await driveService.readJsonFile(file.id, FUSION_PACK_FILENAME);
+  if (canonicalGemmaModel(payload?.model) !== RECS_V4_MODEL
+    || payload?.dimensions !== RECS_V4_DIMENSIONS || !Array.isArray(payload?.songs)) {
+    throw new Error('Drive vectors-v4.json is not a fusion-v4 256D vector pack.');
+  }
+  return importGemmaVectors(payload, librarySongs, {
+    replaceFusionPack: true,
+    driveRevision: { folderId, fileId: file.id, modifiedTime: file.modifiedTime, librarySignature },
+  });
 }
 
 function normalizeServiceBaseUrl(baseUrl) {
@@ -357,7 +425,7 @@ export async function queryTextVector({ baseUrl, token, text, fetchImpl = fetch 
 }
 
 export function gemmaNeighbors(seedKey, rows, k = 12, { fullScanBelow = DEFAULT_FULL_SCAN_THRESHOLD, stage1Limit = 3000 } = {}) {
-  const seed = rows.find(row => row.songKey === seedKey && (row.embeddingModel === RECS_V4_MODEL || row.embeddingModel === RECS_V3_MODEL || row.embeddingModel === GEMMA2_MODEL));
+  const seed = GEMMA_MODEL_PREFERENCE.map(model => rows.find(row => row.songKey === seedKey && row.embeddingModel === model)).find(Boolean);
   const seedModel = seed?.embeddingModel || GEMMA2_MODEL;
   const dims = seed?.dimensions || seed?.vector?.length || (
     seedModel === RECS_V4_MODEL

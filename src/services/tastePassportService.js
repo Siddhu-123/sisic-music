@@ -14,6 +14,7 @@
 //  * Nothing here is a play log: no timestamps, no Drive ids, no file names.
 
 import { getSongKey } from '../songIdentity.js';
+import { RECS_V4_MODEL } from './gemmaVectors.js';
 import {
   areVectorSpacesCompatible,
   buildContextualTasteProfile,
@@ -39,14 +40,15 @@ const roundVector = vector => vector.map(round);
 const text = (value, max = 160) => String(value ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, max);
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value);
 
-export function passportSpaceId({ vectorType, model, dimensions }) {
-  return `${vectorType}:${model}:${dimensions}`;
+export function passportSpaceId({ vectorType, model, dimensions, packRevision }) {
+  const id = `${vectorType}:${model}:${dimensions}`;
+  return model === RECS_V4_MODEL && packRevision ? `${id}:${packRevision}` : id;
 }
 
 // The learned-audio model is only interoperable when it is a named, public one.
 // The metadata space is a hashing scheme private to this app, so it is labelled as such.
 function isInteroperable({ vectorType, model }) {
-  return vectorType === 'learned-audio' && Boolean(model) && model !== 'unknown-audio-model';
+  return vectorType === 'learned-audio' && Boolean(model) && model !== 'unknown-audio-model' && model !== RECS_V4_MODEL;
 }
 
 function normaliseWeights(entries, max) {
@@ -113,18 +115,24 @@ export function buildTastePassport({
 } = {}) {
   const local = chooseGalaxySpace(songs, { gemmaVectors });
   const targets = [];
-  if (local.audio) targets.push({ vectorType: 'learned-audio', model: local.audio.model, dimensions: local.audio.dimensions });
+  if (local.audio && (local.audio.model !== RECS_V4_MODEL || local.audio.packRevision)) {
+    const { model, dimensions, packRevision } = local.audio;
+    targets.push({ vectorType: 'learned-audio', model, dimensions, ...(packRevision ? { packRevision } : {}) });
+  }
   targets.push({ vectorType: 'metadata', model: METADATA_EMBEDDING_MODEL, dimensions: EMBEDDING_DIMENSIONS });
 
   const spaces = [];
   let signalProfile = null;
   for (const target of targets) {
+    const targetVectors = target.packRevision
+      ? new Map([...gemmaVectors].filter(([, row]) => row.packRevision === target.packRevision))
+      : gemmaVectors;
     const profile = buildContextualTasteProfile(songs, playbackEvents, {
       targetSpace: target.vectorType,
       targetModel: target.model,
       targetDimensions: target.dimensions,
       likedSongKeys,
-      gemmaVectors,
+      gemmaVectors: targetVectors,
       now,
       userAgent,
       recencyHalfLifeDays: halfLifeDays,
@@ -244,7 +252,10 @@ export function validateTastePassport(input) {
       const vector = cleanVector(entry?.vector, dimensions);
       if (vector) contexts[bucket] = { sessions: Math.max(0, Math.min(100000, Math.floor(Number(entry.sessions) || 0))), vector };
     }
-    const target = { vectorType, model, dimensions };
+    // Fusion PCA is fitted per export. Only a known export can match another fusion passport.
+    const packRevision = model === RECS_V4_MODEL ? text(raw.packRevision, 40) : '';
+    if (model === RECS_V4_MODEL && !packRevision) continue;
+    const target = { vectorType, model, dimensions, ...(packRevision ? { packRevision } : {}) };
     spaces.push({
       id: passportSpaceId(target),
       ...target,
@@ -337,6 +348,7 @@ export function blendTastePassports(a, b, { weightA = 0.5 } = {}) {
   const wB = 1 - wA;
   const spaces = [];
   for (const spaceA of a.spaces) {
+    if (spaceA.model === RECS_V4_MODEL && !spaceA.packRevision) continue;
     const spaceB = b.spaces.find(space => space.id === spaceA.id);
     if (!spaceB) continue;
     const longTerm = mixVectors(spaceA.longTerm, spaceB.longTerm, wA, wB);
@@ -410,12 +422,12 @@ function makeDescriptorScorer(descriptors) {
 
 function audioVectorFor(song, space, gemmaVectors) {
   const meta = resolveEmbeddingMetadata(song);
-  if (meta && areVectorSpacesCompatible(space, meta)) {
+  if (space.model !== RECS_V4_MODEL && meta && areVectorSpacesCompatible(space, meta)) {
     return validateAndNormalizeVector(meta.vector, space.dimensions);
   }
   const key = song?.songKey || getSongKey(song);
   const gemma = key && gemmaVectors?.get?.(key);
-  if (gemma?.vector) {
+  if (gemma?.vector && (!space.packRevision || gemma.packRevision === space.packRevision)) {
     const gemmaMeta = {
       vectorType: 'learned-audio',
       model: gemma.embeddingModel || 'embeddinggemma-2',
@@ -467,7 +479,8 @@ export function scoreLibraryWithPassport(passport, songs = [], { limit = 50, exc
   const excluded = new Set(excludeSongKeys);
   const local = chooseGalaxySpace(songs, { gemmaVectors });
   const audioSpace = local.audio && passport.spaces.find(space => space.vectorType === 'learned-audio'
-    && space.model === local.audio.model && space.dimensions === local.audio.dimensions);
+    && space.model === local.audio.model && space.dimensions === local.audio.dimensions
+    && (space.model !== RECS_V4_MODEL || (space.packRevision && space.packRevision === local.audio.packRevision)));
   const metadataSpace = passport.spaces.find(space => space.vectorType === 'metadata'
     && space.model === METADATA_EMBEDDING_MODEL && space.dimensions === EMBEDDING_DIMENSIONS);
   const hasDescriptors = passport.descriptors.genres.length + passport.descriptors.artists.length + passport.descriptors.moods.length > 0;

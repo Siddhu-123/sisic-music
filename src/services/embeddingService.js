@@ -1,5 +1,10 @@
 import { db, saveSongEmbedding, updateSongPipelineStatus } from '../db.js';
-import { defaultSisicEmbeddingProvider } from './tasteEmbeddingService.js';
+import {
+  defaultSisicEmbeddingProvider,
+  EMBEDDING_DIMENSIONS,
+  EMBEDDING_PROVIDER,
+  METADATA_EMBEDDING_MODEL,
+} from './tasteEmbeddingService.js';
 import { validateAndNormalizeVector } from './contextualRecommendationService.js';
 import {
   GEMMA2_DIMENSIONS,
@@ -8,6 +13,8 @@ import {
   RECS_V3_MODEL,
   RECS_V4_DIMENSIONS,
   RECS_V4_MODEL,
+  GEMMA_MODEL_PREFERENCE,
+  canonicalGemmaModel,
   importGemmaVectors,
 } from './gemmaVectors.js';
 
@@ -39,27 +46,19 @@ export const EMBEDDING_PROVIDERS = Object.freeze({
     provider: 'embeddinggemma2-service',
     vectorType: 'learned-audio',
   }),
+  metadata: Object.freeze({
+    model: METADATA_EMBEDDING_MODEL,
+    dimensions: EMBEDDING_DIMENSIONS,
+    provider: EMBEDDING_PROVIDER,
+    vectorType: 'metadata',
+  }),
 });
 export const EMBEDDINGGEMMA2_VECTOR_SPACE = EMBEDDING_PROVIDERS.embeddinggemma2;
 
 export function getPreferredVectorSpace(rows = []) {
-  const items = Array.isArray(rows) ? rows : [];
-  if (items.some(row => (row.embeddingModel || row.model || row.embeddingModelId) === RECS_V4_MODEL)) {
-    return EMBEDDING_PROVIDERS.recsV4;
-  }
-  if (items.some(row => (row.embeddingModel || row.model || row.embeddingModelId) === RECS_V3_MODEL)) {
-    return EMBEDDING_PROVIDERS.recsV3;
-  }
-  if (items.some(row => (row.embeddingModel || row.model || row.embeddingModelId) === GEMMA2_MODEL)) {
-    return EMBEDDINGGEMMA2_VECTOR_SPACE;
-  }
-  const existing = items.find(row => (row?.vectorType || row?.embeddingType) === 'learned-audio');
-  return existing ? {
-    model: existing.model || existing.embeddingModel || DEFAULT_AUDIO_EMBEDDING_MODEL.model,
-    dimensions: Number(existing.dimensions || existing.embeddingDimensions) || DEFAULT_AUDIO_EMBEDDING_MODEL.dimensions,
-    provider: existing.provider || existing.embeddingProvider || DEFAULT_AUDIO_EMBEDDING_MODEL.provider,
-    vectorType: existing.vectorType || existing.embeddingType || 'learned-audio',
-  } : DEFAULT_AUDIO_EMBEDDING_MODEL;
+  const models = new Set(Array.isArray(rows) ? rows.map(row => canonicalGemmaModel(row?.embeddingModel || row?.model || row?.embeddingModelId)) : []);
+  const preferred = GEMMA_MODEL_PREFERENCE.find(model => models.has(model));
+  return Object.values(EMBEDDING_PROVIDERS).find(space => space.model === preferred) || EMBEDDING_PROVIDERS.metadata;
 }
 
 let embeddingProvider = defaultSisicEmbeddingProvider;
@@ -160,7 +159,7 @@ export async function loadLearnedAudioEmbeddings(records = [], librarySongs = []
   if (records && !Array.isArray(records) && (
     records.model === GEMMA2_MODEL
     || records.model === RECS_V3_MODEL
-    || records.model === RECS_V4_MODEL
+    || canonicalGemmaModel(records.model) === RECS_V4_MODEL
   )) {
     return importGemmaVectors(records, librarySongs);
   }

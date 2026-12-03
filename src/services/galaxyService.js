@@ -9,17 +9,17 @@ const GENERIC_LABELS = new Set(['Open format', 'Discovery']);
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function resolveSongAudioVector(song, gemmaVectors) {
-  const inline = resolveEmbeddingMetadata(song);
-  if (inline?.vectorType === 'learned-audio') {
-    const vector = validateAndNormalizeVector(inline.vector, inline.dimensions);
-    if (vector) return { model: inline.model, dimensions: inline.dimensions, vector };
-  }
   const key = song?.songKey || getSongKey(song);
   const gemma = key && gemmaVectors?.get?.(key);
   if (gemma?.vector) {
     const dims = gemma.dimensions || gemma.vector.length;
     const vector = validateAndNormalizeVector(gemma.vector, dims);
-    if (vector) return { model: gemma.embeddingModel || 'embeddinggemma-2', dimensions: dims, vector };
+    if (vector) return { model: gemma.embeddingModel || 'embeddinggemma-2', dimensions: dims, vector, packRevision: gemma.packRevision };
+  }
+  const inline = resolveEmbeddingMetadata(song);
+  if (inline?.vectorType === 'learned-audio' && !gemmaVectors?.size) {
+    const vector = validateAndNormalizeVector(inline.vector, inline.dimensions);
+    if (vector) return { model: inline.model, dimensions: inline.dimensions, vector };
   }
   return null;
 }
@@ -34,13 +34,19 @@ export function chooseGalaxySpace(songs = [], { preference = 'auto', minAudioSon
   for (const song of songs) {
     const resolved = resolveSongAudioVector(song, gemmaVectors);
     if (!resolved) continue;
-    const id = `${resolved.model}|${resolved.dimensions}`;
-    if (!groups.has(id)) groups.set(id, { model: resolved.model, dimensions: resolved.dimensions, items: [] });
+    const { model, dimensions, packRevision } = resolved;
+    const id = `${model}|${dimensions}|${packRevision || ''}`;
+    if (!groups.has(id)) groups.set(id, { model, dimensions, ...(packRevision ? { packRevision } : {}), items: [] });
     groups.get(id).items.push({ song, vector: resolved.vector });
   }
   const best = [...groups.values()].sort((a, b) => b.items.length - a.items.length)[0];
   const audioAvailable = Boolean(best && best.items.length >= Math.max(minAudioSongs, songs.length * minAudioShare));
-  const audio = audioAvailable ? { model: best.model, dimensions: best.dimensions, count: best.items.length } : null;
+  const audio = audioAvailable ? {
+    model: best.model,
+    dimensions: best.dimensions,
+    count: best.items.length,
+    ...(best.packRevision ? { packRevision: best.packRevision } : {}),
+  } : null;
 
   if (audioAvailable && preference !== 'metadata') {
     return { mode: 'audio', audio, items: best.items, excluded: songs.length - best.items.length };

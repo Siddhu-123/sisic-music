@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { GEMMA2_MODEL, RECS_V4_MODEL } from './gemmaVectors.js';
 import {
   buildExploreMixes,
   buildExploreTextMix,
@@ -41,6 +42,21 @@ test('Explore search ranks title and facet matches and filters streamability', (
   assert.equal(rankedExploreSearch('midnight', songs)[0].songKey, 'a');
   assert.equal(rankedExploreSearch('rock', songs)[0].songKey, 'b');
   assert.deepEqual(filterExploreSongs(songs, { availability: 'ready' }).map(song => song.songKey), ['b']);
+});
+
+test('Explore text vectors never score against same-size fusion vectors', async () => {
+  const vector = [1, ...Array(255).fill(0)];
+  const mix = await buildExploreTextMix('rainy night', {
+    songs,
+    gemmaVectors: new Map([
+      ['a', { embeddingModel: RECS_V4_MODEL, vector }],
+      ['b', { embeddingModel: GEMMA2_MODEL, vector }],
+    ]),
+  }, {
+    baseUrl: 'https://gemma.example/api', token: 'test-token',
+    fetchImpl: async () => ({ ok: true, json: async () => ({ model: GEMMA2_MODEL, vector }) }),
+  });
+  assert.deepEqual(mix.songs.map(song => song.songKey), ['b']);
 });
 
 test('Explore mixes are local smart collections and keep not-ready songs visible', () => {
