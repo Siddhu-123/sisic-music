@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   AGENT_TEST_STORAGE_KEY,
   clearAgentTestSession,
+  constantTimeEqual,
   resolveAgentTestSession,
+  sha256Hex,
 } from './agentTestAuth.js';
 
 function createMemoryStorage(initial = {}) {
@@ -26,7 +28,7 @@ test('resolveAgentTestSession stays disabled when no token is configured', () =>
   assert.equal(storage.getItem(AGENT_TEST_STORAGE_KEY), null);
 });
 
-test('resolveAgentTestSession activates and persists when URL token matches', () => {
+test('resolveAgentTestSession activates and stores SHA-256 hash when URL token matches', () => {
   const storage = createMemoryStorage();
   const result = resolveAgentTestSession({
     configuredToken: 'secret-agent-token',
@@ -34,7 +36,19 @@ test('resolveAgentTestSession activates and persists when URL token matches', ()
     storage,
   });
   assert.deepEqual(result, { active: true, matchedFromUrl: true });
-  assert.equal(storage.getItem(AGENT_TEST_STORAGE_KEY), 'secret-agent-token');
+  assert.equal(storage.getItem(AGENT_TEST_STORAGE_KEY), sha256Hex('secret-agent-token'));
+});
+
+test('resolveAgentTestSession verifies via configuredTokenHash and hash fragment (#test-token)', () => {
+  const storage = createMemoryStorage();
+  const hash = sha256Hex('ephemeral-hash-token');
+  const result = resolveAgentTestSession({
+    configuredTokenHash: hash,
+    hash: '#test-token=ephemeral-hash-token',
+    storage,
+  });
+  assert.deepEqual(result, { active: true, matchedFromUrl: true });
+  assert.equal(storage.getItem(AGENT_TEST_STORAGE_KEY), hash);
 });
 
 test('resolveAgentTestSession rejects mismatched URL token', () => {
@@ -49,7 +63,7 @@ test('resolveAgentTestSession rejects mismatched URL token', () => {
 });
 
 test('resolveAgentTestSession restores active session from storage on reload', () => {
-  const storage = createMemoryStorage({ [AGENT_TEST_STORAGE_KEY]: 'secret-agent-token' });
+  const storage = createMemoryStorage({ [AGENT_TEST_STORAGE_KEY]: sha256Hex('secret-agent-token') });
   const result = resolveAgentTestSession({
     configuredToken: 'secret-agent-token',
     search: '',
@@ -59,7 +73,7 @@ test('resolveAgentTestSession restores active session from storage on reload', (
 });
 
 test('resolveAgentTestSession clears stored session when test-token=clear', () => {
-  const storage = createMemoryStorage({ [AGENT_TEST_STORAGE_KEY]: 'secret-agent-token' });
+  const storage = createMemoryStorage({ [AGENT_TEST_STORAGE_KEY]: sha256Hex('secret-agent-token') });
   const result = resolveAgentTestSession({
     configuredToken: 'secret-agent-token',
     search: '?test-token=clear',
@@ -73,4 +87,11 @@ test('clearAgentTestSession removes persisted token from storage', () => {
   const storage = createMemoryStorage({ [AGENT_TEST_STORAGE_KEY]: 'secret-agent-token' });
   clearAgentTestSession(storage);
   assert.equal(storage.getItem(AGENT_TEST_STORAGE_KEY), null);
+});
+
+test('constantTimeEqual compares full strings safely', () => {
+  assert.equal(constantTimeEqual('abc123', 'abc123'), true);
+  assert.equal(constantTimeEqual('abc123', 'abc124'), false);
+  assert.equal(constantTimeEqual('abc', 'abcd'), false);
+  assert.equal(constantTimeEqual('', ''), false);
 });

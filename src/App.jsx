@@ -26,6 +26,7 @@ import {
 import { driveService } from './services/GoogleDriveService.js';
 import { useAudioPlayer } from './hooks/useAudioPlayer.js';
 import { useAuth, DRIVE_FOLDER_ID } from './hooks/useAuth.js';
+import { seedTestLibraryIfEmpty } from './services/testLibrarySeed.js';
 import { AsyncArtworkImage, DownloadStatusPanel, ImportStatusPanel, MacWorkerTasksPanel, PlayerBar, SongCard, SongInfoPanel, SongReviewPanel, LoginScreen, SyncBanner } from './components/Components.jsx';
 import { PlaylistTile } from './components/PlaylistTile.jsx';
 import { VirtualSongGrid } from './components/VirtualSongGrid.jsx';
@@ -79,6 +80,8 @@ import {
   getKnownDurationSeconds,
   MAX_DOWNLOAD_DURATION_SECONDS,
 } from './services/downloadPolicy.js';
+import { formatStorageError, STORAGE_QUOTA_EVENT } from './services/storageQuota.js';
+import { broadcastTabMessage, subscribeStorageKey, subscribeTabMessages } from './services/tabSync.js';
 import './App.css';
 import './responsive-ui.css';
 import './player-reference.css';
@@ -113,7 +116,7 @@ function isDeletablePlaylist(playlist) {
 }
 
 function errorMessage(error) {
-  return error instanceof Error ? error.message : String(error || 'Unknown browser storage error.');
+  return formatStorageError(error, 'Unknown browser storage error.');
 }
 
 function durationLimitMessage(song = {}, durationSeconds = getKnownDurationSeconds(song)) {
@@ -312,8 +315,16 @@ function playableStatus(song) {
 
 function App() {
   const { isAuthenticated, hasAuthorizedSession, isTestSession, signedOutExplicitly, isAuthorizing, isSyncing, syncStatus, error: authError, login, logout, syncLibrary, setupStatus } = useAuth();
+
+
+  useEffect(() => {
+    if (!isTestSession) return;
+    seedTestLibraryIfEmpty().catch(err => console.warn('Test library seed failed:', err));
+  }, [isTestSession]);
   const player = useAudioPlayer();
-  const { toasts, addToast } = useToast();
+  const { toasts, addToast, dismissToast } = useToast();
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine !== false : true));
+  const lastQuotaNoticeRef = useRef(0);
 
   const [theme, setTheme] = useState(() => {
     try {
@@ -366,6 +377,31 @@ function App() {
     }
   }, []);
 
+  useEffect(() => subscribeStorageKey('sisic_theme', next => {
+    if (next === 'dark' || next === 'light') setTheme(next);
+  }), []);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    const onQuotaExceeded = event => {
+      const now = Date.now();
+      if (now - lastQuotaNoticeRef.current < 4000) return;
+      lastQuotaNoticeRef.current = now;
+      const message = event?.detail?.message || formatStorageError({ name: 'QuotaExceededError' });
+      setActionError(message);
+      addToast(message, 6000);
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener(STORAGE_QUOTA_EVENT, onQuotaExceeded);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener(STORAGE_QUOTA_EVENT, onQuotaExceeded);
+    };
+  }, [addToast]);
+
   const [view, setView] = useState(VIEWS.HOME);
   const [searchQuery, setSearchQuery] = useState('');
   const [playlistFilterQuery, setPlaylistFilterQuery] = useState('');
@@ -386,6 +422,7 @@ function App() {
   const [playlistQuery, setPlaylistQuery] = useState('');
   const [playlistToDelete, setPlaylistToDelete] = useState(null);
   const [isDeletingPlaylist, setIsDeletingPlaylist] = useState(false);
+  const [isRemovingDuplicates, setIsRemovingDuplicates] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [gemmaVectors, setGemmaVectors] = useState(() => new Map());
   const [personalRankerState, setPersonalRankerState] = useState(null);
@@ -514,6 +551,11 @@ function App() {
 
   useEffect(() => {
     reloadGemmaVectors().catch(error => console.error('Failed to load EmbeddingGemma vectors:', error));
+    return subscribeTabMessages(msg => {
+      if (msg.type === 'library-updated') {
+        reloadGemmaVectors().catch(() => {});
+      }
+    });
   }, [reloadGemmaVectors]);
 
   useEffect(() => {
@@ -1342,6 +1384,10 @@ function App() {
     const localSong = await ensureLocalSong(song, song.playlistName || '');
     let resolved = { ...song, ...localSong, downloadJob: jobBySongKey.get(localSong.songKey) || localSong.downloadJob || null };
 
+    if (isTestSession && resolved.isTestTrack) {
+      return resolved;
+    }
+
     if (resolved.driveFileId) {
       if (!driveService.isAuthenticated || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
         return resolved;
@@ -1409,7 +1455,7 @@ function App() {
     }
 
     return null;
-  }, [addToast, ensureLocalSong, jobBySongKey, queueSongForDownload]);
+  }, [addToast, ensureLocalSong, isTestSession, jobBySongKey, queueSongForDownload]);
 
   const canonicalLikedKeys = useMemo(
     () => mergeLikedSongKeys(likedSongKeys, externalHistoryPack?.likedSongKeys),
@@ -1491,12 +1537,12 @@ function App() {
 
   useEffect(() => {
     configurePlayback({
-      enabled: isAuthenticated,
+      enabled: isAuthenticated || isTestSession,
       resolveSong: resolvePlayableSong,
       getRecommendations: handleGetRecommendations,
       getRadioExtension: getActiveRadio,
     });
-  }, [configurePlayback, handleGetRecommendations, isAuthenticated, resolvePlayableSong]);
+  }, [configurePlayback, handleGetRecommendations, isAuthenticated, isTestSession, resolvePlayableSong]);
 
   useAdaptiveDjMode(
     player,
@@ -1803,6 +1849,7 @@ function App() {
         }
       }
       setPlaylistPicker(null);
+      broadcastTabMessage('library-updated', { reason: 'playlist-update' });
       if (targetAddNames.length > 0 && removePlaylists.length > 0) {
         addToast(`Updated playlists for "${localSong.track}"`);
       } else if (removePlaylists.length === 1 && targetAddNames.length === 0) {
@@ -1833,18 +1880,35 @@ function App() {
   ]);
 
   const handleToggleLike = useCallback(async song => {
-    const localSong = await ensureLocalSong(song, 'Liked Songs');
-    const existingLiked = likedPlaylist && song.playlistKeys?.includes(likedPlaylist.playlistKey);
-    if (existingLiked) {
-      await removeSongFromPlaylist(localSong.songKey, likedPlaylist.playlistKey);
-      await persistPlaylistIndex();
-      player.event('song-unlike', localSong, { userInitiated: true });
-      addToast(`Removed "${localSong.track}" from liked songs`);
-    } else {
-      await addSongToPlaylist(localSong, 'Liked Songs', 'sisic');
-      await persistPlaylistIndex();
-      player.event('song-like', localSong, { userInitiated: true });
-      addToast(`Liked "${localSong.track}"`);
+    try {
+      const localSong = await ensureLocalSong(song, 'Liked Songs');
+      const existingLiked = likedPlaylist && song.playlistKeys?.includes(likedPlaylist.playlistKey);
+      if (existingLiked) {
+        await removeSongFromPlaylist(localSong.songKey, likedPlaylist.playlistKey);
+        await persistPlaylistIndex();
+        broadcastTabMessage('library-updated', { reason: 'song-unlike' });
+        player.event('song-unlike', localSong, { userInitiated: true });
+        addToast(`Removed "${localSong.track}" from liked songs`, {
+          duration: 6500,
+          actionLabel: 'Undo',
+          onAction: () => {
+            addSongToPlaylist(localSong, 'Liked Songs', 'sisic')
+              .then(() => persistPlaylistIndex())
+              .then(() => broadcastTabMessage('library-updated', { reason: 'song-like-undo' }))
+              .catch(err => addToast(errorMessage(err)));
+          },
+        });
+      } else {
+        await addSongToPlaylist(localSong, 'Liked Songs', 'sisic');
+        await persistPlaylistIndex();
+        broadcastTabMessage('library-updated', { reason: 'song-like' });
+        player.event('song-like', localSong, { userInitiated: true });
+        addToast(`Liked "${localSong.track}"`);
+      }
+    } catch (error) {
+      const message = errorMessage(error);
+      setActionError(message);
+      addToast(message);
     }
   }, [addToast, ensureLocalSong, likedPlaylist, persistPlaylistIndex, player]);
 
@@ -1900,6 +1964,7 @@ function App() {
         setView(VIEWS.LIBRARY);
       }
 
+      broadcastTabMessage('library-updated', { reason: 'playlist-delete' });
       addToast(queuedForDrive
         ? `Deleted "${playlist.name}" locally · Drive update queued`
         : `Deleted playlist "${playlist.name}"`);
@@ -1984,10 +2049,12 @@ function App() {
       setActionError('Missing required config: VITE_DRIVE_FOLDER_ID.');
       return;
     }
+    if (isRemovingDuplicates) return;
     const targets = duplicateSongs.filter(song => song.driveFileId);
     if (!targets.length) return;
     const confirmed = window.confirm(`Remove ${targets.length} duplicate song${targets.length === 1 ? '' : 's'} from Drive? Files go to the Drive trash (recoverable for 30 days) and will not be downloaded again.`);
     if (!confirmed) return;
+    setIsRemovingDuplicates(true);
     try {
       const { removed, failed } = await driveService.removeDuplicateSongs(DRIVE_FOLDER_ID, targets);
       const removedKeys = new Set(removed.map(song => song.songKey));
@@ -1998,8 +2065,10 @@ function App() {
       const message = errorMessage(error);
       setActionError(message);
       addToast(message);
+    } finally {
+      setIsRemovingDuplicates(false);
     }
-  }, [addToast, duplicateSongs, player]);
+  }, [addToast, duplicateSongs, isRemovingDuplicates, player]);
 
   const handleSaveSongMetadata = useCallback(async (song, updates) => {
     const nextUpdates = Object.fromEntries(
@@ -2283,6 +2352,11 @@ function App() {
       )}
 
       <main className={`main-view ${view === VIEWS.CONSTELLATION ? 'main-view--constellation' : ''}`} onDragOver={event => event.preventDefault()} onDrop={handleDrop}>
+        {!isOnline && (
+          <div className="sync-banner sync-banner--offline" role="status">
+            <span>You are offline. Imported and cached tracks remain playable; Drive sync and remote streaming require a connection.</span>
+          </div>
+        )}
         <StudioTopBar
           isAuthenticated={isAuthenticated}
           isSyncing={isSyncing}
@@ -2554,8 +2628,8 @@ function App() {
                       <span> · {readyMatches.toLocaleString()} ready · {catalogueMatches.toLocaleString()} in catalogue</span>
                     )}
                     {duplicateSongs.length > 0 && (
-                      <button type="button" className="btn-primary" style={{ marginLeft: 12, padding: "4px 12px" }} onClick={handleRemoveAllDuplicates}>
-                        Remove duplicates ({duplicateSongs.length})
+                      <button type="button" className="btn-primary" style={{ marginLeft: 12, padding: '4px 12px' }} onClick={handleRemoveAllDuplicates} disabled={isRemovingDuplicates}>
+                        {isRemovingDuplicates ? 'Removing duplicates…' : `Remove duplicates (${duplicateSongs.length})`}
                       </button>
                     )}
                   </div>
@@ -2824,7 +2898,7 @@ function App() {
       {showQueue && (
         <AsyncBoundary label="the Queue panel" variant="modal" onDismiss={() => setShowQueue(false)}>
           <Suspense fallback={<div className="queue-loading" role="status">Loading queue…</div>}>
-            <QueuePanel player={player} jobBySongKey={jobBySongKey} onClose={() => setShowQueue(false)} onRetry={handlePrepare} />
+            <QueuePanel player={player} jobBySongKey={jobBySongKey} onClose={() => setShowQueue(false)} onRetry={handlePrepare} addToast={addToast} />
           </Suspense>
         </AsyncBoundary>
       )}
@@ -2877,7 +2951,7 @@ function App() {
           setSearchQuery(query);
         }}
       />
-      <ToastContainer toasts={toasts} />
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
       {isEqOpen && (
         <AsyncBoundary label="Equalizer" variant="modal" onDismiss={() => setIsEqOpen(false)}>

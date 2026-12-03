@@ -18,7 +18,10 @@ const RECONNECT_MESSAGE = 'Drive connection paused. Reconnect to continue syncin
 const TEST_SESSION_MESSAGE = 'Agent test session active (Drive not connected).';
 const DEV_UI_PREVIEW = import.meta.env.DEV && new URLSearchParams(window.location.search).has('ui-preview');
 // Keep the bypass and its configured token out of production bundles.
-const AGENT_TEST_SESSION = import.meta.env.DEV && isAgentTestSessionActive(import.meta.env.VITE_AGENT_TEST_TOKEN?.trim() || '');
+const AGENT_TEST_SESSION = import.meta.env.DEV && isAgentTestSessionActive(
+  import.meta.env.VITE_AGENT_TEST_TOKEN?.trim() || '',
+  import.meta.env.VITE_AGENT_TEST_TOKEN_SHA256?.trim() || '',
+);
 const BYPASS_LOGIN_GATE = DEV_UI_PREVIEW || AGENT_TEST_SESSION;
 
 const REQUIRED_CONFIG = {
@@ -99,10 +102,10 @@ export function useAuth() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState('');
   const [signedOutExplicitly, setSignedOutExplicitly] = useState(false);
-  const [error, setError] = useState(() => readInitialAuthError()
-    || missingConfigMessage()
-    || (AGENT_TEST_SESSION && !driveService.isAuthenticated ? TEST_SESSION_MESSAGE : '')
-    || ((driveService.hasAuthorizedSession || DEV_UI_PREVIEW || Boolean(getStoredRefreshToken())) && !driveService.isAuthenticated ? RECONNECT_MESSAGE : ''));
+  const [error, setError] = useState(() => (AGENT_TEST_SESSION
+    ? (driveService.isAuthenticated ? '' : TEST_SESSION_MESSAGE)
+    : (readInitialAuthError() || missingConfigMessage()
+      || ((driveService.hasAuthorizedSession || DEV_UI_PREVIEW || Boolean(getStoredRefreshToken())) && !driveService.isAuthenticated ? RECONNECT_MESSAGE : ''))));
   const hasSyncedOnMount = useRef(false);
 
   useEffect(() => {

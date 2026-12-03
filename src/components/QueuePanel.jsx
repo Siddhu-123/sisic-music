@@ -16,7 +16,7 @@ function queueStatus(song, jobBySongKey) {
   return null;
 }
 
-export function QueuePanel({ player, jobBySongKey, onClose, onRetry }) {
+export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast }) {
   const panelRef = useDialogFocus(true, onClose);
   const {
     queue,
@@ -28,8 +28,37 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry }) {
     removeFromQueue,
     reorderQueue,
     clearQueue,
+    getQueueSnapshot,
+    restoreQueueSnapshot,
     playQueueItem,
   } = player;
+
+  const handleRemoveTrack = index => {
+    const song = queue[index];
+    const snapshot = getQueueSnapshot?.();
+    const removed = removeFromQueue(index);
+    if (removed && snapshot && addToast) {
+      addToast(`Removed "${song?.track || 'track'}" from queue`, {
+        duration: 6500,
+        actionLabel: 'Undo',
+        onAction: () => restoreQueueSnapshot?.(snapshot),
+      });
+    }
+  };
+
+  const handleClearQueue = () => {
+    if (!queue.length) return;
+    const count = queue.length;
+    const snapshot = getQueueSnapshot?.();
+    clearQueue();
+    if (snapshot && addToast) {
+      addToast(`Cleared ${count} track${count === 1 ? '' : 's'} from queue`, {
+        duration: 6500,
+        actionLabel: 'Undo',
+        onAction: () => restoreQueueSnapshot?.(snapshot),
+      });
+    }
+  };
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(50);
   const [dragTarget, setDragTarget] = useState(null);
@@ -108,6 +137,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry }) {
       ref={panelRef}
       className="queue-panel"
       role="dialog"
+      aria-modal="true"
       aria-labelledby="queue-panel-title"
       tabIndex={-1}
     >
@@ -132,7 +162,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry }) {
             <Repeat size={16} />
             <span className="queue-shuffle-label">{repeatMode === 'one' ? 'One' : repeatMode === 'all' ? 'All' : 'Off'}</span>
           </button>
-          <button className="icon-btn" onClick={clearQueue} aria-label="Clear queue" title="Clear queue">
+          <button className="icon-btn" onClick={handleClearQueue} disabled={queue.length === 0} aria-label="Clear queue" title="Clear queue">
             <Trash2 size={16} />
           </button>
           <button data-dialog-autofocus className="icon-btn" onClick={onClose} aria-label="Close queue">
@@ -168,7 +198,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry }) {
               <span className="queue-item__artist">{player.currentSong.artist}</span>
             </div>
             {renderStatus(player.currentSong)}
-            <button className="icon-btn" onClick={() => removeFromQueue(queueIndex)} aria-label="Remove current track from queue"><X size={14} /></button>
+            <button className="icon-btn" onClick={() => handleRemoveTrack(queueIndex)} aria-label="Remove current track from queue"><X size={14} /></button>
           </div>
         </div>
       )}
@@ -223,7 +253,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry }) {
                   <button className="icon-btn" onClick={() => reorderQueue(queuePosition, queuePosition + 1)} disabled={queuePosition >= queue.length - 1} aria-label={`Move ${song.track} down`} title="Move down">
                     <ChevronDown size={14} />
                   </button>
-                  <button className="icon-btn" onClick={() => removeFromQueue(queuePosition)} aria-label={`Remove ${song.track} from queue`} title="Remove from queue">
+                  <button className="icon-btn" onClick={() => handleRemoveTrack(queuePosition)} aria-label={`Remove ${song.track} from queue`} title="Remove from queue">
                     <X size={14} />
                   </button>
                 </div>

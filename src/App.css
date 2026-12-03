@@ -2,6 +2,12 @@
 :root {
   --green: #1db954;
   --green-dark: #158a3e;
+  --btn-primary-fg: #000000;
+  --btn-primary-hover: #1ed760;
+  --accent-tint: rgba(29, 185, 84, 0.14);
+  --accent-tint-strong: rgba(29, 185, 84, 0.24);
+  --accent-border: rgba(29, 185, 84, 0.35);
+  --accent-surface: #1a3326;
   --bg: #000000;
   --bg-elevated: #121212;
   --bg-card: #181818;
@@ -160,7 +166,7 @@ body {
 .main-view {
   grid-area: main;
   overflow-y: auto;
-  background: linear-gradient(180deg, rgba(29,185,84,0.15) 0%, var(--bg-elevated) 25%, var(--bg-elevated) 100%);
+  background: linear-gradient(180deg, var(--accent-tint) 0%, var(--bg-elevated) 25%, var(--bg-elevated) 100%);
   padding: 32px;
 }
 
@@ -237,7 +243,7 @@ body {
 
 .song-card:hover { background: var(--bg-card-hover); }
 
-.song-card--active { background: rgba(29,185,84,0.12); }
+.song-card--active { background: var(--accent-tint); }
 .song-card--swipeable { transition: background 0.2s, transform 0.12s; }
 
 .song-card__primary {
@@ -294,7 +300,7 @@ body {
   text-overflow: ellipsis;
 }
 
-.song-status--ready { color: var(--green); background: rgba(29,185,84,0.12); }
+.song-status--ready { color: var(--green); background: var(--accent-tint); }
 .song-status--queued { color: #f2c94c; background: rgba(242,201,76,0.12); }
 .song-status--downloading { color: #79a7ff; background: rgba(121,167,255,0.12); }
 .song-status--error { color: #ff8f8f; background: rgba(255,143,143,0.12); }
@@ -529,7 +535,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(ellipse at top, rgba(29,185,84,0.25) 0%, var(--bg) 60%);
+  background: radial-gradient(ellipse at top, var(--accent-tint-strong) 0%, var(--bg) 60%);
   position: relative;
 }
 
@@ -538,7 +544,7 @@ body {
   width: 480px;
   height: 480px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(29,185,84,0.2) 0%, transparent 70%);
+  background: radial-gradient(circle, var(--accent-tint) 0%, transparent 70%);
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
@@ -590,7 +596,7 @@ body {
 
 .btn-primary {
   background: var(--green);
-  color: black;
+  color: var(--btn-primary-fg);
   border: none;
   border-radius: 500px;
   padding: 14px 36px;
@@ -601,7 +607,7 @@ body {
   letter-spacing: 0.04em;
 }
 
-.btn-primary:hover { background: #1ed760; }
+.btn-primary:hover { background: var(--btn-primary-hover); }
 .btn-primary:active { transform: scale(0.97); }
 
 /* ── Sync Banner ─────────────────────────────────────────────────────────── */
@@ -609,8 +615,8 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  background: #1a3326;
-  border: 1px solid #1db954;
+  background: var(--accent-surface);
+  border: 1px solid var(--green);
   border-radius: 8px;
   padding: 10px 16px;
   font-size: 0.85rem;
@@ -620,6 +626,8 @@ body {
 
 .sync-banner--loading { color: var(--text-muted); border-color: var(--border); background: var(--bg-card); }
 .sync-banner--error { color: #ff8f8f; border-color: rgba(255, 143, 143, 0.45); background: rgba(255, 73, 73, 0.12); }
+:root[data-theme="light"] .sync-banner--error { color: #9b1c2c; border-color: rgba(155, 28, 44, 0.4); background: rgba(208, 108, 117, 0.16); }
+.sync-banner--offline { color: var(--text); border-color: var(--accent-border); background: var(--accent-surface); }
 .sync-refresh-btn { background: transparent; border: none; color: var(--green); cursor: pointer; font-size: 0.85rem; text-decoration: underline; margin-left: auto; }
 
 /* ── Drive Summary ───────────────────────────────────────────────────────── */
@@ -1107,6 +1115,10 @@ body {
 }
 
 .toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
   background: #2a2a2a;
   color: var(--text);
   border: 1px solid var(--border);
@@ -1120,6 +1132,27 @@ body {
   max-width: 90vw;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.toast__message {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toast__action {
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 999px;
+  padding: 4px 12px;
+  background: var(--green);
+  color: var(--btn-primary-fg);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.toast__action:hover {
+  background: var(--btn-primary-hover);
 }
 
 @keyframes toast-in {
@@ -1203,7 +1236,7 @@ body {
 }
 
 .queue-item:hover { background: var(--bg-card-hover); }
-.queue-item--active { background: rgba(29,185,84,0.1); }
+.queue-item--active { background: var(--accent-tint); }
 
 .queue-item__num {
   color: var(--text-muted);
@@ -1270,7 +1303,7 @@ body {
   background: rgba(255,255,255,0.06);
 }
 
-.queue-pill--ready { color: var(--green); background: rgba(29,185,84,0.12); }
+.queue-pill--ready { color: var(--green); background: var(--accent-tint); }
 .queue-pill--queued { color: #f2c94c; background: rgba(242,201,76,0.12); }
 .queue-pill--working { color: #79a7ff; background: rgba(121,167,255,0.12); }
 .queue-pill--error { color: #ff8f8f; background: rgba(255,143,143,0.12); }
@@ -1286,12 +1319,12 @@ body {
   box-shadow: var(--shadow-raised);
   text-align: left;
 }
-.setup-card--ready { border-color: rgba(29,185,84,0.28); }
+.setup-card--ready { border-color: var(--accent-border); }
 .setup-card__heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .setup-card__eyebrow { display: block; margin-bottom: 5px; color: var(--green); font-size: 0.68rem; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
 .setup-card h2 { font-size: 1.05rem; }
 .setup-card__status { flex-shrink: 0; padding: 6px 9px; border-radius: 999px; color: #f2c94c; background: rgba(242,201,76,0.12); font-size: .68rem; font-weight: 800; }
-.setup-card--ready .setup-card__status { color: var(--green); background: rgba(29,185,84,0.12); }
+.setup-card--ready .setup-card__status { color: var(--green); background: var(--accent-tint); }
 .setup-card__copy, .setup-card__automation, .setup-card__missing { margin-top: 12px; color: var(--text-muted); font-size: .78rem; line-height: 1.5; }
 .setup-card__permissions { margin-top: 12px; padding: 10px 12px; border-radius: 12px; color: #dce6ff; background: rgba(91,116,220,.1); font-size: .74rem; line-height: 1.5; }
 .setup-card__steps { display: grid; gap: 8px; margin: 16px 0; padding-left: 22px; color: var(--text); font-size: .78rem; line-height: 1.45; }
@@ -2214,6 +2247,12 @@ body {
   --theme-name: light;
   --green: #4d58c8;
   --green-dark: #3f4bb2;
+  --btn-primary-fg: #ffffff;
+  --btn-primary-hover: #3f4bb2;
+  --accent-tint: rgba(77, 88, 200, 0.12);
+  --accent-tint-strong: rgba(77, 88, 200, 0.24);
+  --accent-border: rgba(77, 88, 200, 0.36);
+  --accent-surface: rgba(77, 88, 200, 0.1);
   --bg: #e7e8ec;
   --bg-main: #e7e8ec;
   --bg-elevated: #e7e8ec;
@@ -2236,6 +2275,12 @@ body {
   --theme-name: dark;
   --green: #38bdf8;
   --green-dark: #0284c7;
+  --btn-primary-fg: #070a13;
+  --btn-primary-hover: #7dd3fc;
+  --accent-tint: rgba(56, 189, 248, 0.14);
+  --accent-tint-strong: rgba(56, 189, 248, 0.24);
+  --accent-border: rgba(56, 189, 248, 0.36);
+  --accent-surface: rgba(15, 23, 42, 0.86);
   --accent-blue: #3b82f6;
   --accent-cyan: #38bdf8;
   --accent-amber: #f59e0b;
@@ -2429,9 +2474,12 @@ input:focus-visible {
   padding-bottom: 13px;
 }
 
-.search-box input:focus {
-  border-color: transparent;
-  box-shadow: var(--shadow-inset), 0 0 0 3px rgba(93, 104, 216, 0.14);
+.search-box input:focus,
+.search-box input:focus-visible {
+  border-color: var(--green);
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+  box-shadow: var(--shadow-inset), 0 0 0 4px var(--accent-tint-strong);
 }
 
 .search-box__icon {
@@ -2834,13 +2882,17 @@ input:focus-visible {
 }
 
 .btn-primary {
-  background: #17191e;
-  color: #f6f7f8;
+  background: var(--green);
+  color: var(--btn-primary-fg);
   box-shadow: 6px 6px 12px rgba(164, 169, 181, 0.55), -4px -4px 9px rgba(255, 255, 255, 0.78);
 }
 
 .btn-primary:hover {
-  background: #292c34;
+  background: var(--btn-primary-hover);
+}
+
+:root[data-theme="dark"] .btn-primary {
+  box-shadow: 0 8px 22px rgba(56, 189, 248, 0.25);
 }
 
 .btn-primary:disabled,
@@ -5526,8 +5578,12 @@ input:focus-visible {
 
 .neumorphic-button--primary {
   background: var(--green);
-  color: #111;
+  color: var(--btn-primary-fg);
   font-weight: 700;
+}
+
+.neumorphic-button--primary:hover {
+  background: var(--btn-primary-hover);
 }
 
 @keyframes fadeIn {

@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { PlaybackController } from '../services/PlaybackController.js';
+import { PlaybackController, QUEUE_STORAGE_KEY } from '../services/PlaybackController.js';
 import { resolvePlaybackUrl } from '../services/playbackSource.js';
 import { shouldIgnoreGlobalPlaybackShortcut } from '../services/playbackShortcuts.js';
 import {
@@ -7,10 +7,12 @@ import {
   registerMediaSessionActions,
   syncMediaSessionState,
 } from '../services/playbackMediaSession.js';
+import { subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.js';
 
 export const ACTIONS = ['loadAndPlay', 'configurePlayback', 'togglePlay', 'play', 'pause', 'seek', 'changeVolume', 'toggleMute', 'setRpm',
   'setPitchModifier', 'setPitchRange', 'beginScratch', 'setScratchAngularVelocity', 'endScratch', 'setNeedleLifted', 'clearError',
   'setPlayerError', 'stop', 'playNext', 'playPrev', 'enqueueNext', 'addToQueue', 'removeFromQueue', 'reorderQueue', 'clearQueue',
+  'getQueueSnapshot', 'restoreQueueSnapshot',
   'setQueueAndPlay', 'playQueueItem', 'toggleShuffle', 'toggleRepeat', 'setEqPreset', 'setBandGain', 'setEqGains', 'setEqEnabled', 'setCrossfade', 'setSleepTimer',
   'setDjModeEnabled', 'setDjVoiceEnabled', 'setDjPrediction', 'planDjTransition', 'clearDjPlan', 'event'];
 
@@ -26,10 +28,16 @@ export function useAudioPlayer() {
     const onVisibility = () => controller.visibilityChanged(document.hidden);
     const onPageHide = () => controller.persist();
     const timer = window.setInterval(controller.checkSleep, 1000);
+    const unsubStorage = subscribeStorageKey(QUEUE_STORAGE_KEY, () => controller.syncFromStorage());
+    const unsubTab = subscribeTabMessages(msg => {
+      if (msg.type === 'queue-state-updated') controller.syncFromStorage();
+    });
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
     return () => {
       clearInterval(timer);
+      unsubStorage();
+      unsubTab();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
       controller.dispose();

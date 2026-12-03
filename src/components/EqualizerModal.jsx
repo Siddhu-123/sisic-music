@@ -18,6 +18,7 @@ import {
   saveUserPresetToStorage,
 } from '../services/eqUserPresets.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { broadcastTabMessage, subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.js';
 
 // The curve is drawn over +-15 dB so a +12 dB slider never touches the frame.
 const CURVE_RANGE_DB = 15;
@@ -75,15 +76,21 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
   const cutDb = useMemo(() => headroomDb(gains), [gains]);
 
   useEffect(() => {
-    const syncFromStorage = event => {
-      if (event?.type === 'storage' && event.key !== null && event.key !== EQ_USER_PRESETS_KEY) return;
-      setUserPresets(loadUserPresets(safeStorage()));
+    const refreshPresets = () => setUserPresets(loadUserPresets(safeStorage()));
+    const unsubStorage = subscribeStorageKey(EQ_USER_PRESETS_KEY, refreshPresets);
+    const unsubTab = subscribeTabMessages(msg => {
+      if (msg.type === 'eq-presets-updated') refreshPresets();
+    });
+    const refreshAfterClear = event => {
+      if (event.key === null) refreshPresets();
     };
-    window.addEventListener('storage', syncFromStorage);
-    window.addEventListener('focus', syncFromStorage);
+    window.addEventListener('storage', refreshAfterClear);
+    window.addEventListener('focus', refreshPresets);
     return () => {
-      window.removeEventListener('storage', syncFromStorage);
-      window.removeEventListener('focus', syncFromStorage);
+      window.removeEventListener('storage', refreshAfterClear);
+      window.removeEventListener('focus', refreshPresets);
+      unsubStorage();
+      unsubTab();
     };
   }, []);
 
@@ -94,12 +101,14 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
     const result = saveUserPresetToStorage(safeStorage(), presetName, gains);
     if (result.error) { setMessage(result.error); return; }
     setUserPresets(result.presets);
+    broadcastTabMessage('eq-presets-updated');
     setSaving(false);
     setPresetName('');
     setMessage(`Saved "${result.saved.name}".`);
   };
   const deletePreset = name => {
     setUserPresets(deleteUserPresetFromStorage(safeStorage(), name));
+    broadcastTabMessage('eq-presets-updated');
     setMessage(`Deleted "${name}".`);
   };
 

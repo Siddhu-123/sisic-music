@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:qa": "vite build --mode qa",
     "lint": "eslint .",
     "preview": "vite preview",
+    "preview:qa": "vite preview --mode qa --port 4173",
     "predeploy": "npm run build",
     "deploy": "gh-pages -d dist",
     "test": "node --test",
