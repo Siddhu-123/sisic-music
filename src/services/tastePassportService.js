@@ -21,7 +21,7 @@ import {
   resolveEmbeddingMetadata,
   validateAndNormalizeVector,
 } from './contextualRecommendationService.js';
-import { chooseGalaxySpace, labelCluster } from './galaxyService.js';
+import { chooseGalaxySpace, labelClusters } from './galaxyService.js';
 import { getSongGenres, getSongMoods } from './exploreService.js';
 import { EMBEDDING_DIMENSIONS, METADATA_EMBEDDING_MODEL, getSongEmbedding } from './tasteEmbeddingService.js';
 import { buildInterests, dot, interestAffinity, unit } from './tasteInterests.js';
@@ -92,14 +92,14 @@ function scaleToMax(entries, max) {
 }
 
 function labelInterests(interests, songSignal) {
-  const seen = new Map();
-  return interests.map(interest => {
-    const songs = interest.songKeys.map(key => songSignal.get(key)?.song).filter(Boolean);
-    const base = labelCluster(songs);
-    const count = (seen.get(base) || 0) + 1;
-    seen.set(base, count);
-    return { weight: round(interest.weight), label: count > 1 ? `${base} ${count}` : base, vector: roundVector(interest.vector) };
-  });
+  const labels = labelClusters(interests.map(interest => (
+    interest.songKeys.map(key => songSignal.get(key)?.song).filter(Boolean)
+  )));
+  return interests.map((interest, index) => ({
+    weight: round(interest.weight),
+    label: labels[index],
+    vector: roundVector(interest.vector),
+  }));
 }
 
 /** Builds a passport from the local library and listening history. */

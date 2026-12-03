@@ -435,6 +435,8 @@
 }
 
 .studio-pill--amber {
+  font-family: inherit;
+  letter-spacing: normal;
   color: #ffb84d;
   border-color: rgba(255, 184, 77, 0.28);
   background: rgba(255, 184, 77, 0.08);

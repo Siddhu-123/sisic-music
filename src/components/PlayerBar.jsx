@@ -105,7 +105,7 @@ export function PlayerBar({
             <ListMusic size={16} />
           </button>
         </div>
-        <div className="progress-row">
+        <div className={`progress-row${currentSong ? '' : ' progress-row--idle'}`}>
           <span className="time-label">{formatTime((progress / 100) * duration)}</span>
           <ProgressSlider key={player.currentSongKey || 'empty'} player={player} />
           <span className="time-label">{formatTime(duration)}</span>

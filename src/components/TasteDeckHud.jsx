@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Activity, Cpu, Database, Play, Search, Sparkles } from 'lucide-react';
 import { buildContextualTasteProfile, rankContextualSongs } from '../services/contextualRecommendationService.js';
 import { outcomeWeight } from '../services/behaviourLearning.js';
-import { labelCluster } from '../services/galaxyService.js';
+import { appendClusterDetail, labelClusters } from '../services/galaxyService.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 import { dot } from '../services/tasteInterests.js';
 import { getSongKey } from '../songIdentity.js';
@@ -286,26 +286,22 @@ export function TasteDeckHud({
       maxInterests: 4,
     });
 
-    const labelCounts = new Map();
-    const interests = (profile.interests || []).map((interest, idx) => {
-      const clusterSongs = (interest.songKeys || [])
+    const profileInterests = profile.interests || [];
+    const songGroups = profileInterests.map(interest => (
+      (interest.songKeys || [])
         .map(key => songByKey.get(key))
-        .filter(Boolean);
-      // Same naming as the Taste Profile: repeated artist names get " 2", " 3".
-      const base = labelCluster(clusterSongs) || `Cluster ${idx + 1}`;
-      const seen = (labelCounts.get(base) || 0) + 1;
-      labelCounts.set(base, seen);
-      const label = seen > 1 ? `${base} ${seen}` : base;
-      return {
-        id: `interest-${idx}`,
-        label,
-        pct: Math.round((interest.weight || 0) * 100),
-        size: interest.size || clusterSongs.length,
-        color: CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length],
-        weight: interest.weight || 0,
-        vector: interest.vector,
-      };
-    });
+        .filter(Boolean)
+    ));
+    const labels = labelClusters(songGroups);
+    const interests = profileInterests.map((interest, idx) => ({
+      id: `interest-${idx}`,
+      label: labels[idx],
+      pct: Math.round((interest.weight || 0) * 100),
+      size: interest.size || songGroups[idx].length,
+      color: CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length],
+      weight: interest.weight || 0,
+      vector: interest.vector,
+    }));
 
     const rankByVector = (candidates, targetVec, maxCount = 12) => {
       if (!targetVec || !gemmaVectors?.size) return candidates.slice(0, maxCount);
@@ -326,7 +322,7 @@ export function TasteDeckHud({
       if (tracks.length >= 2) {
         focusMixes.push({
           id: `mix-cluster-${idx}`,
-          title: `${cluster.label} · ${idx === 0 ? 'Focus' : 'Peak'}`,
+          title: appendClusterDetail(cluster.label, idx === 0 ? 'Focus' : 'Peak'),
           tracks,
           seam: computeMixSeam(tracks, gemmaVectors),
           tone: idx === 0 ? 'cyan' : 'amber',
