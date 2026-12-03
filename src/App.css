@@ -743,7 +743,6 @@ body {
   .player-bar {
     grid-template-columns: 1fr 1fr;
     padding: 0 12px;
-    --player-h: 80px;
   }
 
   .player-volume { display: none; }

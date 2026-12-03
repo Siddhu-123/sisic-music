@@ -7,6 +7,7 @@ export function DownloadStatusPanel({
   queuedSongs = [],
   manualSongs = [],
   notQueuedSongs = [],
+  isImporting = false,
   onRetry,
   onQueue,
   onImport,
@@ -29,8 +30,8 @@ export function DownloadStatusPanel({
             <p>The Mac worker prepares Drive audio with yt-dlp. Failed or blocked songs need your own source file.</p>
           </div>
         </div>
-        <button className="btn-primary download-status-panel__import" onClick={onImport}>
-          <UploadCloud size={16} /> Import source file
+        <button type="button" className="btn-primary download-status-panel__import" onClick={onImport} disabled={isImporting}>
+          <UploadCloud size={16} /> {isImporting ? 'Importing…' : 'Import source file'}
         </button>
       </div>
 

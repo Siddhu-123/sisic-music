@@ -166,11 +166,11 @@ export function ExploreView({
           <Search size={18} className="search-box__icon" />
           <input
             type="search"
-            placeholder="Search songs, artists, albums, moods…"
+            placeholder="Search Explore…"
+            aria-label="Search Explore by song, artist, album, or mood"
             value={query}
             onChange={event => { setQuery(event.target.value); setActiveMixId(''); }}
             autoComplete="off"
-            autoFocus
           />
         </div>
       </header>
@@ -273,7 +273,7 @@ export function ExploreView({
                       )}
                     </div>
                     <span>Smart mix · Explore only</span>
-                    <strong>{mix.title}</strong>
+                    <strong title={mix.title}>{mix.title}</strong>
                     <small>{mix.songs.length} songs · {mix.subtitle}</small>
                   </button>
                 );

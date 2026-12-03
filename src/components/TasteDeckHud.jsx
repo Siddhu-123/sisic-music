@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Activity, Cpu, Database, Play, Search, Sparkles } from 'lucide-react';
 import { buildContextualTasteProfile, rankContextualSongs } from '../services/contextualRecommendationService.js';
 import { outcomeWeight } from '../services/behaviourLearning.js';
@@ -7,8 +7,20 @@ import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 import { dot } from '../services/tasteInterests.js';
 import { getSongKey } from '../songIdentity.js';
 import { calibrateMatchCosine } from '../services/matchCalibration.js';
+import { getDriveChipLabel, getPrecisionTracklist, getSoundMatchDisplay } from './studioDisplay.js';
 
 const CLUSTER_PALETTE = ['#4de2ff', '#ffb84d', '#a78bfa', '#74d99f'];
+const COMPACT_SEARCH_QUERY = '(max-width: 768px), (pointer: coarse), (hover: none)';
+
+function subscribeToCompactSearch(callback) {
+  const query = window.matchMedia(COMPACT_SEARCH_QUERY);
+  query.addEventListener('change', callback);
+  return () => query.removeEventListener('change', callback);
+}
+
+function getCompactSearch() {
+  return window.matchMedia(COMPACT_SEARCH_QUERY).matches;
+}
 
 export function StudioTopBar({
   isAuthenticated,
@@ -26,6 +38,7 @@ export function StudioTopBar({
   onReconnect,
 }) {
   const inputRef = useRef(null);
+  const compactSearch = useSyncExternalStore(subscribeToCompactSearch, getCompactSearch, () => false);
 
   useEffect(() => {
     const handleKeyDown = event => {
@@ -39,27 +52,11 @@ export function StudioTopBar({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const packVersionTag = vectorModel.includes('v4')
-    ? 'V4'
-    : (vectorModel.includes('v3') || vectorDimensions === 128 ? 'V3' : 'AUDIO');
-  const activeDimLabel = vectorCount > 0 ? `${vectorDimensions}D ${packVersionTag}` : `${vectorDimensions}D META`;
-  const coverage = vectorCount > 0 && readyCount > 0
-    ? ` (${vectorCount.toLocaleString()} of ${readyCount.toLocaleString()} songs have audio vectors)`
-    : '';
-  const vectorTitle = vectorCount > 0
-    ? `Open Taste Profile & ${vectorDimensions}D Vector Analytics${coverage}`
-    : `Open Taste Profile & ${vectorDimensions}D Metadata Vector Analytics`;
-
-  const vaultLabel = isSyncing
-    ? 'SYNCING'
-    : isAuthenticated
-      ? 'VAULT OK'
-      : hasLocalData
-        ? 'DEV CACHE'
-        : 'OFFLINE';
+  const soundMatch = getSoundMatchDisplay({ model: vectorModel, dimensions: vectorDimensions, vectorCount, readyCount });
+  const driveLabel = getDriveChipLabel({ isSyncing, isAuthenticated, isDev: import.meta.env.DEV, hasLocalData });
 
   return (
-    <header className="studio-topbar" aria-label="Workspace telemetry and search">
+    <header className="studio-topbar" aria-label="Library search and status">
       <form
         className="studio-command-search"
         onSubmit={event => {
@@ -72,13 +69,13 @@ export function StudioTopBar({
           ref={inputRef}
           type="search"
           className="studio-command-search__input"
-          placeholder="Search tracks, moods, or sound similarity..."
+          placeholder={compactSearch ? 'Search tracks or moods…' : 'Search tracks, moods, or similar sounds…'}
           value={searchQuery}
           onChange={event => onSearchChange?.(event.target.value)}
           aria-label="Universal library search"
           autoComplete="off"
         />
-        <kbd className="studio-command-search__kbd">⌘K</kbd>
+        {!compactSearch && <kbd className="studio-command-search__kbd">⌘K</kbd>}
       </form>
 
       <div className="studio-telemetry-pills">
@@ -89,16 +86,16 @@ export function StudioTopBar({
           title={isAuthenticated ? 'Google Drive connected' : 'Reconnect Google Drive'}
         >
           <span className="studio-pill__dot" aria-hidden="true" />
-          {vaultLabel}
+          {driveLabel}
         </button>
         <button
           type="button"
           className="studio-pill studio-pill--amber"
           onClick={onOpenTasteProfile}
-          title={vectorTitle}
+          title={soundMatch.title}
         >
           <Cpu size={12} aria-hidden="true" />
-          {activeDimLabel}{vectorCount > 0 ? ` · ${vectorCount.toLocaleString()}` : ''}
+          {soundMatch.label}
         </button>
         <button
           type="button"
@@ -107,7 +104,7 @@ export function StudioTopBar({
           title="Open Drive storage & sync dashboard"
         >
           <Database size={12} aria-hidden="true" />
-          SYNCED · {readyCount.toLocaleString()}
+          {readyCount.toLocaleString()} {readyCount === 1 ? 'track ready' : 'tracks ready'}
         </button>
       </div>
     </header>
@@ -218,6 +215,47 @@ function calibratedMatchPct(song, profileVector, clusterVector, gemmaVectors) {
   const cos = target ? songCosine(vec, target) : null;
   if (cos == null) return null;
   return calibrateMatchCosine(cos, entry?.embeddingModel);
+}
+
+function PrecisionTracklist({ title, songs, getMatchPercent, onPlaySong, isQueue = false }) {
+  const { rows, showBpm, showMatch } = getPrecisionTracklist(songs, getMatchPercent);
+
+  return (
+    <div className="precision-table">
+      <div className="precision-table__head">
+        <span>{title}</span>
+        {(showBpm || showMatch) && (
+          <span className={`precision-row__metrics${isQueue ? '' : ' precision-row__metrics--with-play'}`}>
+            {showBpm && <span>BPM</span>}
+            {showMatch && <span>{isQueue ? 'Fit' : 'Match'}</span>}
+          </span>
+        )}
+      </div>
+      {rows.map(({ song, bpm, match }, index) => (
+        <button
+          key={`${song.songKey}-${index}`}
+          type="button"
+          className="precision-row"
+          onClick={() => onPlaySong?.(song, songs)}
+        >
+          <span className="precision-row__idx">{index + 1}</span>
+          <span className="precision-row__name" title={`${song.track} — ${song.artist}`}>
+            <strong>{song.track}</strong>
+            <small>{song.artist}</small>
+          </span>
+          <span className="precision-row__metrics">
+            {showBpm && <span className="precision-bpm">{bpm ?? '—'}</span>}
+            {showMatch && (
+              <span className={`precision-match${isQueue ? ' precision-match--amber' : ''}`}>
+                {match !== null ? `${match}%` : '—'}
+              </span>
+            )}
+            {!isQueue && <Play size={12} className="precision-row__play" aria-hidden="true" />}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
 }
 
 export function TasteDeckHud({
@@ -364,20 +402,23 @@ export function TasteDeckHud({
     };
   }, [songs, playbackEvents, gemmaVectors, likedSongKeys, queue, queueIndex, currentSong]);
 
+  const getMatchPercent = song => calibratedMatchPct(song, telemetry.profileVector, telemetry.primaryClusterVec, gemmaVectors);
+
   return (
     <div className="taste-deck-wrapper">
       <section className="taste-deck-hud" aria-label="Live taste model telemetry">
         <div className="taste-deck-hud__main">
           <div className="taste-deck-hud__header">
-            <span className="taste-deck-hud__eyebrow">
-              <Activity size={13} aria-hidden="true" />
-              LIVE TASTE MODEL ·{' '}
-              {telemetry.interests.length > 0
-                ? `${telemetry.interests.length} ACTIVE CLUSTER${telemetry.interests.length === 1 ? '' : 'S'}`
-                : telemetry.hasSignal
-                  ? `${telemetry.sessionCount} SESSION${telemetry.sessionCount === 1 ? '' : 'S'}`
-                  : 'BASELINE SIGNAL'}
-            </span>
+            <div className="taste-deck-hud__eyebrow">
+              <span><Activity size={13} aria-hidden="true" /> Live taste model</span>
+              <span>
+                {telemetry.interests.length > 0
+                  ? `${telemetry.interests.length} active cluster${telemetry.interests.length === 1 ? '' : 's'}`
+                  : telemetry.hasSignal
+                    ? `${telemetry.sessionCount} session${telemetry.sessionCount === 1 ? '' : 's'}`
+                    : 'Baseline signal'}
+              </span>
+            </div>
             <button type="button" className="taste-deck-hud__action" onClick={onOpenTasteProfile}>
               <Sparkles size={12} aria-hidden="true" /> Inspect profile
             </button>
@@ -418,7 +459,7 @@ export function TasteDeckHud({
           title={
             telemetry.trajectory
               ? `Real session engagement (cyan) & energy (amber) across ${telemetry.trajectory.sampleCount} logged events`
-              : 'Waiting for logged playback events'
+              : undefined
           }
         >
           {telemetry.trajectory ? (
@@ -427,7 +468,7 @@ export function TasteDeckHud({
               <polyline fill="none" stroke="rgba(77, 226, 255, 0.92)" strokeWidth="2" points={telemetry.trajectory.cyan} />
             </svg>
           ) : (
-            <div className="taste-deck-sparkline__idle">NO SESSION TELEMETRY</div>
+            <div className="taste-deck-sparkline__idle">Play a few songs to see this session’s mood</div>
           )}
         </div>
       </section>
@@ -446,7 +487,7 @@ export function TasteDeckHud({
                 className="focus-mix-card"
                 onClick={() => onPlaySong?.(mix.tracks[0], mix.tracks)}
               >
-                <div className="focus-mix-card__title">{mix.title}</div>
+                <div className="focus-mix-card__title" title={mix.title}>{mix.title}</div>
                 <div className="focus-mix-card__wave" aria-hidden="true">
                   {mix.bars.map((amp, idx) => (
                     <span
@@ -472,67 +513,22 @@ export function TasteDeckHud({
       {(telemetry.focusRanked.length > 0 || telemetry.upNext.length > 0) && (
         <section className="home-precision-split" aria-label="Precision recommendations and queue path">
           {telemetry.focusRanked.length > 0 && (
-            <div className="precision-table">
-              <div className="precision-table__head">
-                <span>Precision Tracklist · Focus Fit</span>
-                <span>BPM · MATCH</span>
-              </div>
-              {telemetry.focusRanked.slice(0, 4).map((song, idx) => {
-                const bpm = song.bpm ? `${Math.round(song.bpm)}` : '—';
-                const matchPct = calibratedMatchPct(song, telemetry.profileVector, telemetry.primaryClusterVec, gemmaVectors);
-                return (
-                  <button
-                    key={song.songKey}
-                    type="button"
-                    className="precision-row"
-                    onClick={() => onPlaySong?.(song, telemetry.focusRanked)}
-                  >
-                    <span className="precision-row__idx">{idx + 1}</span>
-                    <span className="precision-row__name">
-                      <strong>{song.track}</strong>
-                      <small>{song.artist}</small>
-                    </span>
-                    <span className="precision-row__metrics">
-                      <span className="precision-bpm">{bpm}</span>
-                      <span className="precision-match">{matchPct != null ? `${matchPct}%` : '—'}</span>
-                      <Play size={12} className="precision-row__play" aria-hidden="true" />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <PrecisionTracklist
+              title="Precision Tracklist · Focus Fit"
+              songs={telemetry.focusRanked}
+              getMatchPercent={getMatchPercent}
+              onPlaySong={onPlaySong}
+            />
           )}
 
           {telemetry.upNext.length > 0 && (
-            <div className="precision-table">
-              <div className="precision-table__head">
-                <span>Active Queue Continuum</span>
-                <span>BPM · FIT</span>
-              </div>
-              {telemetry.upNext.slice(0, 4).map((song, idx) => {
-                const matchPct = calibratedMatchPct(song, telemetry.profileVector, telemetry.primaryClusterVec, gemmaVectors);
-                return (
-                  <button
-                    key={`${song.songKey}-${idx}`}
-                    type="button"
-                    className="precision-row"
-                    onClick={() => onPlaySong?.(song, telemetry.upNext)}
-                  >
-                    <span className="precision-row__idx">{idx + 1}</span>
-                    <span className="precision-row__name">
-                      <strong>{song.track}</strong>
-                      <small>{song.artist}</small>
-                    </span>
-                    <span className="precision-row__metrics">
-                      <span className="precision-bpm">{song.bpm ? Math.round(song.bpm) : '—'}</span>
-                      <span className="precision-match precision-match--amber">
-                        {matchPct != null ? `${matchPct}%` : 'QUEUED'}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <PrecisionTracklist
+              title="Active Queue Continuum"
+              songs={telemetry.upNext}
+              getMatchPercent={getMatchPercent}
+              onPlaySong={onPlaySong}
+              isQueue
+            />
           )}
         </section>
       )}

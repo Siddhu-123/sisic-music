@@ -10,7 +10,7 @@
 :root {
   --sidebar-w: 340px;
   --player-h: 92px;
-  --mobile-nav-h: 68px;
+  --mobile-nav-h: 0px;
   --text-main: var(--text);
   --shadow-sm: 3px 3px 8px var(--shadow-dark), -3px -3px 8px var(--shadow-light);
   --focus-ring: 0 0 0 3px rgba(77, 88, 200, 0.3);
@@ -35,12 +35,16 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible,
+a[href]:focus-visible,
+summary:focus-visible,
+[role="tabpanel"]:focus-visible,
 [role="slider"]:focus-visible {
-  outline: 3px solid rgba(77, 88, 200, 0.4);
+  outline: 2px solid var(--green);
   outline-offset: 3px;
 }
 
 .app-shell {
+  --dock-clearance: calc(var(--player-h) + var(--mobile-nav-h));
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) var(--player-h);
   min-width: 0;
@@ -61,6 +65,7 @@ select:focus-visible,
 .main-view {
   min-height: 0;
   overflow-x: hidden;
+  scroll-padding-block: 8px;
   overscroll-behavior: contain;
 }
 
@@ -434,8 +439,11 @@ select:focus-visible,
 
 .modal-overlay,
 .modal-backdrop {
-  padding: 16px;
-  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  --modal-gutter: 16px;
+  padding: calc(var(--modal-gutter) + env(safe-area-inset-top, 0px))
+    calc(var(--modal-gutter) + env(safe-area-inset-right, 0px))
+    calc(var(--modal-gutter) + env(safe-area-inset-bottom, 0px))
+    calc(var(--modal-gutter) + env(safe-area-inset-left, 0px));
 }
 
 .modal-content,
@@ -443,7 +451,7 @@ select:focus-visible,
 .playlist-picker,
 .song-info-panel {
   max-width: 100%;
-  max-height: calc(100dvh - 32px - env(safe-area-inset-bottom, 0px));
+  max-height: 100%;
   overflow-y: auto;
   color: var(--text);
 }
@@ -506,7 +514,7 @@ select:focus-visible,
 
 @media (max-width: 768px) {
   :root {
-    --player-h: 92px;
+    --player-h: 104px;
     --mobile-nav-h: calc(68px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -517,6 +525,7 @@ select:focus-visible,
       "main"
       "player"
       "mobile-nav";
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   }
 
   .main-view {
@@ -611,6 +620,10 @@ select:focus-visible,
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .mobile-nav__btn:focus-visible {
+    outline-offset: -3px;
   }
 
   .mobile-nav__more {
@@ -712,34 +725,26 @@ select:focus-visible,
 
   .modal-overlay {
     align-items: flex-end;
-    padding: 8px;
-    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    --modal-gutter: 8px;
   }
 
   .modal-content {
     width: 100%;
-    max-height: calc(100dvh - 16px - env(safe-area-inset-bottom, 0px));
     border-radius: 24px 24px 16px 16px;
   }
 
   .modal-backdrop {
     align-items: flex-end;
-    padding: 8px;
-    padding-bottom: calc(var(--player-h) + var(--mobile-nav-h) + 8px);
-  }
-
-  .song-info-panel,
-  .storage-panel,
-  .playlist-picker {
-    max-height: calc(100dvh - var(--player-h) - var(--mobile-nav-h) - 16px);
+    --modal-gutter: 8px;
+    padding-bottom: calc(var(--dock-clearance) + var(--modal-gutter));
   }
 
   .queue-panel {
-    bottom: calc(var(--player-h) + var(--mobile-nav-h) + 8px);
+    bottom: calc(var(--dock-clearance) + 8px);
   }
 
   .toast-container {
-    bottom: calc(var(--player-h) + var(--mobile-nav-h) + 8px);
+    bottom: calc(var(--dock-clearance) + 8px);
   }
 
   .constellation-view {
@@ -826,9 +831,6 @@ button:disabled, input:disabled { opacity: .4; cursor: default; }
 .progress-bar.playback-progress::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--green) 0 var(--progress), var(--text-muted) var(--progress) var(--buffered), var(--bg) var(--buffered) 100%); }
 .progress-bar.playback-progress::-moz-range-track { background: linear-gradient(to right, var(--green) 0 var(--progress), var(--text-muted) var(--progress) var(--buffered), var(--bg) var(--buffered) 100%); }
 @media (max-width: 768px) {
-  .app-shell {
-    --player-h: 104px;
-  }
   .player-bar {
     grid-template-columns: auto minmax(0, 1fr) 40px;
     grid-template-rows: auto auto;
@@ -846,7 +848,13 @@ button:disabled, input:disabled { opacity: .4; cursor: default; }
   .progress-row { grid-column: 2 / 4; grid-row: 2; width: 100%; height: 24px; align-self: center; }
   .progress-row .progress-bar { min-height: 18px; height: 18px; padding: 4px 0; }
   .playback-settings summary { min-width: 40px; width: 40px; min-height: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; }
-  .playback-settings__panel { position: fixed; right: 12px; bottom: calc(var(--player-h) + var(--mobile-nav-h, 70px)); }
+  .playback-settings__panel {
+    position: fixed;
+    right: calc(12px + env(safe-area-inset-right, 0px));
+    bottom: calc(var(--dock-clearance) + 8px);
+    max-height: calc(100dvh - var(--dock-clearance) - env(safe-area-inset-top, 0px) - 16px);
+    overflow-y: auto;
+  }
   .player-btn--shuffle,
   .player-btn--repeat { display: none; }
 }
@@ -1328,7 +1336,7 @@ button:disabled, input:disabled { opacity: .4; cursor: default; }
 }
 
 /* ---- Equalizer: ten bands, response curve, presets ---- */
-.equalizer-modal { width: min(680px, 94vw); max-width: 680px; max-height: calc(100dvh - 32px); overflow-y: auto; }
+.equalizer-modal { width: min(680px, 100%); }
 .eq-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; margin: 4px 0 12px; }
 .eq-switch { display: inline-flex; align-items: center; gap: 10px; background: none; border: 0; color: var(--text); font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; min-height: 40px; padding: 0; }
 .eq-switch__track { position: relative; width: 44px; height: 24px; border-radius: 999px; background: var(--bg); box-shadow: var(--shadow-inset); flex: none; transition: background 0.2s ease; }
@@ -1353,9 +1361,9 @@ button:disabled, input:disabled { opacity: .4; cursor: default; }
 .eq-curve__label--x { top: 100%; margin-top: 6px; transform: translateX(-50%); }
 
 .preset-button { display: inline-flex; align-items: center; gap: 6px; }
-.preset-button--user { padding: 0; }
+.preset-button--user { max-width: 100%; padding: 0; }
 .preset-button__apply, .preset-button__delete { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
-.preset-button__apply { padding: 6px 4px 6px 14px; font-weight: inherit; }
+.preset-button__apply { min-width: 0; padding: 6px 4px 6px 14px; font-weight: inherit; overflow-wrap: anywhere; }
 .preset-button__delete { padding: 6px 10px 6px 4px; color: var(--text-muted); min-width: 30px; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; }
 .preset-button__delete:hover, .preset-button__delete:focus-visible { color: #ef4444; }
 .preset-button--add { border: 1px dashed var(--border); background: transparent; box-shadow: none; }

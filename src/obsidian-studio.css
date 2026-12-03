@@ -319,7 +319,8 @@
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1 1 320px;
+  flex: 1 1 360px;
+  min-width: 0;
   max-width: 560px;
   background: rgba(14, 19, 31, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -335,8 +336,8 @@
 }
 
 .studio-command-search:focus-within {
-  border-color: rgba(77, 226, 255, 0.5);
-  box-shadow: 0 0 0 2px rgba(77, 226, 255, 0.14);
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
 }
 
 .studio-command-search__icon {
@@ -346,6 +347,7 @@
 
 .studio-command-search__input {
   width: 100%;
+  min-width: 0;
   border: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
@@ -364,6 +366,12 @@
   color: var(--text-muted);
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.04);
+}
+
+@media (max-width: 768px), (pointer: coarse), (hover: none) {
+  .studio-command-search__input {
+    font-size: 1rem;
+  }
 }
 
 :root[data-theme="light"] .studio-command-search__kbd {
@@ -387,7 +395,8 @@
   font-size: 0.7rem;
   font-weight: 700;
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(14, 19, 31, 0.85);
   color: var(--text);
@@ -468,27 +477,42 @@
 
 .taste-deck-hud__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   margin-bottom: 12px;
 }
 
 .taste-deck-hud__eyebrow {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  gap: 4px 10px;
   font-size: 0.72rem;
   font-weight: 700;
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--text-muted);
+}
+
+.taste-deck-hud__eyebrow > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.taste-deck-hud__eyebrow > span + span {
+  color: var(--text);
 }
 
 .taste-deck-hud__action {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
   padding: 5px 10px;
   border-radius: 8px;
   font-size: 0.72rem;
@@ -578,7 +602,7 @@
 
 .home-precision-split {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 14px;
 }
 
@@ -599,6 +623,8 @@
 .precision-table__head {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
   padding: 4px 6px 8px;
   font-size: 0.68rem;
   font-weight: 700;
@@ -661,10 +687,20 @@
 .precision-row__metrics {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 8px;
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-variant-numeric: tabular-nums;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
+}
+
+.precision-row__metrics > span {
+  width: 5ch;
+  text-align: end;
+}
+
+.precision-row__metrics--with-play {
+  padding-inline-end: 20px;
 }
 
 .precision-bpm {
@@ -817,6 +853,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .player-spectrum.is-playing i { animation: none; }
+  .studio-pill:hover,
+  .focus-mix-card:hover,
+  .explore-mix-card:hover { transform: none; }
 }
 
 /* Adapt Vinyl Turntable Easter egg to Obsidian Studio hardware accents */
@@ -852,13 +891,11 @@
 
 .app-shell--studio {
   --studio-rail-w: 64px;
-  --player-h: 90px;
   grid-template-columns: var(--studio-rail-w) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) var(--player-h);
 }
 
 .app-shell--studio .main-view {
-  padding: 18px 24px 28px;
+  padding: 18px 24px var(--player-h);
 }
 
 .app-shell--studio .sidebar--studio-rail {
@@ -1044,7 +1081,7 @@
   position: fixed;
   left: 74px;
   top: 14px;
-  bottom: 104px;
+  bottom: calc(var(--dock-clearance) + 10px);
   width: 268px;
   z-index: 45;
   display: flex;
@@ -1080,15 +1117,17 @@
   color: var(--text-muted);
 }
 
+.studio-playlists-drawer .sidebar__playlist-list {
+  padding-inline: 4px;
+}
+
 /* For Your Current Focus Deck & Telemetry Sparkline Idle */
 .taste-deck-sparkline__idle {
   height: 100%;
   display: grid;
   place-items: center;
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 0.62rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  text-align: center;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 
@@ -1137,8 +1176,9 @@
 
 .focus-mix-card {
   display: grid;
-  gap: 10px;
-  padding: 13px 14px;
+  min-width: 0;
+  gap: 6px;
+  padding: 9px 12px;
   border-radius: 14px;
   background: linear-gradient(180deg, rgba(16, 22, 36, 0.92), rgba(10, 14, 24, 0.96));
   border: 1px solid rgba(255, 255, 255, 0.085);
@@ -1168,7 +1208,7 @@
 }
 
 .focus-mix-card__wave {
-  height: 30px;
+  height: 18px;
   display: flex;
   align-items: flex-end;
   gap: 2.5px;
@@ -1463,7 +1503,7 @@
     min-height: 76px;
     border-radius: 18px;
     border: 1px solid rgba(255, 255, 255, 0.1);
-    grid-template-columns: minmax(200px, 0.95fr) minmax(300px, 1.45fr) auto;
+    grid-template-columns: minmax(0, 0.95fr) minmax(300px, 1.45fr) auto;
     align-items: center;
     gap: 16px;
     padding: 8px 18px;
@@ -1550,6 +1590,10 @@
     padding-right: 0;
   }
 
+  .player-bar--floating .volume-bar {
+    width: clamp(50px, 8vw, 120px);
+  }
+
   .player-bar--floating .playback-settings {
     position: relative;
     right: auto;
@@ -1597,25 +1641,27 @@
 @media (max-width: 768px) {
   .app-shell--studio {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) var(--player-h, 96px) var(--mobile-nav-h, 68px);
   }
   .app-shell--studio .sidebar--studio-rail {
     display: none;
   }
   .studio-playlists-drawer {
-    left: 10px;
-    right: 10px;
-    top: 12px;
-    bottom: calc(var(--player-h, 96px) + var(--mobile-nav-h, 68px) + 10px);
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    right: calc(10px + env(safe-area-inset-right, 0px));
+    top: calc(12px + env(safe-area-inset-top, 0px));
     width: auto;
     z-index: 60;
   }
   .mobile-nav__more-menu {
-    max-height: calc(100dvh - var(--player-h, 96px) - var(--mobile-nav-h, 68px) - 24px);
+    position: fixed;
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    bottom: calc(var(--dock-clearance) + 8px);
+    width: min(250px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 16px));
+    max-height: calc(100dvh - var(--dock-clearance) - env(safe-area-inset-top, 0px) - 24px);
     overflow-y: auto;
   }
   .app-shell--studio .main-view {
-    padding: 16px 14px 28px;
+    padding: 16px 14px var(--player-h);
   }
   .app-shell--studio .main-view--constellation {
     display: flex;
@@ -1653,6 +1699,7 @@
 
 .home-section__header-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -1661,6 +1708,15 @@
 
 .home-section__header-row .home-section__title {
   margin: 0;
+}
+
+.content-rail:focus-within {
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+.content-rail > .playlist-tile:focus-visible {
+  outline-offset: -3px;
 }
 
 .home-section__see-all {
@@ -1696,7 +1752,7 @@
 
 @media (min-width: 769px) {
   .app-shell--studio .main-view {
-    padding: 14px 18px 20px;
+    padding: 14px 18px var(--player-h);
   }
 
   .app-shell--studio .player-bar--floating {
@@ -1708,7 +1764,7 @@
     display: flex;
     flex-direction: column;
     padding: 10px 14px 8px;
-    overflow: hidden;
+    overflow-y: auto;
   }
 
   .main-view--constellation .constellation-view {
@@ -1721,7 +1777,7 @@
 
   .main-view--constellation .constellation-canvas-wrapper {
     flex: 1 1 0;
-    min-height: 0;
+    min-height: 300px;
     height: auto;
   }
 }
@@ -1735,7 +1791,21 @@
   width: 100%;
   border-radius: 16px;
   touch-action: none;
-  outline: none;
+}
+
+.constellation-canvas-wrapper:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -3px;
+}
+
+.constellation-empty {
+  position: absolute;
+  inset: 50% 16px auto;
+  transform: translateY(-50%);
+  margin: 0;
+  color: var(--text-muted);
+  text-align: center;
+  pointer-events: none;
 }
 
 .constellation-canvas-wrapper.is-pan-cursor {
@@ -2296,6 +2366,45 @@
   border: 1px solid var(--obsidian-hairline);
   border-radius: 12px;
   box-shadow: none;
+}
+
+.sync-banner > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sync-banner .sync-refresh-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.library-count,
+.main-view__title-row .main-view__title,
+.explore-chip {
+  overflow-wrap: anywhere;
+}
+
+.library-count__action {
+  margin: 6px 0 0 12px;
+  padding: 4px 12px;
+}
+
+.mac-worker-task__copy .mac-worker-task__error,
+.import-status-row__copy small,
+.passport-notice {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+  .mac-worker-task__copy {
+    flex-basis: 100%;
+  }
+
+  .library-count__action {
+    display: block;
+    margin-inline-start: 0;
+  }
 }
 
 .toast {

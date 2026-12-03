@@ -26,7 +26,7 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
         {visibleJobs.map(job => (
           <div className="import-status-row" key={job.jobId}>
             <div className="import-status-row__copy">
-              <span>{job.fileName || job.songKey || 'Audio file'}</span>
+              <span title={job.fileName || job.songKey}>{job.fileName || job.songKey || 'Audio file'}</span>
               <small>{IMPORT_STATUS_LABELS[job.status] || job.status}{job.message ? ` · ${job.message}` : ''}</small>
             </div>
             <div className="import-progress" role="progressbar" aria-label={`${Math.round((job.progress || 0) * 100)} percent complete`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round((job.progress || 0) * 100)}>
@@ -37,7 +37,7 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
         {visibleEmbeddings.map(job => (
           <div className="import-status-row import-status-row--embedding" key={job.jobId}>
             <div className="import-status-row__copy">
-              <span><BrainCircuit size={14} /> Embedding {job.songKey}</span>
+              <span title={job.songKey}><BrainCircuit size={14} /> Embedding {job.songKey}</span>
               <small>{job.status === 'processing' ? 'Generating embedding' : job.status === 'failed' ? 'Retry required' : 'Queued'}</small>
             </div>
             <div className="import-progress" role="progressbar" aria-label="Embedding status" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round((job.progress || 0) * 100)}>

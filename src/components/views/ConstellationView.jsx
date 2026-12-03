@@ -1253,6 +1253,11 @@ export function ConstellationView({
         onClick={handleClick}
       >
         <canvas ref={canvasRef} className="constellation-canvas" aria-label="3D music galaxy map" />
+        {points.length === 0 && (
+          <p className="constellation-empty" role="status">
+            {songs.length ? 'No tracks match this filter.' : 'Import or sync songs to see them in your Galaxy.'}
+          </p>
+        )}
         <div
           className="constellation-canvas-top"
           onPointerDown={e => e.stopPropagation()}

@@ -447,13 +447,18 @@ function App() {
   const autoGemmaSyncFailureToastRef = useRef(false);
   const playlistsDrawerRef = useRef(null);
   const mobileMoreRef = useRef(null);
+  const mobileMoreTriggerRef = useRef(null);
   const storageDialogRef = useDialogFocus(showStoragePanel, () => setShowStoragePanel(false));
   const playlistDialogRef = useDialogFocus(Boolean(playlistPicker), () => setPlaylistPicker(null), { canClose: !playlistPicker?.busy });
 
   useEffect(() => {
     if (!showPlaylistsDrawer) return undefined;
+    const previousFocus = document.activeElement === document.body ? mobileMoreTriggerRef.current : document.activeElement;
+    playlistsDrawerRef.current?.querySelector('[data-drawer-autofocus]')?.focus();
     const handleEscape = event => {
-      if (event.key === 'Escape') setShowPlaylistsDrawer(false);
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.target?.closest?.('[aria-modal="true"]')) {
+        setShowPlaylistsDrawer(false);
+      }
     };
     const handlePointerDownOutside = event => {
       if (!playlistsDrawerRef.current?.contains(event.target)
@@ -466,13 +471,17 @@ function App() {
     return () => {
       document.removeEventListener('keydown', handleEscape);
       document.removeEventListener('pointerdown', handlePointerDownOutside);
+      if (document.activeElement === document.body && previousFocus?.isConnected) previousFocus.focus();
     };
   }, [showPlaylistsDrawer]);
 
   useEffect(() => {
     if (!isMobileMoreOpen) return undefined;
     const handleEscape = event => {
-      if (event.key === 'Escape') setIsMobileMoreOpen(false);
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        if (mobileMoreRef.current?.contains(event.target)) mobileMoreTriggerRef.current?.focus();
+        setIsMobileMoreOpen(false);
+      }
     };
     const handlePointerDownOutside = event => {
       if (!mobileMoreRef.current?.contains(event.target)) setIsMobileMoreOpen(false);
@@ -484,6 +493,11 @@ function App() {
       document.removeEventListener('pointerdown', handlePointerDownOutside);
     };
   }, [isMobileMoreOpen]);
+
+  const closeMobileMore = () => {
+    mobileMoreTriggerRef.current?.focus();
+    setIsMobileMoreOpen(false);
+  };
 
   const songClickRequestRef = useRef(0);
   const countedPlaybackRef = useRef(new Set());
@@ -2356,12 +2370,13 @@ function App() {
               <button type="button" className="panel-action-btn" onClick={() => { openPlaylistPicker(null); setShowPlaylistsDrawer(false); }} aria-label="Create playlist">
                 <Plus size={14} /> New
               </button>
-              <button type="button" className="icon-btn" onClick={() => setShowPlaylistsDrawer(false)} aria-label="Close playlists drawer">
+              <button type="button" className="icon-btn" data-drawer-autofocus onClick={() => setShowPlaylistsDrawer(false)} aria-label="Close playlists drawer">
                 <X size={16} />
               </button>
             </div>
           </div>
           <div className="sidebar__playlist-list">
+            {visiblePlaylists.length === 0 && <p className="download-status-empty">No playlists yet. Select New to create one.</p>}
             {visiblePlaylists.map(playlist => (
               <div key={playlist.playlistKey} className="sidebar__playlist-row">
                 <button
@@ -2369,7 +2384,7 @@ function App() {
                   className={`playlist-item ${selectedPlaylistKey === playlist.playlistKey ? 'playlist-item--active' : ''}`}
                   onClick={() => { setSelectedPlaylistKey(playlist.playlistKey); setPlaylistFilterQuery(''); setView(VIEWS.LIBRARY); setShowPlaylistsDrawer(false); }}
                 >
-                  <span className="sidebar__playlist-name">{playlist.name}</span>
+                  <span className="sidebar__playlist-name" title={playlist.name}>{playlist.name}</span>
                 </button>
                 {isDeletablePlaylist(playlist) && (
                   <button
@@ -2576,6 +2591,7 @@ function App() {
               queuedSongs={downloadQueueSongs}
               manualSongs={manualImportSongs}
               notQueuedSongs={notQueuedSongs}
+              isImporting={isImporting}
               onRetry={song => handleQueueDownload(song, { allowRedownload: true })}
               onQueue={song => handleQueueDownload(song)}
               onImport={() => fileInputRef.current?.click()}
@@ -2668,7 +2684,7 @@ function App() {
                       <span> · {readyMatches.toLocaleString()} ready · {catalogueMatches.toLocaleString()} in catalogue</span>
                     )}
                     {duplicateSongs.length > 0 && (
-                      <button type="button" className="btn-primary" style={{ marginLeft: 12, padding: '4px 12px' }} onClick={handleRemoveAllDuplicates} disabled={isRemovingDuplicates}>
+                      <button type="button" className="btn-primary library-count__action" onClick={handleRemoveAllDuplicates} disabled={isRemovingDuplicates}>
                         {isRemovingDuplicates ? 'Removing duplicates…' : `Remove duplicates (${duplicateSongs.length})`}
                       </button>
                     )}
@@ -2995,7 +3011,7 @@ function App() {
 
       {isEqOpen && (
         <AsyncBoundary label="Equalizer" variant="modal" onDismiss={() => setIsEqOpen(false)}>
-          <Suspense fallback={null}>
+          <Suspense fallback={<div className="modal-overlay"><div className="async-boundary async-boundary--modal" role="status">Loading equalizer…</div></div>}>
             <EqualizerModal
               isOpen
               onClose={() => setIsEqOpen(false)}
@@ -3029,7 +3045,7 @@ function App() {
 
       {isTasteProfileOpen && (
         <AsyncBoundary label="Taste Profile" variant="modal" onDismiss={() => setIsTasteProfileOpen(false)}>
-          <Suspense fallback={null}>
+          <Suspense fallback={<div className="modal-overlay"><div className="async-boundary async-boundary--modal" role="status">Loading taste profile…</div></div>}>
             <TasteProfileModal
               isOpen
               onClose={() => setIsTasteProfileOpen(false)}
@@ -3079,40 +3095,41 @@ function App() {
         <div ref={mobileMoreRef} className="mobile-nav__more">
           <button
             type="button"
+            ref={mobileMoreTriggerRef}
             className={`mobile-nav__btn ${mobileMoreActive ? 'mobile-nav__btn--active' : ''}`}
             onClick={() => setIsMobileMoreOpen(open => !open)}
             aria-expanded={isMobileMoreOpen}
-            aria-controls="mobile-more-menu"
+            aria-controls={isMobileMoreOpen ? 'mobile-more-menu' : undefined}
             aria-label="More navigation options"
           >
             <MoreHorizontal size={22} />
             More
           </button>
           {isMobileMoreOpen && (
-            <div id="mobile-more-menu" className="mobile-nav__more-menu" role="menu" aria-label="More navigation options">
-              <button type="button" role="menuitem" data-playlists-drawer-trigger="true" onClick={() => { setShowPlaylistsDrawer(true); setIsMobileMoreOpen(false); }}>
+            <div id="mobile-more-menu" className="mobile-nav__more-menu" role="group" aria-label="More navigation options">
+              <button type="button" data-playlists-drawer-trigger="true" onClick={() => { setShowPlaylistsDrawer(true); closeMobileMore(); }}>
                 <ListMusic size={18} />
                 Playlists ({visiblePlaylists.length})
               </button>
-              <button type="button" role="menuitem" onClick={() => { openPlaylistPicker(null); setIsMobileMoreOpen(false); }}><Plus size={18} />Create playlist</button>
-              <button type="button" role="menuitem" onClick={() => { setShowQueue(open => !open); setIsMobileMoreOpen(false); }}>
+              <button type="button" onClick={() => { openPlaylistPicker(null); closeMobileMore(); }}><Plus size={18} />Create playlist</button>
+              <button type="button" onClick={() => { setShowQueue(open => !open); closeMobileMore(); }}>
                 <Music2 size={18} />
                 Queue{player.queue.length ? ` (${player.queue.length})` : ''}
               </button>
-              <button type="button" role="menuitem" onClick={() => { setView(VIEWS.DUPLICATES); setSelectedPlaylistKey(null); setSearchQuery(''); setIsMobileMoreOpen(false); }}>
+              <button type="button" aria-current={view === VIEWS.DUPLICATES ? 'page' : undefined} onClick={() => { setView(VIEWS.DUPLICATES); setSelectedPlaylistKey(null); setSearchQuery(''); closeMobileMore(); }}>
                 <Copy size={18} />
                 Duplicates{duplicateSongs.length ? ` (${duplicateSongs.length})` : ''}
               </button>
-              <button type="button" role="menuitem" onClick={() => { setIsTasteProfileOpen(true); setIsMobileMoreOpen(false); }}>
+              <button type="button" onClick={() => { setIsTasteProfileOpen(true); closeMobileMore(); }}>
                 <Compass size={18} />
                 Taste profile
               </button>
-              <button type="button" role="menuitem" onClick={() => { setIsEqOpen(true); setIsMobileMoreOpen(false); }}>
+              <button type="button" onClick={() => { setIsEqOpen(true); closeMobileMore(); }}>
                 <Sliders size={18} />
                 Equalizer
               </button>
               {(isAuthenticated || hasAuthorizedSession) && (
-                <button type="button" role="menuitem" onClick={() => { setIsMobileMoreOpen(false); player.stop(); logout(); }} disabled={isAuthorizing}>
+                <button type="button" onClick={() => { setIsMobileMoreOpen(false); player.stop(); logout(); }} disabled={isAuthorizing}>
                   <LogOut size={18} />
                   Sign out
                 </button>
