@@ -1,3 +1,4 @@
+import { DJ_SKIP_THRESHOLD } from './djModeService.js';
 import { getSongKey } from '../songIdentity.js';
 import { barBeatsOf, beatSeconds } from './djBeatMath.js';
 import { scoreDjTransition } from './djModeService.js';
@@ -132,6 +133,7 @@ export function planNextSet(options) {
   rawSongById.set(startSong.id, source);
 
   for (const item of candidatePool) {
+    if (item?.skipRisk >= DJ_SKIP_THRESHOLD) continue;
     const rawSong = item?.song || item;
     const itemTaste = item?.contextualScore ?? item?.score ?? rawSong?.tasteScore ?? rawSong?.taste;
     const plannerSong = toPlannerSong(rawSong, { energy: rawSong?.energy, taste: itemTaste });

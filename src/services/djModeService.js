@@ -1,12 +1,11 @@
 import { getSongKey } from '../songIdentity.js';
 import {
-  hasCustomSkipPredictor,
-  pairTransitionStats,
-  predictSkip,
-  transitionPenalty,
+  createSessionSteer,
+  outcomeWeight,
 } from './behaviourLearning.js';
 import {
   buildContextualTasteProfile,
+  currentSessionEvents,
   getPlaybackContext,
   rankContextualSongs,
 } from './contextualRecommendationService.js';
@@ -44,7 +43,6 @@ const numberOrNull = value => {
   return Number.isFinite(number) ? number : null;
 };
 const clamp = (value, min = 0, max = 1) => Math.max(min, Math.min(max, value));
-const logistic = value => 1 / (1 + Math.exp(-value));
 const keyOf = song => song?.songKey || getSongKey(song || {});
 const artistOf = song => String(song?.artist || '').trim().toLocaleLowerCase();
 const genresOf = song => String(song?.genre || '').toLocaleLowerCase().split(/[,/|;&]+/).map(value => value.trim()).filter(Boolean);
@@ -144,10 +142,10 @@ function skipStatistics(observations, predicate, { positionSeconds, horizonSecon
 export function predictSkipProbability({
   song,
   songs = [],
+  songByKey = new Map(songs.map(item => [keyOf(item), item])),
   playbackEvents = [],
   observations = buildSkipObservations(playbackEvents),
   positionSeconds = 0,
-  durationSeconds = 0,
   horizonSeconds = DJ_SKIP_HORIZON_SECONDS,
   now = Date.now(),
   currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent),
@@ -156,7 +154,6 @@ export function predictSkipProbability({
   const artist = artistOf(song);
   const genres = new Set(genresOf(song));
   const events = observations;
-  const songByKey = new Map((Array.isArray(songs) ? songs : []).map(item => [keyOf(item), item]));
   const track = skipStatistics(events, event => event.songKey === songKey, { positionSeconds, horizonSeconds });
   const artistStats = skipStatistics(events, event => artist && artistOf(songByKey.get(event.songKey) || event) === artist, { positionSeconds, horizonSeconds });
   const genreStats = skipStatistics(events, event => {
@@ -167,17 +164,13 @@ export function predictSkipProbability({
     const context = event.context || {};
     return context.hour === currentContext.hour && context.deviceType === currentContext.deviceType;
   }, { positionSeconds, horizonSeconds });
-  const elapsedRatio = durationSeconds > 0 ? clamp(positionSeconds / durationSeconds) : 0;
-  const samples = Math.max(track.windowSamples, artistStats.windowSamples, genreStats.windowSamples, contextStats.windowSamples);
-  const logOdds = -2.35
-    + (track.skipRate * 2.05)
-    + (track.windowRate * 1.55)
-    + (artistStats.skipRate * .48)
-    + (genreStats.skipRate * .26)
-    + (contextStats.windowRate * .62)
-    + (elapsedRatio < .12 ? .18 : 0)
-    + (samples < 4 ? -.32 : 0);
-  const probability = clamp(logistic(logOdds), .02, samples < 4 ? .49 : .97);
+  // A beta-smoothed population window rate supplies one prior observation for the
+  // track. Excluding the track from the population avoids counting plays twice.
+  const population = skipStatistics(events, event => event.songKey !== songKey, { positionSeconds, horizonSeconds });
+  const prior = (population.windowSkips + 0.5) / (population.windowSamples + 2.5);
+  const samples = track.windowSamples;
+  const probability = Math.min(samples < 4 ? 0.49 : 1,
+    (track.windowSkips + prior) / (track.windowSamples + 1));
   const positions = [...(track.skipPositions.length ? track.skipPositions : artistStats.skipPositions)].sort((a, b) => a - b);
   const predictedSkipAtSeconds = positions.length ? positions[Math.floor(positions.length / 2)] : positionSeconds + horizonSeconds;
   const reasons = [
@@ -185,7 +178,7 @@ export function predictSkipProbability({
     artistStats.starts ? `artist history ${Math.round(artistStats.skipRate * 100)}%` : null,
     contextStats.starts ? `${currentContext.timeBucket} ${currentContext.deviceType} window ${Math.round(contextStats.windowRate * 100)}%` : null,
   ].filter(Boolean);
-  return { probability, horizonSeconds, positionSeconds, predictedSkipAtSeconds, samples, reasons, features: { track, artist: artistStats, genre: genreStats, context: contextStats } };
+  return { probability, horizonSeconds, positionSeconds, predictedSkipAtSeconds, samples, reasons, features: { track, artist: artistStats, genre: genreStats, context: contextStats, population } };
 }
 
 function energyAt(song, position) {
@@ -267,7 +260,17 @@ function styleSimilarity(source, candidate) {
   }
 }
 
-export function rankDjCandidates({ source, songs = [], similarityFor = styleSimilarity, playbackEvents = [], likedSongKeys = [], transitionScores = new Map(), history = {}, positionSeconds, now = Date.now(), listeningMemory, currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent), rankerWeights } = {}) {
+export function buildDjSessionSteer(playbackEvents = [], songByKey = new Map()) {
+  const sessionSteer = createSessionSteer();
+  for (const event of currentSessionEvents(playbackEvents)) {
+    const song = songByKey.get(event.songKey);
+    const weight = outcomeWeight(event);
+    if (song && weight) sessionSteer.observe(getSongEmbedding(song), weight);
+  }
+  return sessionSteer;
+}
+
+export function rankDjCandidates({ source, songs = [], similarityFor = styleSimilarity, playbackEvents = [], likedSongKeys = [], transitionScores = new Map(), history = {}, positionSeconds, now = Date.now(), listeningMemory, currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent), rankerWeights, observations = buildSkipObservations(playbackEvents), songByKey = new Map(songs.map(song => [keyOf(song), song])), sessionSteer = buildDjSessionSteer(playbackEvents, songByKey) } = {}) {
   const sourceKey = keyOf(source);
   const profile = buildContextualTasteProfile(songs, playbackEvents, { now, currentContext, likedSongKeys });
   const memory = listeningMemory || buildListeningMemory(playbackEvents, { now });
@@ -281,24 +284,14 @@ export function rankDjCandidates({ source, songs = [], similarityFor = styleSimi
     currentContext,
     listeningMemory: memory,
     appPick: true,
+    sessionSteer,
   });
-  const useLearnedSkip = hasCustomSkipPredictor();
-  const transStats = useLearnedSkip && playbackEvents.length ? pairTransitionStats(playbackEvents) : null;
-  const hourOfDay = Number.isFinite(currentContext?.hour) ? currentContext.hour : new Date(now).getHours();
   return contextual.map((song, index) => {
     const transition = transitionScores.get(transitionCacheKey(source, song, positionSeconds)) || scoreDjTransition(source, song, positionSeconds, { similarity: similarityFor(source, song) });
-    const candKey = keyOf(song);
-    const skipRisk = useLearnedSkip
-      ? predictSkip({
-        affinity: song.recommendationScore ?? 0,
-        steerScore: 0,
-        transitionPenalty: transStats && sourceKey && candKey ? transitionPenalty(transStats, sourceKey, candKey) : 0,
-        hourOfDay,
-        sourceType: 'dj',
-        positionInQueue: index,
-      })
-      : 0;
-    const baseScore = song.tasteScore ?? song.recommendationScore ?? 0;
+    const skipRisk = predictSkipProbability({ song, songs, songByKey, observations, positionSeconds: 0, currentContext }).probability;
+    const rawScore = song.tasteScore ?? song.recommendationScore ?? 0;
+    // Match Up Next's 25% session-steer rerank in the same metadata space.
+    const baseScore = sessionSteer.state ? 0.75 * rawScore + 0.25 * sessionSteer.score(getSongEmbedding(song)) : rawScore;
     return {
       song,
       contextualRank: index,
