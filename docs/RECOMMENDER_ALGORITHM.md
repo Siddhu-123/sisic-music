@@ -301,6 +301,7 @@ Severity: **H** = visibly wrong picks now; **M** = weakens memory; **L** = clean
 | F15 | L | `contextVectors` are built but only shown, never used for picking | **Still open** | §3.3 |
 | F16 | L | Skip model code is never called | **Still open** | `behaviourLearning.js`, §8 |
 | F17 | L | Why the DJ skip probability passes 0.62 for almost every song is unexplained | **Not verified** | §7.1 |
+| F18 | M | The DJ logs `dj-transition` (not `playback-complete`) when it fades out near the end, so songs got no completion credit | **Fixed** | `isCompletion` in `listeningMemory.js`: `dj-transition` at ≥ 80 % counts as a completion in memory, `outcomeWeight` and `addEventToTrack` |
 
 ---
 
