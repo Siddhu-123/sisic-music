@@ -51,23 +51,10 @@ const LISTENING_TIME_EVENTS = new Set([
 
 /** Returns qualified artist listen counts, merged case-insensitively and split at collaboration markers. */
 export function rankCoreArtists(songs = [], events = []) {
-  const listenedSegments = new Set();
   const eventPlayCounts = new Map();
-  for (const [index, event] of (Array.isArray(events) ? events : []).entries()) {
-    const type = event?.eventType;
-    const position = Number(event.positionSeconds ?? event.currentTime) || 0;
-    const duration = Number(event.durationSeconds ?? event.duration) || 0;
-    const ratio = duration > 0 ? position / duration : 0;
-    const qualifies = ['playback-complete', 'playback-replay'].includes(type)
-      || (['playback-pause', 'playback-stop'].includes(type) && ratio >= 0.65)
-      || (['playback-short-ended', 'dj-transition'].includes(type) && ratio >= 0.8);
-    if (!qualifies || !event.songKey) continue;
-    const identity = event.sessionId
-      ? `session:${event.sessionId}:${event.songKey}`
-      : event.eventId || event.id ? `id:${event.eventId || event.id}` : `row:${index}`;
-    if (listenedSegments.has(identity)) continue;
-    listenedSegments.add(identity);
-    eventPlayCounts.set(event.songKey, (eventPlayCounts.get(event.songKey) || 0) + 1);
+  for (const segment of playbackSegments(events)) {
+    if (!segment.songKey || !segment.qualified) continue;
+    eventPlayCounts.set(segment.songKey, (eventPlayCounts.get(segment.songKey) || 0) + 1);
   }
   const counts = new Map();
   for (const song of songs) {
@@ -89,30 +76,51 @@ export function rankCoreArtists(songs = [], events = []) {
 const COMPLETED_PLAY_EVENTS = new Set(['playback-complete', 'playback-replay', 'complete']);
 const DEFAULT_ESTIMATED_TRACK_SECONDS = 180;
 
+function playbackSegments(...sources) {
+  const unique = new Map();
+  let index = 0;
+  for (const event of sources.flat()) {
+    if (!event) continue;
+    const id = event.eventId || event.id;
+    const key = id ? `id:${id}` : `row:${index}`;
+    if (!unique.has(key)) unique.set(key, { event, index });
+    index += 1;
+  }
+  const ordered = [...unique.values()].sort((a, b) => {
+    const aTime = Date.parse(a.event.createdAt || '');
+    const bTime = Date.parse(b.event.createdAt || '');
+    return Number.isFinite(aTime) && Number.isFinite(bTime) ? aTime - bTime || a.index - b.index : a.index - b.index;
+  });
+  const active = new Map();
+  const segments = [];
+  for (const { event, index: row } of ordered) {
+    const type = event.eventType;
+    const session = event.sessionId || event.playSessionId || '';
+    const explicit = event.playbackInstanceId || event.playInstanceId;
+    const key = explicit ? `instance:${explicit}` : event.songKey ? `song:${session}:${event.songKey}` : `row:${row}`;
+    let segment = active.get(key);
+    if (!explicit && (type === 'playback-start' || (type === 'playback-complete' && segment?.completed))) segment = null;
+    if (!segment) {
+      segment = { songKey: event.songKey, position: 0, qualified: false, completed: false };
+      active.set(key, segment);
+      segments.push(segment);
+    }
+    const position = Number(event.positionSeconds ?? event.currentTime);
+    const duration = Number(event.durationSeconds ?? event.duration) || 0;
+    const ratio = duration > 0 && Number.isFinite(position) ? position / duration : 0;
+    if (LISTENING_TIME_EVENTS.has(type) && Number.isFinite(position) && position >= 0) segment.position = Math.max(segment.position, position);
+    if (type === 'playback-complete' || type === 'complete'
+      || (type === 'playback-replay' && !segment.completed)
+      || (['playback-pause', 'playback-stop'].includes(type) && ratio >= 0.65)
+      || (['playback-short-ended', 'dj-transition'].includes(type) && ratio >= 0.8)) segment.qualified = true;
+    if (type === 'playback-complete' || type === 'complete') segment.completed = true;
+  }
+  return segments;
+}
+
 function collectEventListenedSeconds(events, externalEvents) {
   if (!Array.isArray(events) && !Array.isArray(externalEvents)) return null;
-  const uniqueEvents = new Map();
-  for (const event of [...(events || []), ...(externalEvents || [])]) {
-    if (!event || !LISTENING_TIME_EVENTS.has(event.eventType)) continue;
-    const position = Number(event.positionSeconds ?? event.currentTime);
-    if (!(position >= 0) || !Number.isFinite(position)) continue;
-    const identity = event.eventId || event.id;
-    const uniqueKey = identity ? `id:${identity}` : null;
-    if (uniqueKey) {
-      const previous = uniqueEvents.get(uniqueKey);
-      if (!previous || position > previous.position) uniqueEvents.set(uniqueKey, { event, position });
-    } else {
-      const sessionId = event.sessionId || event.playSessionId;
-      const segmentKey = sessionId && event.songKey ? `session:${sessionId}:${event.songKey}` : null;
-      if (!segmentKey) {
-        uniqueEvents.set(`row:${uniqueEvents.size}`, { event, position });
-        continue;
-      }
-      const previous = uniqueEvents.get(segmentKey);
-      if (!previous || position > previous.position) uniqueEvents.set(segmentKey, { event, position });
-    }
-  }
-  return [...uniqueEvents.values()].reduce((sum, entry) => sum + entry.position, 0);
+  return playbackSegments(events || [], externalEvents || []).reduce((sum, segment) => sum + segment.position, 0);
 }
 
 /** Sum terminal listening positions, excluding intermediate pause snapshots. */

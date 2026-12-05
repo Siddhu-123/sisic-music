@@ -357,3 +357,14 @@ test('fusion passports match only the local fusion pack revision', () => {
   assert.equal(scoreLibraryWithPassport(passport, songs, { gemmaVectors: original }).mode, 'audio-space');
   assert.equal(scoreLibraryWithPassport(passport, songs, { gemmaVectors: updated }).mode, 'metadata-space');
 });
+
+test('artist listens count separate plays within one session', () => {
+  const events = ['playback-start', 'playback-pause', 'playback-complete', 'playback-replay', 'playback-start', 'playback-complete'].map((eventType, i) => ({ id: String(i), sessionId: 's', songKey: 'a', eventType, positionSeconds: 180, durationSeconds: 180 }));
+  assert.deepEqual(rankCoreArtists([{ songKey: 'a', artist: 'Artist' }], events), [{ artist: 'Artist', plays: 2 }]);
+});
+
+test('listening time groups stopped and resumed snapshots but counts a replay', () => {
+  const events = ['playback-start', 'playback-stop', 'playback-resume', 'playback-complete', 'playback-start', 'playback-complete'].map((eventType, i) => ({ id: String(i), sessionId: 's', songKey: 'a', eventType, positionSeconds: [0, 60, 60, 180, 0, 180][i] }));
+  assert.deepEqual(resolveListeningTime({ events }), { minutes: 6, estimated: false });
+  assert.deepEqual(resolveListeningTime({ events: events.slice(0, 4) }), { minutes: 3, estimated: false });
+});

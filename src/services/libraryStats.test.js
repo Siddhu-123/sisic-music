@@ -120,3 +120,14 @@ describe('libraryStats', () => {
     assert.equal(res.byArtist['Artist One'], 245);
   });
 });
+
+it('selects the dominant ready vector space regardless of row order', () => {
+  const readySongs = ['a', 'b', 'c'].map(songKey => ({ songKey, driveFileId: songKey }));
+  const gemmaVectors = new Map([
+    ['a', { embeddingModel: GEMMA2_MODEL, vector: [1, 0] }],
+    ['b', { embeddingModel: RECS_V4_MODEL, vector: [1, 0] }],
+    ['c', { embeddingModel: RECS_V4_MODEL, vector: [0, 1] }],
+  ]);
+  assert.equal(computeLibraryStats({ readySongs, gemmaVectors }).analysed, 2);
+  assert.equal(computeLibraryStats({ readySongs, gemmaVectors, activeVectorModel: GEMMA2_MODEL }).analysed, 1);
+});

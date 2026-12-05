@@ -66,6 +66,7 @@ import {
   computeListenedSeconds,
   dedupeDuplicateSongs,
   dedupeReadySongs,
+  resolveActiveAudioSpace,
 } from './services/libraryStats.js';
 import { parseFiniteNumber } from './services/matchCalibration.js';
 import { EMBEDDING_DIMENSIONS } from './services/tasteEmbeddingService.js';
@@ -971,9 +972,11 @@ function App() {
     duplicateSongs.filter(song => song.driveFileId)
   ), [duplicateSongs]);
 
-  const firstGemmaVectorRow = gemmaVectors.size > 0 ? gemmaVectors.values().next().value : null;
-  const activeVectorDimensions = Number(firstGemmaVectorRow?.dimensions || firstGemmaVectorRow?.vector?.length) || EMBEDDING_DIMENSIONS;
-  const activeVectorModel = firstGemmaVectorRow?.embeddingModel || '';
+  const activeAudioSpace = useMemo(() => resolveActiveAudioSpace(gemmaVectors,
+    dedupeReadySongs(driveReadySongs, { deletedSongKeys: deletedSongKeySet, duplicateSongKeys: duplicateSongKeySet }),
+  ), [gemmaVectors, driveReadySongs, deletedSongKeySet, duplicateSongKeySet]);
+  const activeVectorDimensions = activeAudioSpace?.dimensions || EMBEDDING_DIMENSIONS;
+  const activeVectorModel = activeAudioSpace?.model || ''; 
 
   const libraryStats = useMemo(() => (
     computeLibraryStats({
@@ -983,9 +986,8 @@ function App() {
       gemmaVectors,
       deletedSongKeys: deletedSongKeySet,
       duplicateSongKeys: duplicateSongKeySet,
-      activeVectorModel,
     })
-  ), [activeVectorModel, deletedSongKeySet, driveReadySongs, duplicateSongKeySet, duplicateSongs, exploreLibrarySongs, gemmaVectors]);
+  ), [deletedSongKeySet, driveReadySongs, duplicateSongKeySet, duplicateSongs, exploreLibrarySongs, gemmaVectors]);
 
   const rawVisiblePlaylists = useMemo(() => {
     return playlists.filter(playlist => playlist.playlistKey !== LISTENING_HISTORY_KEY);

@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { GoogleDriveService } from './GoogleDriveService.js';
 import { buildListeningMemory, blockedForAppPick } from './listeningMemory.js';
 import { outcomeWeight } from './behaviourLearning.js';
+import { estimateListeningMinutes } from './tastePassportService.js';
 import {
   createPlaybackLogSyncer,
+  compactEventsIntoSummaries,
   mergePlaybackLog,
   summariesToEvents,
   driveLogToEvents,
@@ -258,4 +260,18 @@ test('compacted DJ completions and app-picked skips preserve listeningMemory and
   assert.equal(cdEvents.length, 2);
   assert.ok(cdEvents.some(e => e.eventType === 'playback-start' && outcomeWeight(e) > 0), 'compacted user start keeps searchPlay weight');
   assert.ok(cdEvents.some(e => e.eventType === 'dj-transition' && outcomeWeight(e) > 0), 'compacted qualifying dj-transition keeps completion weight');
+});
+
+test('compacting into a legacy summary preserves all aggregate counts', () => {
+  const old = { '2026-10-01': { 'a::b': { starts: 10, userStarts: 10 } } };
+  const summaries = compactEventsIntoSummaries(old, [{ id: 'new', songKey: 'a::b', eventType: 'playback-start', createdAt: '2026-10-01T10:00:00Z' }]);
+  assert.equal(summariesToEvents(summaries).filter(event => event.eventType === 'playback-start').length, 11);
+});
+
+test('compacted snapshots preserve real positions and playback boundaries', () => {
+  const base = { songKey: 'a::b', sessionId: 's' };
+  const events = ['playback-start', 'playback-stop', 'playback-resume', 'playback-complete'].map((eventType, i) => ({ ...base, id: String(i), eventType, positionSeconds: [0, 60, 60, 180][i], createdAt: `2026-10-01T10:0${i}:00Z` }));
+  const expanded = summariesToEvents(compactEventsIntoSummaries({}, events));
+  assert.deepEqual(expanded.map(event => [event.eventType, event.positionSeconds]), events.map(event => [event.eventType, event.positionSeconds]));
+  assert.equal(estimateListeningMinutes(expanded), 3);
 });

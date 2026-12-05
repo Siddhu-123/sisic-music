@@ -98,7 +98,8 @@ export function compactEventsIntoSummaries(summaries, events) {
     const isComplete = type === 'playback-complete' || type === 'complete';
     const isDjComplete = isQualifyingDjTransition(event);
     const isSkip = type === 'user-skip';
-    if (!isStart && !isComplete && !isDjComplete && !isSkip) continue;
+    const isSnapshot = ['playback-stop', 'playback-pause', 'playback-short-ended', 'user-prev', 'playback-stream-error', 'playback-resume'].includes(type);
+    if (!isStart && !isComplete && !isDjComplete && !isSkip && !isSnapshot) continue;
 
     const dayBucket = out[day] = { ...(out[day] || {}) };
     const prev = dayBucket[songKey] || {};
@@ -121,24 +122,29 @@ export function compactEventsIntoSummaries(summaries, events) {
       represented,
     };
 
-    if (isStart) {
+    const details = { createdAt: event.createdAt, ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+      ...(event.positionSeconds != null ? { positionSeconds: event.positionSeconds } : {}),
+      ...(event.durationSeconds != null ? { durationSeconds: event.durationSeconds } : {}) };
+    if (isSnapshot) {
+      s.represented.push({ id: event.id || null, kind: 'snapshot', eventType: type, ...details });
+    } else if (isStart) {
       const picker = resolveCompactedPicker(event, 'context') || 'context';
       lastStartPicker.set(songKey, picker);
       s.starts += 1;
       if (picker === 'user') s.userStarts += 1; else s.appStarts += 1;
       s.startPickers = incrementBucket(s.startPickers, picker);
       s.lastPlayedAt = laterIso(s.lastPlayedAt, event.createdAt);
-      s.represented.push({ id: event.id || null, kind: 'start', pickedBy: picker });
+      s.represented.push({ id: event.id || null, kind: 'start', pickedBy: picker, ...details });
     } else if (isComplete) {
       const picker = resolveCompactedPicker(event, lastStartPicker.get(songKey) || null);
       s.completes += 1;
       s.lastPlayedAt = laterIso(s.lastPlayedAt, event.createdAt);
-      s.represented.push({ id: event.id || null, kind: 'complete', ...(picker ? { pickedBy: picker } : {}) });
+      s.represented.push({ id: event.id || null, kind: 'complete', ...details, ...(picker ? { pickedBy: picker } : {}) });
     } else if (isDjComplete) {
       const picker = resolveCompactedPicker(event, lastStartPicker.get(songKey) || null);
       s.djCompletes += 1;
       s.lastPlayedAt = laterIso(s.lastPlayedAt, event.createdAt);
-      s.represented.push({ id: event.id || null, kind: 'dj-complete', ...(picker ? { pickedBy: picker } : {}) });
+      s.represented.push({ id: event.id || null, kind: 'dj-complete', ...details, ...(picker ? { pickedBy: picker } : {}) });
     } else {
       const picker = resolveCompactedPicker(event, lastStartPicker.get(songKey) || null);
       const isEarly = eventPosition(event) < EARLY_SKIP_SECONDS;
@@ -150,7 +156,7 @@ export function compactEventsIntoSummaries(summaries, events) {
         if (picker) s.lateSkipPickers = incrementBucket(s.lateSkipPickers, picker);
       }
       s.lastSkippedAt = laterIso(s.lastSkippedAt, event.createdAt);
-      s.represented.push({ id: event.id || null, kind: isEarly ? 'early-skip' : 'late-skip', ...(picker ? { pickedBy: picker } : {}) });
+      s.represented.push({ id: event.id || null, kind: isEarly ? 'early-skip' : 'late-skip', ...details, ...(picker ? { pickedBy: picker } : {}) });
     }
     dayBucket[songKey] = s;
   }
@@ -215,9 +221,11 @@ export function summariesToEvents(dailySummaries) {
         const counters = { start: 0, complete: 0, 'dj-complete': 0, early: 0, late: 0 };
         for (const entry of raw.represented) {
           if (!entry) continue;
-          const idExtra = { sourceEventId: entry.id || null };
+          const idExtra = { sourceEventId: entry.id || null, ...(entry.createdAt ? { createdAt: entry.createdAt } : {}), ...(entry.sessionId ? { sessionId: entry.sessionId } : {}), ...(entry.positionSeconds != null ? { positionSeconds: entry.positionSeconds } : {}), ...(entry.durationSeconds != null ? { durationSeconds: entry.durationSeconds } : {}) };
           const pickerExtra = entry.pickedBy ? { pickedBy: entry.pickedBy } : {};
-          if (entry.kind === 'start') {
+          if (entry.kind === 'snapshot') {
+            push('snapshot', events.length, { eventType: entry.eventType, ...idExtra });
+          } else if (entry.kind === 'start') {
             push('start', counters.start++, {
               eventType: 'playback-start',
               userInitiated: entry.pickedBy === 'user',
@@ -258,6 +266,20 @@ export function summariesToEvents(dailySummaries) {
             });
           }
         }
+        const remainder = { ...s };
+        for (const [field, kind] of [['starts', 'start'], ['completes', 'complete'], ['djCompletes', 'dj-complete'], ['earlySkips', 'early-skip'], ['lateSkips', 'late-skip']]) {
+          remainder[field] = Math.max(0, (Number(s[field]) || 0) - raw.represented.filter(entry => entry?.kind === kind).length);
+        }
+        for (const [field, kind] of [['startPickers', 'start'], ['earlySkipPickers', 'early-skip'], ['lateSkipPickers', 'late-skip']]) {
+          remainder[field] = { ...(s[field] || {}) };
+          for (const entry of raw.represented) if (entry?.kind === kind && entry.pickedBy) {
+            remainder[field][entry.pickedBy] = Math.max(0, (Number(remainder[field][entry.pickedBy]) || 0) - 1);
+          }
+        }
+        remainder.userStarts = Math.max(0, (Number(s.userStarts) || 0) - raw.represented.filter(entry => entry?.kind === 'start' && entry.pickedBy === 'user').length);
+        delete remainder.represented;
+        const legacy = summariesToEvents({ [day]: { [songKey]: remainder } });
+        events.push(...legacy.map(event => ({ ...event, id: `${event.id}:legacy` })));
         continue;
       }
 
