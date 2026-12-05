@@ -1,6 +1,53 @@
 import { memo } from 'react';
 import { useSongArtworkUrl } from '../hooks/useSongArtworkUrl.js';
 
+const COVER_IMG_STYLE = { aspectRatio: '1 / 1', objectFit: 'cover' };
+
+export const TileFaceArtwork = memo(function TileFaceArtwork({ song, cover, size = 300 }) {
+  const { src, isDefaultCover, onError } = useSongArtworkUrl(song, { size, defaultCover: true });
+  const bgClass = isDefaultCover ? 'tile-face__bg artwork-default-cover' : 'tile-face__bg';
+  const coverClass = isDefaultCover ? 'tile-face__cover-img artwork-default-cover' : 'tile-face__cover-img';
+  const coverAlt = isDefaultCover ? `${song?.track || 'Song'} cover placeholder` : `${song?.track || 'Song'} cover`;
+
+  return (
+    <>
+      <div className="tile-face__backdrop" aria-hidden="true">
+        <div className="tile-face__layer tile-face__layer--single">
+          <img
+            src={src}
+            onError={isDefaultCover ? undefined : onError}
+            alt=""
+            className={bgClass}
+            width={size}
+            height={size}
+            style={COVER_IMG_STYLE}
+            loading="lazy"
+            fetchPriority={isDefaultCover ? undefined : 'low'}
+            decoding="async"
+          />
+          <span className="tile-face__vignette" />
+        </div>
+      </div>
+      <div className="tile-face__cover">
+        {cover ?? (
+          <img
+            src={src}
+            onError={isDefaultCover ? undefined : onError}
+            alt={coverAlt}
+            className={coverClass}
+            width={size}
+            height={size}
+            style={COVER_IMG_STYLE}
+            loading="lazy"
+            fetchPriority={isDefaultCover ? undefined : 'low'}
+            decoding="async"
+          />
+        )}
+      </div>
+    </>
+  );
+});
+
 export const AsyncArtworkImage = memo(function AsyncArtworkImage({
   song,
   className = '',
@@ -24,7 +71,7 @@ export const AsyncArtworkImage = memo(function AsyncArtworkImage({
         width={size}
         height={size}
         sizes={isDefaultCover ? undefined : sizes}
-        style={{ aspectRatio: '1 / 1', objectFit: 'cover' }}
+        style={COVER_IMG_STYLE}
         loading={priority ? 'eager' : 'lazy'}
         fetchPriority={priority && !isDefaultCover ? 'high' : 'low'}
         decoding="async"

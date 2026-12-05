@@ -3,8 +3,7 @@ import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FolderOpen, ListMinus, LoaderCircle } from 'lucide-react';
 import { statusDetails } from './componentUtils.jsx';
-import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
-import { useSongArtworkUrl } from '../hooks/useSongArtworkUrl.js';
+import { TileFaceArtwork } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import '../song-tiles.css';
 import nextGlyph from '../assets/song-tile/next-arrow.svg';
@@ -20,42 +19,36 @@ import downloadIcon from '../assets/song-tile/download.png';
 import deleteIcon from '../assets/song-tile/delete.png';
 
 const ROW_SLOTS = ['next', 'play', 'queue', 'playlist', 'like', 'similar'];
+const ACTION_GLYPHS = {
+  play: playGlyph,
+  next: nextGlyph,
+  queue: playlistIcon,
+  playlist: plusIcon,
+  like: likeGlyph,
+  similar: similarIcon,
+  info: infoGlyph,
+  artist: infoGlyph,
+  album: playlistIcon,
+};
+
+let reducedMotionQuery = null;
+let reducedMotionMatches = false;
+function getPrefersReducedMotion() {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  if (!reducedMotionQuery) {
+    reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    reducedMotionMatches = Boolean(reducedMotionQuery.matches);
+    reducedMotionQuery.addEventListener?.('change', event => {
+      reducedMotionMatches = Boolean(event.matches);
+    });
+  }
+  return reducedMotionMatches;
+}
 
 export function TileFace({ song, statusText, statusTitle, title = song.track, subtitle = song.artist, cover, children }) {
-  const { src, isDefaultCover, onError } = useSongArtworkUrl(song, { size: 300, defaultCover: true });
   return (
     <div className="tile-face">
-      <div className="tile-face__backdrop" aria-hidden="true">
-        <div className="tile-face__layer tile-face__layer--single">
-          <img
-            src={src}
-            onError={isDefaultCover ? undefined : onError}
-            alt=""
-            className={isDefaultCover ? 'tile-face__bg artwork-default-cover' : 'tile-face__bg'}
-            width={300}
-            height={300}
-            style={{ aspectRatio: '1 / 1', objectFit: 'cover' }}
-            loading="lazy"
-            decoding="async"
-          />
-          <span className="tile-face__vignette" />
-        </div>
-      </div>
-      <div className="tile-face__cover">
-        {cover ?? (
-          <img
-            src={src}
-            onError={isDefaultCover ? undefined : onError}
-            alt={`${song.track} cover`}
-            className={isDefaultCover ? 'tile-face__cover-img artwork-default-cover' : 'tile-face__cover-img'}
-            width={300}
-            height={300}
-            style={{ aspectRatio: '1 / 1', objectFit: 'cover' }}
-            loading="lazy"
-            decoding="async"
-          />
-        )}
-      </div>
+      <TileFaceArtwork song={song} cover={cover} size={300} />
       {children}
       <div className="tile-face__meta">
         <span className="tile-face__meta-bg" aria-hidden="true" />
@@ -69,10 +62,148 @@ export function TileFace({ song, statusText, statusTitle, title = song.track, su
   );
 }
 
+function SongCardMenu({
+  song,
+  statusText,
+  statusTitle,
+  menuId,
+  menuOpen,
+  menuPhase,
+  menuPosition,
+  cardRef,
+  menuDialogRef,
+  closeMenu,
+  updateMenuPosition,
+  runAction,
+  playSong,
+  onPlayNext,
+  onAddToQueue,
+  onAddToPlaylist,
+  onRemoveFromPlaylist,
+  activePlaylistName = '',
+  onToggleLike,
+  onMoreLikeThis,
+  onInfo,
+  onGoToArtist,
+  onGoToAlbum,
+  onPrepare,
+  onMarkDuplicate,
+  onRestoreDuplicate,
+  onReview,
+  onDeleteReady,
+  isLiked,
+  isDownloading,
+}) {
+  const positionFrameRef = useRef(null);
+  const menuRef = useDialogFocus(menuOpen, closeMenu, { canClose: menuOpen });
+
+  useEffect(() => {
+    menuDialogRef.current = menuRef;
+    return () => { menuDialogRef.current = null; };
+  }, [menuRef, menuDialogRef]);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const handlePointerDownOutside = event => {
+      if (!cardRef.current?.contains(event.target) && !menuRef.current?.contains(event.target)) closeMenu();
+    };
+    document.addEventListener('pointerdown', handlePointerDownOutside);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDownOutside);
+    };
+  }, [menuOpen, cardRef, menuRef, closeMenu]);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const reposition = () => {
+      window.cancelAnimationFrame(positionFrameRef.current);
+      positionFrameRef.current = window.requestAnimationFrame(updateMenuPosition);
+    };
+    window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', reposition, true);
+    return () => {
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', reposition, true);
+      window.cancelAnimationFrame(positionFrameRef.current);
+    };
+  }, [menuOpen, updateMenuPosition]);
+
+  const handleMenuKeyDown = event => {
+    const items = [...(menuRef.current?.querySelectorAll('[role="menuitem"]:not(:disabled)') || [])];
+    if (!items.length) return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const currentIndex = items.indexOf(document.activeElement);
+    const nextIndex = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? items.length - 1
+        : event.key === 'ArrowDown'
+          ? (currentIndex + 1 + items.length) % items.length
+          : (currentIndex - 1 + items.length) % items.length;
+    items[nextIndex].focus();
+  };
+
+  const actionItems = [
+    ...songActions(song, { onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot] })),
+    onRemoveFromPlaylist && {
+      label: activePlaylistName ? `Remove from ${activePlaylistName}` : 'Remove from playlist',
+      Icon: ListMinus,
+      action: onRemoveFromPlaylist,
+      danger: true,
+      slot: 'playlist-remove',
+    },
+    onPrepare && { label: song.driveFileId ? 'Ready to stream' : 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
+    onMarkDuplicate && !onRestoreDuplicate && { label: 'Duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
+    onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
+    onReview && { label: 'Review', glyph: reviewIcon, action: onReview, slot: 'review' },
+    { label: 'Delete', glyph: deleteIcon, action: onDeleteReady, disabled: !song.driveFileId || song.isDeleted, danger: true, slot: 'delete' },
+  ].filter(Boolean);
+
+  const renderAction = item => {
+    const Icon = item.Icon;
+    return <button key={item.slot} type="button" role="menuitem" className={`song-prototype-action song-prototype-action--${item.slot}${item.danger ? ' is-danger' : ''}`} onClick={event => runAction(event, item.action)} disabled={!menuOpen || item.disabled} aria-label={item.label} title={item.label}>
+      <span className="song-prototype-action__icon">
+        {item.glyph && <span className="song-prototype-action__glyph" style={{ '--glyph': `url("${item.glyph}")` }} aria-hidden="true" />}
+        {Icon && <Icon className="song-prototype-action__restore" size={22} strokeWidth={2.5} aria-hidden="true" />}
+      </span>
+      <span className="song-prototype-action__label">{item.label}</span>
+      {item.busy && <LoaderCircle className="song-prototype-spinner" size={18} aria-label="Downloading" />}
+    </button>;
+  };
+
+  return createPortal(
+    <div className={`song-prototype-portal is-${menuPhase}`} role="presentation" style={menuPosition ? { '--menu-left': `${menuPosition.left}px`, '--menu-top': `${menuPosition.top}px`, '--menu-scale': menuPosition.scale } : undefined}>
+      <div
+        ref={menuRef}
+        id={menuId}
+        className="song-prototype-stage"
+        role="menu"
+        aria-label={`Actions for ${song.track}`}
+        tabIndex={-1}
+        onClick={event => event.stopPropagation()}
+        onKeyDown={handleMenuKeyDown}
+        onContextMenu={event => event.preventDefault()}
+      >
+        <div className="song-prototype-art" onClick={closeMenu}>
+          <TileFace song={song} statusText={statusText} statusTitle={statusTitle} subtitle={<a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a>} />
+        </div>
+        <div className="song-prototype-actions" inert={!menuOpen}>
+          <div className="song-prototype-actions__row">{actionItems.filter(item => ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
+          <div className="song-prototype-actions__column">{actionItems.filter(item => !ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
+        </div>
+      </div>
+      <button className="song-prototype-scrim" aria-label="Close actions" onClick={closeMenu} tabIndex={-1} />
+    </div>,
+    document.body,
+  );
+}
+
 export const SongCard = memo(function SongCard({
   song,
   onPlay,
   songList,
+  getSongList,
   isSearch,
   sourceType,
   sourceId,
@@ -99,7 +230,7 @@ export const SongCard = memo(function SongCard({
   isPlaying = false,
   isDownloading,
 }) {
-  const playSong = selected => onPlay(selected, songList, { isSearch, sourceType, sourceId, searchText });
+  const playSong = selected => onPlay(selected, getSongList ? getSongList() : songList, { isSearch, sourceType, sourceId, searchText });
   const status = statusDetails(song);
   const statusText = [
     status.label,
@@ -121,11 +252,9 @@ export const SongCard = memo(function SongCard({
   const longPressTriggeredRef = useRef(false);
   const menuCloseTimerRef = useRef(null);
   const menuSettleTimerRef = useRef(null);
-  const positionFrameRef = useRef(null);
   const openingFramesRef = useRef([]);
   const menuOpenRef = useRef(false);
   const wasMenuMountedRef = useRef(false);
-  const prefersReducedMotionRef = useRef(false);
   const pointerRef = useRef({ active: false, startX: 0, offset: 0, swiped: false });
 
   const cancelOpeningFrames = useCallback(() => {
@@ -143,13 +272,8 @@ export const SongCard = memo(function SongCard({
     setMenuPhase('closing');
     window.clearTimeout(menuCloseTimerRef.current);
     // Figma: Variant3 -> Default is a 0.3s ease-out dissolve.
-    menuCloseTimerRef.current = window.setTimeout(() => setMenuMounted(false), prefersReducedMotionRef.current ? 0 : 300);
+    menuCloseTimerRef.current = window.setTimeout(() => setMenuMounted(false), getPrefersReducedMotion() ? 0 : 300);
   }, [cancelOpeningFrames]);
-  const menuRef = useDialogFocus(menuOpen, closeMenu, { canClose: menuOpen });
-
-  useEffect(() => {
-    menuDialogRef.current = menuRef;
-  }, [menuRef]);
 
   const clearLongPress = () => {
     if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
@@ -193,7 +317,7 @@ export const SongCard = memo(function SongCard({
         // Figma: Variant2 -> Variant3 (buttons above the card) right after the 1.022s spring lands.
         menuSettleTimerRef.current = window.setTimeout(() => {
           if (menuOpenRef.current) setMenuPhase('settled');
-        }, prefersReducedMotionRef.current ? 0 : 1022);
+        }, getPrefersReducedMotion() ? 0 : 1022);
       });
       openingFramesRef.current.push(secondFrame);
     });
@@ -248,24 +372,12 @@ export const SongCard = memo(function SongCard({
     if (offset >= 72) onAddToPlaylist?.(song);
   };
 
-  useEffect(() => {
-    return () => clearLongPress();
-  }, []);
-
   useEffect(() => () => {
+    clearLongPress();
     window.clearTimeout(menuCloseTimerRef.current);
     window.clearTimeout(menuSettleTimerRef.current);
-    window.cancelAnimationFrame(positionFrameRef.current);
     cancelOpeningFrames();
   }, [cancelOpeningFrames]);
-
-  useEffect(() => {
-    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const update = () => { prefersReducedMotionRef.current = Boolean(media?.matches); };
-    update();
-    media?.addEventListener?.('change', update);
-    return () => media?.removeEventListener?.('change', update);
-  }, []);
 
   useEffect(() => {
     if (menuMounted) {
@@ -285,76 +397,6 @@ export const SongCard = memo(function SongCard({
     return () => window.cancelAnimationFrame(frame);
   }, [menuMounted]);
 
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const handlePointerDownOutside = event => {
-      if (!cardRef.current?.contains(event.target) && !menuRef.current?.contains(event.target)) closeMenu();
-    };
-    document.addEventListener('pointerdown', handlePointerDownOutside);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDownOutside);
-    };
-  }, [menuOpen, menuRef, closeMenu]);
-
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const reposition = () => {
-      window.cancelAnimationFrame(positionFrameRef.current);
-      positionFrameRef.current = window.requestAnimationFrame(updateMenuPosition);
-    };
-    window.addEventListener('resize', reposition);
-    window.addEventListener('scroll', reposition, true);
-    return () => {
-      window.removeEventListener('resize', reposition);
-      window.removeEventListener('scroll', reposition, true);
-      window.cancelAnimationFrame(positionFrameRef.current);
-    };
-  }, [menuOpen, updateMenuPosition]);
-
-  const handleMenuKeyDown = event => {
-    const items = [...(menuRef.current?.querySelectorAll('[role="menuitem"]:not(:disabled)') || [])];
-    if (!items.length) return;
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const currentIndex = items.indexOf(document.activeElement);
-    const nextIndex = event.key === 'Home'
-      ? 0
-      : event.key === 'End'
-        ? items.length - 1
-        : event.key === 'ArrowDown'
-          ? (currentIndex + 1 + items.length) % items.length
-          : (currentIndex - 1 + items.length) % items.length;
-    items[nextIndex].focus();
-  };
-
-  const glyphs = { play: playGlyph, next: nextGlyph, queue: playlistIcon, playlist: plusIcon, like: likeGlyph, similar: similarIcon, info: infoGlyph, artist: infoGlyph, album: playlistIcon };
-  const actionItems = [
-    ...songActions(song, { onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).map(item => ({ ...item, glyph: glyphs[item.slot] })),
-    onRemoveFromPlaylist && {
-      label: activePlaylistName ? `Remove from ${activePlaylistName}` : 'Remove from playlist',
-      Icon: ListMinus,
-      action: onRemoveFromPlaylist,
-      danger: true,
-      slot: 'playlist-remove',
-    },
-    onPrepare && { label: song.driveFileId ? 'Ready to stream' : 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
-    onMarkDuplicate && !onRestoreDuplicate && { label: 'Duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
-    onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
-    onReview && { label: 'Review', glyph: reviewIcon, action: onReview, slot: 'review' },
-    { label: 'Delete', glyph: deleteIcon, action: onDeleteReady, disabled: !song.driveFileId || song.isDeleted, danger: true, slot: 'delete' },
-  ].filter(Boolean);
-
-  const renderAction = item => {
-    const Icon = item.Icon;
-    return <button key={item.slot} type="button" role="menuitem" className={`song-prototype-action song-prototype-action--${item.slot}${item.danger ? ' is-danger' : ''}`} onClick={event => runAction(event, item.action)} disabled={!menuOpen || item.disabled} aria-label={item.label} title={item.label}>
-      <span className="song-prototype-action__icon">
-        {item.glyph && <span className="song-prototype-action__glyph" style={{ '--glyph': `url("${item.glyph}")` }} aria-hidden="true" />}
-        {Icon && <Icon className="song-prototype-action__restore" size={22} strokeWidth={2.5} aria-hidden="true" />}
-      </span>
-      <span className="song-prototype-action__label">{item.label}</span>
-      {item.busy && <LoaderCircle className="song-prototype-spinner" size={18} aria-label="Downloading" />}
-    </button>;
-  };
 
   return (
     <>
@@ -398,30 +440,39 @@ export const SongCard = memo(function SongCard({
         </TileFace>
       </div>
       </article>
-      {menuMounted && createPortal(
-        <div className={`song-prototype-portal is-${menuPhase}`} role="presentation" style={menuPosition ? { '--menu-left': `${menuPosition.left}px`, '--menu-top': `${menuPosition.top}px`, '--menu-scale': menuPosition.scale } : undefined}>
-          <div
-            ref={menuRef}
-            id={menuId}
-            className="song-prototype-stage"
-            role="menu"
-            aria-label={`Actions for ${song.track}`}
-            tabIndex={-1}
-            onClick={event => event.stopPropagation()}
-            onKeyDown={handleMenuKeyDown}
-            onContextMenu={event => event.preventDefault()}
-          >
-            <div className="song-prototype-art" onClick={closeMenu}>
-              <TileFace song={song} statusText={statusText} statusTitle={statusTitle} subtitle={<a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a>} />
-            </div>
-            <div className="song-prototype-actions" inert={!menuOpen}>
-              <div className="song-prototype-actions__row">{actionItems.filter(item => ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
-              <div className="song-prototype-actions__column">{actionItems.filter(item => !ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
-            </div>
-          </div>
-          <button className="song-prototype-scrim" aria-label="Close actions" onClick={closeMenu} tabIndex={-1} />
-        </div>,
-        document.body,
+      {menuMounted && (
+        <SongCardMenu
+          song={song}
+          statusText={statusText}
+          statusTitle={statusTitle}
+          menuId={menuId}
+          menuOpen={menuOpen}
+          menuPhase={menuPhase}
+          menuPosition={menuPosition}
+          cardRef={cardRef}
+          menuDialogRef={menuDialogRef}
+          closeMenu={closeMenu}
+          updateMenuPosition={updateMenuPosition}
+          runAction={runAction}
+          playSong={playSong}
+          onPlayNext={onPlayNext}
+          onAddToQueue={onAddToQueue}
+          onAddToPlaylist={onAddToPlaylist}
+          onRemoveFromPlaylist={onRemoveFromPlaylist}
+          activePlaylistName={activePlaylistName}
+          onToggleLike={onToggleLike}
+          onMoreLikeThis={onMoreLikeThis}
+          onInfo={onInfo}
+          onGoToArtist={onGoToArtist}
+          onGoToAlbum={onGoToAlbum}
+          onPrepare={onPrepare}
+          onMarkDuplicate={onMarkDuplicate}
+          onRestoreDuplicate={onRestoreDuplicate}
+          onReview={onReview}
+          onDeleteReady={onDeleteReady}
+          isLiked={isLiked}
+          isDownloading={isDownloading}
+        />
       )}
     </>
   );

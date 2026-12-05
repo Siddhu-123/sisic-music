@@ -103,6 +103,9 @@ const TasteProfileModal = lazyWithRetry(() => import('./components/TasteProfileM
 
 const VIEWS = { HOME: 'home', EXPLORE: 'explore', LIBRARY: 'library', DUPLICATES: 'duplicates', DOWNLOADS: 'downloads', CONSTELLATION: 'constellation' };
 const EMPTY_LIBRARY = { songs: [], playlists: [], downloadJobs: [], importJobs: [], embeddingJobs: [], syncOutbox: [], playbackEvents: [], error: '' };
+const EMPTY_SONGS = [];
+const EMPTY_METRICS = {};
+const TRACK_COLLATOR = new Intl.Collator();
 const AUTO_QUEUE_LIMIT = 10;
 const LISTENING_HISTORY_KEY = 'listening history';
 function useEventCallback(handler) {
@@ -229,12 +232,16 @@ function isPlayable(song) {
   return Boolean(song?.driveFileId);
 }
 
-function buildAnalyticsExport({ songs = [], playlists = [], downloadJobs = [], importJobs = [], embeddingJobs = [], playbackEvents = [], drivePlaybackEvents = [], syncOutbox = [] }) {
+function mergePlaybackEvents(playbackEvents = [], drivePlaybackEvents = [], syncOutbox = []) {
   const queuedEvents = syncOutbox
     .filter(item => item.entityType === 'playback-event' && item.payload?.id)
     .map(item => item.payload);
   const eventsById = new Map([...drivePlaybackEvents, ...playbackEvents, ...queuedEvents].map(event => [event.id || event.eventId, event]));
-  const events = dropShadowedSynthetic([...eventsById.values()]).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  return dropShadowedSynthetic([...eventsById.values()]).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+
+function buildAnalyticsExport({ songs = [], playlists = [], downloadJobs = [], importJobs = [], embeddingJobs = [], playbackEvents = [], drivePlaybackEvents = [], syncOutbox = [] }) {
+  const events = mergePlaybackEvents(playbackEvents, drivePlaybackEvents, syncOutbox);
   const starts = events.filter(event => ['playback-start', 'playback-resume'].includes(event.eventType));
   const listenedSeconds = events
     .filter(event => ['playback-complete', 'playback-short-ended', 'playback-pause', 'playback-stop', 'user-skip', 'user-prev', 'playback-stream-error'].includes(event.eventType))
@@ -299,7 +306,7 @@ function buildAnalyticsExport({ songs = [], playlists = [], downloadJobs = [], i
 function mergeJob(song, jobBySongKey) {
   if (!song?.songKey) return song;
   const job = jobBySongKey.get(song.songKey) || song.downloadJob || null;
-  if (!job) return { ...song, downloadJob: null };
+  if (!job) return song.downloadJob === null ? song : { ...song, downloadJob: null };
   const uploadedFileId = String(job.uploadedFileId || '');
   const isJobFileReference = uploadedFileId && (
     uploadedFileId.startsWith('queue:') || uploadedFileId === String(job.jobFileId || '')
@@ -911,10 +918,15 @@ function App() {
     [allSongs, driveIndexSongs],
   );
 
-  // Stable list for the galaxy so it doesn't re-cluster on every player tick.
+  // Stable list for the galaxy so it doesn't re-cluster on every player tick or playlist/like write.
+  const metadataSongs = safeLibraryData.metadataSongs || allSongs;
+  const effectiveGalaxySource = useMemo(
+    () => resolveEffectiveLibrarySongs({ dbSongs: metadataSongs, driveIndexSongs, isDev: import.meta.env.DEV }),
+    [metadataSongs, driveIndexSongs],
+  );
   const galaxySongs = useMemo(
-    () => effectiveAllSongs.filter(song => !duplicateSongKeySet.has(song.songKey)),
-    [duplicateSongKeySet, effectiveAllSongs],
+    () => effectiveGalaxySource.filter(song => !duplicateSongKeySet.has(song.songKey)),
+    [duplicateSongKeySet, effectiveGalaxySource],
   );
 
   const deletedSongKeySet = useMemo(() => {
@@ -980,7 +992,7 @@ function App() {
           driveFileId: indexedSong.driveFileId || local?.driveFileId || null,
         }, jobBySongKey);
       })
-      .sort((a, b) => (a.track || '').localeCompare(b.track || ''));
+      .sort((a, b) => TRACK_COLLATOR.compare(a.track || '', b.track || ''));
   }, [allSongsByKey, duplicateSongKeySet, effectiveDriveSongs, jobBySongKey]);
 
   const availableSongs = driveReadySongs;
@@ -1000,10 +1012,12 @@ function App() {
       .filter(job => job.status === 'failed' || job.status === 'error' || job.status === 'blocked')
       .filter(job => !driveSongKeySet.has(job.songKey))
       .map(job => mergeJob(allSongsByKey.get(job.songKey) || catalogueByKey.get(job.songKey) || asSongRecord(job), jobBySongKey))
-      .sort((a, b) => (a.track || '').localeCompare(b.track || ''));
+      .sort((a, b) => TRACK_COLLATOR.compare(a.track || '', b.track || ''));
   }, [allSongsByKey, catalogueByKey, driveSongKeySet, jobBySongKey]);
 
+  const isDownloadsView = view === VIEWS.DOWNLOADS;
   const notQueuedSongs = useMemo(() => {
+    if (!isDownloadsView) return EMPTY_SONGS;
     return allSongs
       .map(song => mergeJob(allSongsByKey.get(song.songKey) || song, jobBySongKey))
       .filter(song => !driveSongKeySet.has(song.songKey))
@@ -1011,8 +1025,8 @@ function App() {
       .filter(song => !duplicateSongKeySet.has(song.songKey))
       .filter(song => !isPlayable(song))
       .filter(song => !song.downloadJob || ['cancelled', 'done'].includes(song.downloadJob.status) && !song.downloadJob.uploadedFileId)
-      .sort((a, b) => (a.track || '').localeCompare(b.track || ''));
-  }, [allSongs, allSongsByKey, deletedSongKeySet, driveSongKeySet, duplicateSongKeySet, jobBySongKey]);
+      .sort((a, b) => TRACK_COLLATOR.compare(a.track || '', b.track || ''));
+  }, [isDownloadsView, allSongs, allSongsByKey, deletedSongKeySet, driveSongKeySet, duplicateSongKeySet, jobBySongKey]);
 
   const readyFolderSongs = useMemo(() => {
     return driveReadySongs.filter(song => !song.playlistKeys?.some(key => visiblePlaylistKeySet.has(key)));
@@ -1036,27 +1050,35 @@ function App() {
   }, [driveIndexSongs]);
 
   const largestReadySongs = useMemo(() => {
+    if (!showStoragePanel || !driveReadySongs.length) return EMPTY_SONGS;
     return [...driveReadySongs]
       .sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0))
       .slice(0, 8);
-  }, [driveReadySongs]);
+  }, [showStoragePanel, driveReadySongs]);
+
+  const mergedPlaybackEvents = useMemo(
+    () => mergePlaybackEvents(playbackEvents, drivePlaybackEvents, syncOutbox),
+    [playbackEvents, drivePlaybackEvents, syncOutbox],
+  );
 
   const librarySummary = useMemo(() => {
-    const analytics = buildAnalyticsExport({
-      songs: effectiveAllSongs,
-      playlists: visiblePlaylists,
-      playbackEvents,
-      drivePlaybackEvents,
-      syncOutbox,
-    });
+    const metrics = isTasteProfileOpen
+      ? buildAnalyticsExport({
+          songs: effectiveAllSongs,
+          playlists: visiblePlaylists,
+          playbackEvents,
+          drivePlaybackEvents,
+          syncOutbox,
+        }).metrics
+      : EMPTY_METRICS;
     return {
       totalSongs: effectiveAllSongs.length,
       readySongs: driveReadySongs.length,
       playlistCount: visiblePlaylists.length,
-      metrics: analytics.metrics,
-      playbackEvents: analytics.playbackEvents,
+      metrics,
+      playbackEvents: mergedPlaybackEvents,
     };
-  }, [drivePlaybackEvents, driveReadySongs.length, effectiveAllSongs, playbackEvents, syncOutbox, visiblePlaylists]);
+  }, [isTasteProfileOpen, drivePlaybackEvents, driveReadySongs.length, effectiveAllSongs, mergedPlaybackEvents, playbackEvents, syncOutbox, visiblePlaylists]);
 
   const selectedPlaylist = useMemo(() => {
     return visiblePlaylists.find(playlist => playlist.playlistKey === selectedPlaylistKey) || null;
@@ -1086,14 +1108,32 @@ function App() {
   const exploreLibrarySongsRef = useRef(exploreLibrarySongs);
   exploreLibrarySongsRef.current = exploreLibrarySongs;
 
+  // Explore's browse shell (genres/moods/shelves) does not depend on playlist membership;
+  // derive it from playlist-independent metadataSongs so Like/playlist writes keep shellCache warm.
   const exploreBrowseSongs = useMemo(() => {
-    const byKey = new Map(exploreLibrarySongs.map(song => [song.songKey, song]));
+    const byKey = new Map();
+    for (const song of metadataSongs) {
+      if (!song?.songKey) continue;
+      if (deletedSongKeySet.has(song.songKey) || duplicateSongKeySet.has(song.songKey)) continue;
+      byKey.set(song.songKey, mergeJob(song, jobBySongKey));
+    }
+    for (const indexedSong of driveIndexSongs) {
+      const normalized = asSongRecord(indexedSong);
+      if (!normalized.songKey || deletedSongKeySet.has(normalized.songKey) || duplicateSongKeySet.has(normalized.songKey)) continue;
+      const local = byKey.get(normalized.songKey);
+      byKey.set(normalized.songKey, mergeJob({
+        ...normalized,
+        ...local,
+        driveFileId: indexedSong.driveFileId || local?.driveFileId || null,
+      }, jobBySongKey));
+    }
+    if (!catalogue.length && !driveIndexSongs.length) return [...byKey.values()];
     for (const catalogueSong of catalogue) {
       if (deletedSongKeySet.has(catalogueSong.songKey) || duplicateSongKeySet.has(catalogueSong.songKey)) continue;
       if (!byKey.has(catalogueSong.songKey)) byKey.set(catalogueSong.songKey, mergeJob(catalogueSong, jobBySongKey));
     }
-    return [...byKey.values()].sort((a, b) => String(a.track || '').localeCompare(String(b.track || '')));
-  }, [catalogue, deletedSongKeySet, duplicateSongKeySet, exploreLibrarySongs, jobBySongKey]);
+    return [...byKey.values()].sort((a, b) => TRACK_COLLATOR.compare(String(a.track || ''), String(b.track || '')));
+  }, [catalogue, deletedSongKeySet, driveIndexSongs, duplicateSongKeySet, jobBySongKey, metadataSongs]);
 
   const songInfo = rawSongInfo ? { ...rawSongInfo, ...(allSongsByKey.get(rawSongInfo.songKey) || catalogueByKey.get(rawSongInfo.songKey) || (!rawSongInfo.songKey ? player.currentSong : null) || {}) } : null;
 
@@ -1129,9 +1169,17 @@ function App() {
   const likedSongKeySet = useMemo(() => new Set(likedSongKeys), [likedSongKeys]);
 
   const recentlyAdded = useMemo(() => {
-    return [...exploreLibrarySongs]
-      .sort((a, b) => timestampValue(b.updatedAt || b.createdAt) - timestampValue(a.updatedAt || a.createdAt))
-      .slice(0, 10);
+    const top = [];
+    for (const song of exploreLibrarySongs) {
+      const ts = timestampValue(song.updatedAt || song.createdAt);
+      if (top.length < 10 || ts > top[top.length - 1].ts) {
+        let insertAt = top.length;
+        while (insertAt > 0 && ts > top[insertAt - 1].ts) insertAt -= 1;
+        top.splice(insertAt, 0, { song, ts });
+        if (top.length > 10) top.pop();
+      }
+    }
+    return top.map(entry => entry.song);
   }, [exploreLibrarySongs]);
 
   const continueListening = useMemo(() => {
@@ -2385,6 +2433,27 @@ function App() {
   const cardSimilar = useEventCallback(setRecommendationTarget);
   const cardModels = useMemo(() => ({ deleted: deletedSongKeySet, duplicates: duplicateSongKeySet, cache: new WeakMap() }), [deletedSongKeySet, duplicateSongKeySet]);
 
+  const activeLibraryQuery = (selectedPlaylist || route.filter) ? playlistFilterQuery : searchQuery;
+  const setActiveLibraryQuery = (selectedPlaylist || route.filter) ? setPlaylistFilterQuery : setSearchQuery;
+  const trimmedLibraryQuery = activeLibraryQuery.trim();
+  const filteredLibrarySongs = useMemo(() => resolveLibrarySearchSongs({
+    searchQuery: activeLibraryQuery,
+    selectedPlaylistKey: selectedPlaylistKey || (route.filter ? '__route_filter__' : null),
+    playlistSongs: librarySongs,
+    driveReadySongs,
+    browseSongs: exploreBrowseSongs,
+  }), [activeLibraryQuery, driveReadySongs, exploreBrowseSongs, librarySongs, route.filter, selectedPlaylistKey]);
+
+  const trimmedDuplicatesQuery = duplicatesFilterQuery.trim();
+  const filteredDuplicateSongs = useMemo(() => {
+    if (trimmedDuplicatesQuery.length < 1) return duplicateSongs;
+    const q = duplicatesFilterQuery.toLowerCase();
+    return duplicateSongs.filter(song => String(song.track || '').toLowerCase().includes(q) || String(song.artist || '').toLowerCase().includes(q));
+  }, [duplicateSongs, duplicatesFilterQuery, trimmedDuplicatesQuery]);
+
+  const getLibrarySongList = useEventCallback(() => (trimmedLibraryQuery ? null : filteredLibrarySongs));
+  const getDuplicateSongList = useEventCallback(() => (trimmedDuplicatesQuery ? null : filteredDuplicateSongs));
+
   if (signedOutExplicitly || (!isAuthenticated && !hasAuthorizedSession && allSongs.length === 0)) {
     return <LoginScreen onLogin={login} error={authError} busy={isAuthorizing} setupStatus={setupStatus} />;
   }
@@ -2418,6 +2487,7 @@ function App() {
         song={model}
         onPlay={cardPlay}
         songList={list}
+        getSongList={options.getSongList}
         isSearch={options.isSearch}
         sourceType={options.sourceType}
         sourceId={options.sourceId}
@@ -2828,18 +2898,8 @@ function App() {
         )}
 
         {view === VIEWS.LIBRARY && (() => {
-          const activeLibraryQuery = (selectedPlaylist || route.filter) ? playlistFilterQuery : searchQuery;
-          const setActiveLibraryQuery = (selectedPlaylist || route.filter) ? setPlaylistFilterQuery : setSearchQuery;
-          const trimmedQuery = activeLibraryQuery.trim();
-          const filtered = resolveLibrarySearchSongs({
-            searchQuery: activeLibraryQuery,
-            selectedPlaylistKey: selectedPlaylistKey || (route.filter ? '__route_filter__' : null),
-            playlistSongs: librarySongs,
-            driveReadySongs,
-            browseSongs: exploreBrowseSongs,
-          });
-          const readyMatches = !selectedPlaylist && !route.filter && trimmedQuery ? filtered.filter(song => Boolean(song.driveFileId)).length : 0;
-          const catalogueMatches = !selectedPlaylist && !route.filter && trimmedQuery ? filtered.length - readyMatches : 0;
+          const readyMatches = !selectedPlaylist && !route.filter && trimmedLibraryQuery ? filteredLibrarySongs.filter(song => Boolean(song.driveFileId)).length : 0;
+          const catalogueMatches = !selectedPlaylist && !route.filter && trimmedLibraryQuery ? filteredLibrarySongs.length - readyMatches : 0;
 
           return (
             <>
@@ -2848,7 +2908,7 @@ function App() {
                   <h1 className="main-view__title">
                     {route.filter
                       ? `${route.filter.type === 'album' ? `${route.filter.artist} · ` : ''}${route.filter.name}`
-                      : (selectedPlaylist?.name || (trimmedQuery ? 'Library & Catalogue Search' : 'Ready'))}
+                      : (selectedPlaylist?.name || (trimmedLibraryQuery ? 'Library & Catalogue Search' : 'Ready'))}
                   </h1>
                   {selectedPlaylist && isDeletablePlaylist(selectedPlaylist) && (
                     <button
@@ -2876,29 +2936,29 @@ function App() {
                 </div>
               </header>
 
-              {filtered.length === 0 ? (
+              {filteredLibrarySongs.length === 0 ? (
                 <div className="empty-state">
                   <Music2 size={48} color="var(--text-muted)" />
-                  <h3>{trimmedQuery ? 'No matching songs' : 'No songs'}</h3>
+                  <h3>{trimmedLibraryQuery ? 'No matching songs' : 'No songs'}</h3>
                   <p>
-                    {trimmedQuery
+                    {trimmedLibraryQuery
                       ? (selectedPlaylist
-                        ? `No songs matching "${trimmedQuery}" in ${selectedPlaylist.name}.`
+                        ? `No songs matching "${trimmedLibraryQuery}" in ${selectedPlaylist.name}.`
                         : catalogueLoading
                           ? 'Searching library and catalogue…'
-                          : `No library or catalogue songs matching "${trimmedQuery}".`)
+                          : `No library or catalogue songs matching "${trimmedLibraryQuery}".`)
                       : (selectedPlaylist ? 'This playlist is empty' : 'No Drive-ready songs yet')}
                   </p>
                 </div>
               ) : (
                 <>
                   <div className="library-count">
-                    {filtered.length.toLocaleString()} {filtered.length === 1 ? 'song' : 'songs'}
-                    {!selectedPlaylist && !route.filter && trimmedQuery && (
+                    {filteredLibrarySongs.length.toLocaleString()} {filteredLibrarySongs.length === 1 ? 'song' : 'songs'}
+                    {!selectedPlaylist && !route.filter && trimmedLibraryQuery && (
                       <span> · {readyMatches.toLocaleString()} ready · {catalogueMatches.toLocaleString()} in catalogue</span>
                     )}
-                    {filtered.length > 0 && (
-                      <button type="button" className="panel-action-btn library-count__action" onClick={() => handlePlaySong(filtered[0], filtered)}>
+                    {filteredLibrarySongs.length > 0 && (
+                      <button type="button" className="panel-action-btn library-count__action" onClick={() => handlePlaySong(filteredLibrarySongs[0], filteredLibrarySongs)}>
                         Play all
                       </button>
                     )}
@@ -2909,8 +2969,8 @@ function App() {
                     )}
                   </div>
                   <VirtualSongGrid
-                    songs={filtered}
-                    renderSong={song => renderSongCard(song, trimmedQuery ? null : filtered, { isSearch: Boolean(trimmedQuery) })}
+                    songs={filteredLibrarySongs}
+                    renderSong={song => renderSongCard(song, null, { isSearch: Boolean(trimmedLibraryQuery), getSongList: getLibrarySongList })}
                   />
                 </>
               )}
@@ -2937,30 +2997,21 @@ function App() {
                 />
               </div>
             </header>
-            {(() => {
-              const trimmedDuplicates = duplicatesFilterQuery.trim();
-              const filtered = trimmedDuplicates.length >= 1
-                ? duplicateSongs.filter(song => {
-                    const q = duplicatesFilterQuery.toLowerCase();
-                    return String(song.track || '').toLowerCase().includes(q) || String(song.artist || '').toLowerCase().includes(q);
-                  })
-                : duplicateSongs;
-              return filtered.length === 0 ? (
-                <div className="empty-state">
-                  <Copy size={48} color="var(--text-muted)" />
-                  <h3>{trimmedDuplicates ? 'No matching duplicates' : 'No duplicates'}</h3>
-                  <p>{trimmedDuplicates ? `No duplicate songs matching "${trimmedDuplicates}".` : 'Use Song actions → Mark as duplicate to move a song here.'}</p>
-                </div>
-              ) : (
-                <>
-                  <div className="library-count">{filtered.length.toLocaleString()} {filtered.length === 1 ? 'song' : 'songs'}</div>
-                  <VirtualSongGrid
-                    songs={filtered}
-                    renderSong={song => renderSongCard(song, trimmedDuplicates ? null : filtered, { isSearch: Boolean(trimmedDuplicates) })}
-                  />
-                </>
-              );
-            })()}
+            {filteredDuplicateSongs.length === 0 ? (
+              <div className="empty-state">
+                <Copy size={48} color="var(--text-muted)" />
+                <h3>{trimmedDuplicatesQuery ? 'No matching duplicates' : 'No duplicates'}</h3>
+                <p>{trimmedDuplicatesQuery ? `No duplicate songs matching "${trimmedDuplicatesQuery}".` : 'Use Song actions → Mark as duplicate to move a song here.'}</p>
+              </div>
+            ) : (
+              <>
+                <div className="library-count">{filteredDuplicateSongs.length.toLocaleString()} {filteredDuplicateSongs.length === 1 ? 'song' : 'songs'}</div>
+                <VirtualSongGrid
+                  songs={filteredDuplicateSongs}
+                  renderSong={song => renderSongCard(song, null, { isSearch: Boolean(trimmedDuplicatesQuery), getSongList: getDuplicateSongList })}
+                />
+              </>
+            )}
           </>
         )}
 

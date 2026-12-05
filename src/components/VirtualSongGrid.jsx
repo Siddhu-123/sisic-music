@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   calculateColumnCount,
   computeVirtualSlice,
 } from './virtualGridMath.js';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 function getScrollParent(node) {
   if (!node || typeof window === 'undefined') return null;
@@ -29,60 +31,57 @@ export function VirtualSongGrid({
   remainingCount = 0,
 }) {
   const containerRef = useRef(null);
-  const [containerWidth, setContainerWidth] = useState(0);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(800);
-  const [containerTop, setContainerTop] = useState(0);
+  const [layoutMetrics, setLayoutMetrics] = useState({
+    containerWidth: 0,
+    scrollTop: 0,
+    viewportHeight: 800,
+    containerTop: 0,
+  });
   const [pinnedIndex, setPinnedIndex] = useState(-1);
   const [measuredRowHeight, setMeasuredRowHeight] = useState(estimatedRowHeight);
   const loadingMoreRef = useRef(false);
 
-  // Measure container width and responsive column count
-  useEffect(() => {
-    const node = containerRef.current;
-    if (!node || typeof ResizeObserver === 'undefined') return undefined;
-
-    const observer = new ResizeObserver(entries => {
-      for (const entry of entries) {
-        const width = entry.contentRect.width;
-        if (width > 0) setContainerWidth(width);
-      }
-    });
-
-    observer.observe(node);
-    setContainerWidth(node.clientWidth || 0);
-
-    return () => observer.disconnect();
-  }, []);
-
-  // Track scroll position and viewport size of scroll container
-  useEffect(() => {
+  // Measure container width and scroll/viewport geometry synchronously before first paint
+  // so the grid renders with the right column count on frame 1 instead of 3-4 layout passes.
+  useIsomorphicLayoutEffect(() => {
     const node = containerRef.current;
     if (!node) return undefined;
 
     const scrollParent = getScrollParent(node);
-    if (!scrollParent) return undefined;
-
     let rafId = null;
 
-    const updateScrollMetrics = () => {
-      if (!containerRef.current) return;
-      const isWin = scrollParent === window;
+    const readMetrics = (widthOverride) => {
+      const current = containerRef.current;
+      if (!current) return;
+      const width = widthOverride ?? (current.clientWidth || 0);
+      const isWin = !scrollParent || scrollParent === window;
       const currentScrollTop = isWin ? window.scrollY || document.documentElement.scrollTop : scrollParent.scrollTop;
       const currentViewportHeight = isWin ? window.innerHeight : scrollParent.clientHeight;
-
-      const nodeRect = containerRef.current.getBoundingClientRect();
+      const nodeRect = current.getBoundingClientRect();
       const parentTop = isWin ? 0 : scrollParent.getBoundingClientRect().top;
       const relativeTop = nodeRect.top - parentTop + currentScrollTop;
 
-      setScrollTop(currentScrollTop);
-      setViewportHeight(currentViewportHeight);
-      setContainerTop(relativeTop);
+      setLayoutMetrics(prev => {
+        if (
+          Math.abs(prev.containerWidth - width) < 1 &&
+          Math.abs(prev.scrollTop - currentScrollTop) < 1 &&
+          Math.abs(prev.viewportHeight - currentViewportHeight) < 1 &&
+          Math.abs(prev.containerTop - relativeTop) < 1
+        ) {
+          return prev;
+        }
+        return {
+          containerWidth: width,
+          scrollTop: currentScrollTop,
+          viewportHeight: currentViewportHeight,
+          containerTop: relativeTop,
+        };
+      });
 
       // Auto-paginate when scrolled near bottom; release lock only after load settles or timeout safety net
       if (hasMore && typeof onLoadMore === 'function' && !loadingMoreRef.current) {
         const scrollBottom = currentScrollTop + currentViewportHeight;
-        const containerBottom = relativeTop + (containerRef.current.offsetHeight || 0);
+        const containerBottom = relativeTop + (current.offsetHeight || 0);
         if (scrollBottom >= containerBottom - 600) {
           loadingMoreRef.current = true;
           Promise.resolve(onLoadMore()).finally(() => {
@@ -94,16 +93,29 @@ export function VirtualSongGrid({
 
     const handleScroll = () => {
       if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(updateScrollMetrics);
+      rafId = requestAnimationFrame(() => readMetrics());
     };
 
-    updateScrollMetrics();
-    scrollParent.addEventListener('scroll', handleScroll, { passive: true });
+    readMetrics();
+
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(entries => {
+        for (const entry of entries) {
+          const width = entry.contentRect.width;
+          if (width > 0) readMetrics(width);
+        }
+      });
+      observer.observe(node);
+    }
+
+    if (scrollParent) scrollParent.addEventListener('scroll', handleScroll, { passive: true });
     window.addEventListener('resize', handleScroll, { passive: true });
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
-      scrollParent.removeEventListener('scroll', handleScroll);
+      observer?.disconnect();
+      if (scrollParent) scrollParent.removeEventListener('scroll', handleScroll);
       window.removeEventListener('resize', handleScroll);
     };
   }, [hasMore, onLoadMore]);
@@ -134,6 +146,8 @@ export function VirtualSongGrid({
       }
     }
   }, [measuredRowHeight]);
+
+  const { containerWidth, scrollTop, viewportHeight, containerTop } = layoutMetrics;
 
   const columns = useMemo(() => {
     return calculateColumnCount(containerWidth, minColumnWidth, gap);
