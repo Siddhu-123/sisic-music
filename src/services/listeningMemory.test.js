@@ -124,3 +124,41 @@ test('recentlyStartedKeys returns only starts from the last 3 hours', () => {
   const keys = recentlyStartedKeys([ev('old', 'playback-start', 0), ev('new', 'playback-start', 4 * H), ev('skipped', 'user-skip', 4.5 * H)], { now });
   assert.deepEqual([...keys], ['new']);
 });
+
+// Regression tests from the GPT-6.1 review (2026-12-05).
+test('a later harmless skip does not restart an expired cooldown', () => {
+  const t0 = Date.parse('2026-12-01T00:00:00Z');
+  const h = n => new Date(t0 + n * 3600e3).toISOString();
+  const events = [
+    { songKey: 's', eventType: 'user-skip', pickedBy: 'dj', positionSeconds: 5, durationSeconds: 200, createdAt: h(0) },
+    { songKey: 's', eventType: 'user-skip', pickedBy: 'dj', positionSeconds: 5, durationSeconds: 200, createdAt: h(1) },
+    { songKey: 's', eventType: 'user-skip', pickedBy: 'user', positionSeconds: 180, durationSeconds: 200, createdAt: h(72) },
+  ];
+  const memory = buildListeningMemory(events, { now: t0 + 72 * 3600e3 });
+  assert.equal(memory.get('s').cooldownUntil, null);
+});
+
+test('missing pickedBy falls back to startedBy/sourceType', () => {
+  const t0 = Date.parse('2026-12-01T00:00:00Z');
+  const h = n => new Date(t0 + n * 3600e3).toISOString();
+  const djStarts = [0, 1].flatMap(n => [
+    { songKey: 's', eventType: 'playback-start', startedBy: 'dj', sourceType: 'dj', createdAt: h(n) },
+    { songKey: 's', eventType: 'user-skip', positionSeconds: 5, durationSeconds: 200, createdAt: new Date(t0 + n * 3600e3 + 5000).toISOString() },
+  ]);
+  const cooled = buildListeningMemory(djStarts, { now: t0 + 2 * 3600e3 });
+  assert.ok(cooled.get('s').cooldownUntil, 'DJ-started skips without pickedBy still trigger the cooldown');
+  const forgiven = buildListeningMemory([...djStarts,
+    { songKey: 's', eventType: 'playback-start', startedBy: 'user-pick', createdAt: h(2) }], { now: t0 + 2 * 3600e3 + 1000 });
+  assert.equal(forgiven.get('s').cooldownUntil, null, 'a user pick without pickedBy forgives');
+});
+
+test('a completion at the same millisecond as the last skip, later in the log, clears the cooldown', () => {
+  const t0 = Date.parse('2026-12-01T00:00:00Z');
+  const h = n => new Date(t0 + n * 3600e3).toISOString();
+  const events = [
+    { songKey: 's', eventType: 'user-skip', pickedBy: 'dj', positionSeconds: 5, durationSeconds: 200, createdAt: h(0) },
+    { songKey: 's', eventType: 'user-skip', pickedBy: 'dj', positionSeconds: 5, durationSeconds: 200, createdAt: h(1) },
+    { songKey: 's', eventType: 'playback-complete', pickedBy: 'dj', positionSeconds: 200, durationSeconds: 200, createdAt: h(1) },
+  ];
+  assert.equal(buildListeningMemory(events, { now: t0 + 2 * 3600e3 }).get('s').cooldownUntil, null);
+});
