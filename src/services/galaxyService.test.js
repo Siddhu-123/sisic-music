@@ -4,14 +4,21 @@ import {
   appendClusterDetail,
   buildGalaxy,
   chooseGalaxySpace,
+  clearGalaxyCache,
   clusterVectors,
+  computeGalaxyAsync,
   computeGalaxyTasteOverlay,
+  createGalaxyWorkerHandler,
   describeGalaxyTrackAndTransition,
   formatNextPathValue,
   frameCoordinates,
+  getCachedGalaxy,
+  getCachedGalaxyTasteOverlay,
   labelCluster,
   labelClusters,
+  resetGalaxyWorkerForTests,
   selectNextConstellationSongs,
+  setCachedGalaxy,
 } from './galaxyService.js';
 
 function audioVector(index, dims = 200) {
@@ -424,4 +431,159 @@ test('next-path metrics hide fake scores without signal, use real cosine similar
     hasSignal: withoutCurrent.hasSignal,
   });
   assert.equal(seedShift[0].songKey, 'far');
+});
+
+test('module-level galaxy and overlay caches hit across remounts and invalidate on length/size revisions', () => {
+  clearGalaxyCache();
+  const songs = Array.from({ length: 16 }, (_, i) => ({
+    songKey: `c${i}`,
+    track: `Track ${i}`,
+    artist: i < 8 ? 'Artist A' : 'Artist B',
+    driveFileId: `d${i}`,
+  }));
+  const gemmaVectors = new Map(songs.map((s, i) => [
+    s.songKey,
+    {
+      songKey: s.songKey,
+      embeddingModel: 'fusion-v4',
+      dimensions: 16,
+      vector: Float32Array.from(audioVector(i < 8 ? 0 : 1, 16)),
+    },
+  ]));
+
+  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), null);
+  const built = buildGalaxy(songs, { preference: 'auto', gemmaVectors });
+  setCachedGalaxy(songs, { preference: 'auto', gemmaVectors }, built);
+
+  // Same identities and revisions => instant hit.
+  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), built);
+  // Different preference => miss.
+  assert.equal(getCachedGalaxy(songs, { preference: 'metadata', gemmaVectors }), null);
+
+  // Mutating songs length invalidates cache even when array identity is unchanged.
+  songs.push({ songKey: 'c16', track: 'Track 16', artist: 'Artist B', driveFileId: 'd16' });
+  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), null);
+  songs.pop();
+  setCachedGalaxy(songs, { preference: 'auto', gemmaVectors }, built);
+  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), built);
+
+  // Mutating gemmaVectors size invalidates cache even when Map identity is unchanged.
+  gemmaVectors.set('extra', { songKey: 'extra', embeddingModel: 'fusion-v4', dimensions: 16, vector: Float32Array.from(audioVector(2, 16)) });
+  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), null);
+  gemmaVectors.delete('extra');
+
+  // Overlay cache hits across remounts and invalidates on playbackEvents/likedSongKeys length changes.
+  const events = [{ songKey: 'c0', eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: Date.now() }];
+  const liked = ['c0'];
+  const firstOverlay = getCachedGalaxyTasteOverlay(built.points, {
+    mode: built.mode,
+    gemmaVectors,
+    playbackEvents: events,
+    likedSongKeys: liked,
+    currentSong: songs[0],
+  });
+  const secondOverlay = getCachedGalaxyTasteOverlay(built.points, {
+    mode: built.mode,
+    gemmaVectors,
+    playbackEvents: events,
+    likedSongKeys: liked,
+    currentSong: songs[0],
+  });
+  assert.equal(secondOverlay, firstOverlay);
+
+  liked.push('c1');
+  const afterLikeOverlay = getCachedGalaxyTasteOverlay(built.points, {
+    mode: built.mode,
+    gemmaVectors,
+    playbackEvents: events,
+    likedSongKeys: liked,
+    currentSong: songs[0],
+  });
+  assert.notEqual(afterLikeOverlay, firstOverlay);
+  clearGalaxyCache();
+});
+
+test('computeGalaxyAsync transfers Float32Arrays once per vector-map revision and matches buildGalaxy', async () => {
+  clearGalaxyCache();
+  resetGalaxyWorkerForTests();
+
+  const songs = Array.from({ length: 24 }, (_, i) => ({
+    songKey: `w${i}`,
+    track: `Song ${i}`,
+    artist: i < 12 ? 'Alpha' : 'Beta',
+    genre: i < 12 ? 'Electronic' : 'Jazz',
+    driveFileId: `drive-${i}`,
+  }));
+  const gemmaVectors = new Map(songs.map((s, i) => [
+    s.songKey,
+    {
+      songKey: s.songKey,
+      embeddingModel: 'fusion-v4',
+      dimensions: 16,
+      vector: Float32Array.from(audioVector(i < 12 ? 0 : 1, 16)),
+    },
+  ]));
+
+  const posted = [];
+  let handler = createGalaxyWorkerHandler();
+  const createWorker = () => {
+    const instance = {
+      onmessage: null,
+      onerror: null,
+      onmessageerror: null,
+      terminate() {},
+      postMessage(msg, transfer = []) {
+        posted.push({ type: msg.type, transferLen: transfer.length, hasFloat32: msg.buffer instanceof Float32Array });
+        const { reply } = handler(msg);
+        queueMicrotask(() => {
+          instance.onmessage?.({ data: reply });
+        });
+      },
+    };
+    return instance;
+  };
+
+  const expectedAuto = buildGalaxy(songs, { preference: 'auto', gemmaVectors });
+  const actualAuto = await computeGalaxyAsync(songs, { preference: 'auto', gemmaVectors, createWorker });
+  assert.deepEqual(actualAuto, expectedAuto);
+
+  // Toggling to metadata space must NOT re-send sync-vectors or sync-songs.
+  const expectedMeta = buildGalaxy(songs, { preference: 'metadata', gemmaVectors });
+  const actualMeta = await computeGalaxyAsync(songs, { preference: 'metadata', gemmaVectors, createWorker });
+  assert.deepEqual(actualMeta, expectedMeta);
+
+  // Subset filtering reuses both synced songs and synced vectors.
+  const subset = songs.slice(0, 14);
+  const expectedSubset = buildGalaxy(subset, {
+    preference: 'auto',
+    gemmaVectors,
+  });
+  const actualSubset = await computeGalaxyAsync(subset, {
+    preference: 'auto',
+    gemmaVectors,
+    cacheKeyContext: { sourceSongs: songs, filterMode: 'ready', cappedTailKey: '' },
+    createWorker,
+  });
+  assert.deepEqual(actualSubset, expectedSubset);
+
+  const syncVectorMsgs = posted.filter(m => m.type === 'sync-vectors');
+  const syncSongMsgs = posted.filter(m => m.type === 'sync-songs');
+  assert.equal(syncVectorMsgs.length, 1);
+  assert.equal(syncVectorMsgs[0].hasFloat32, true);
+  assert.ok(syncVectorMsgs[0].transferLen >= 1);
+  assert.equal(syncSongMsgs.length, 1);
+
+  // Verify SYNC_REQUIRED recovery if worker state is lost.
+  handler = createGalaxyWorkerHandler();
+  const subset2 = songs.slice(2, 16);
+  const actualAfterRestart = await computeGalaxyAsync(subset2, {
+    preference: 'auto',
+    gemmaVectors,
+    cacheKeyContext: { sourceSongs: songs, filterMode: 'ready', cappedTailKey: 'w15' },
+    createWorker,
+  });
+  assert.deepEqual(actualAfterRestart, buildGalaxy(subset2, { preference: 'auto', gemmaVectors }));
+
+  resetGalaxyWorkerForTests();
+  clearGalaxyCache();
 });
