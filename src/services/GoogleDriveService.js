@@ -107,6 +107,40 @@ function getClientInstanceId() {
 
 const CLIENT_INSTANCE_ID = getClientInstanceId();
 
+// Quota fields that Drive omits (for example the limit on unlimited accounts)
+// stay null so callers can show "Unknown" instead of a fake 0.
+export function normalizeStorageQuota(storageQuota) {
+  const quota = storageQuota && typeof storageQuota === 'object' ? storageQuota : {};
+  const bytes = value => {
+    if (value === undefined || value === null || value === '') return null;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  };
+  return {
+    limitBytes: bytes(quota.limit),
+    usageBytes: bytes(quota.usage),
+    usageInDriveBytes: bytes(quota.usageInDrive),
+    usageInDriveTrashBytes: bytes(quota.usageInDriveTrash),
+  };
+}
+
+// One entry per songKey. When duplicates share a key, the first entry wins
+// unless it has no Drive file and a later one does. Entries without a songKey
+// are kept as-is because they cannot be matched to a duplicate.
+export function uniqueSongsByKey(songs = []) {
+  const byKey = new Map();
+  const unkeyed = [];
+  for (const song of Array.isArray(songs) ? songs : []) {
+    if (!song?.songKey) {
+      unkeyed.push(song);
+      continue;
+    }
+    const existing = byKey.get(song.songKey);
+    if (!existing || (!existing.driveFileId && song.driveFileId)) byKey.set(song.songKey, song);
+  }
+  return [...byKey.values(), ...unkeyed];
+}
+
 export function escapeDriveQuery(value = '') {
   return String(value || '')
     .split('')
@@ -687,13 +721,7 @@ export class GoogleDriveService {
         'Drive storage quota'
       );
       const data = await resp.json();
-      const quota = data.storageQuota || {};
-      return {
-        limitBytes: Number(quota.limit || 0),
-        usageBytes: Number(quota.usage || 0),
-        usageInDriveBytes: Number(quota.usageInDrive || 0),
-        usageInDriveTrashBytes: Number(quota.usageInDriveTrash || 0),
-      };
+      return normalizeStorageQuota(data.storageQuota);
     } catch (error) {
       console.warn('Drive storage quota unavailable:', error);
       return null;
