@@ -65,7 +65,22 @@ function matchedLabels(song, rules, fallback) {
   return labels.length ? [...new Set(labels)] : fallback;
 }
 
+// Per-song facet labels are pure functions of the (immutable) song record, so memoise on object identity.
+const genreCache = new WeakMap();
+const moodCache = new WeakMap();
+
+function memoBySong(cache, song, compute) {
+  if (!song || typeof song !== 'object') return compute(song);
+  let value = cache.get(song);
+  if (!value) { value = compute(song); cache.set(song, value); }
+  return value;
+}
+
 export function getSongGenres(song = {}) {
+  return memoBySong(genreCache, song, computeSongGenres);
+}
+
+function computeSongGenres(song = {}) {
   const metadataGenres = splitMetadataGenres(song.genre);
   const matched = matchedLabels(song, GENRE_RULES, []);
   const labels = [...metadataGenres, ...matched].map(label => String(label).trim()).filter(Boolean);
@@ -73,6 +88,10 @@ export function getSongGenres(song = {}) {
 }
 
 export function getSongMoods(song = {}) {
+  return memoBySong(moodCache, song, computeSongMoods);
+}
+
+function computeSongMoods(song = {}) {
   return matchedLabels(song, MOOD_RULES, ['Discovery']);
 }
 
@@ -80,17 +99,25 @@ export function isStreamableSong(song = {}) {
   return Boolean(song.driveFileId);
 }
 
+const emptyQueryRankCache = new WeakMap();
+const facetCache = new WeakMap();
+
 export function rankedExploreSearch(query = '', songs = []) {
   const normalizedQuery = normalizeText(query);
   const queryTokens = normalizedQuery.split(' ').filter(token => token.length >= 2);
-  const source = [...songs];
   if (!queryTokens.length) {
-    return source.sort((a, b) => (
+    // Same input array => same ranking; callers treat the result as read-only.
+    const cached = emptyQueryRankCache.get(songs);
+    if (cached) return cached;
+    const ranked = [...songs].sort((a, b) => (
       (Number(b.playCount) || 0) - (Number(a.playCount) || 0)
       || Number(b.lastPlayedAt || b.updatedAt || 0) - Number(a.lastPlayedAt || a.updatedAt || 0)
       || String(a.track || '').localeCompare(String(b.track || ''))
     ));
+    emptyQueryRankCache.set(songs, ranked);
+    return ranked;
   }
+  const source = [...songs];
 
   return source
     .map(song => {
@@ -128,6 +155,14 @@ export function filterExploreSongs(songs = [], { genre = '', mood = '', availabi
 }
 
 export function getExploreFacets(songs = [], type = 'genre', limit = 8) {
+  let perSongs = facetCache.get(songs);
+  if (!perSongs) { perSongs = new Map(); facetCache.set(songs, perSongs); }
+  const cacheKey = `${type}:${limit}`;
+  if (!perSongs.has(cacheKey)) perSongs.set(cacheKey, computeExploreFacets(songs, type, limit));
+  return perSongs.get(cacheKey);
+}
+
+function computeExploreFacets(songs, type, limit) {
   const labelsForSong = type === 'mood' ? getSongMoods : getSongGenres;
   const counts = new Map();
   for (const song of songs) {

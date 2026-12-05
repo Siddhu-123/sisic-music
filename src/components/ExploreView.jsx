@@ -10,6 +10,23 @@ import {
 import { buildLongMix } from '../services/mixEngine.js';
 import { startRadio } from '../services/infiniteRadio.js';
 import { computeDevilMix } from '../services/devilMixClient.js';
+import { afterPaint, cachedSignature, createLastResultCache } from '../services/exploreCache.js';
+
+const EMPTY_LIST = [];
+const shellCache = new WeakMap();
+const mixCache = createLastResultCache();
+
+function computeShell(browseSongs) {
+  const genres = getExploreFacets(browseSongs, 'genre');
+  const moods = getExploreFacets(browseSongs, 'mood');
+  const shelves = genres.slice(0, 4).map(facet => ({
+    ...facet,
+    songs: filterExploreSongs(browseSongs, { genre: facet.label }).slice(0, 10),
+  })).filter(shelf => shelf.songs.length);
+  const shell = { genres, moods, shelves };
+  shellCache.set(browseSongs, shell);
+  return shell;
+}
 
 function hueFromLabel(label = '') {
   return [...label].reduce((total, character) => total + character.charCodeAt(0), 0) % 360;
@@ -51,8 +68,20 @@ export function ExploreView({
   const [devilMixBusy, setDevilMixBusy] = useState(false);
   const devilMixBusyRef = useRef(false);
 
-  const genres = useMemo(() => getExploreFacets(browseSongs, 'genre'), [browseSongs]);
-  const moods = useMemo(() => getExploreFacets(browseSongs, 'mood'), [browseSongs]);
+  // Heavy derived data is computed after first paint and cached across mounts (module-level), so a
+  // revisit with unchanged inputs shows everything on the first render.
+  // While a fresh result is pending, the previous one stays on screen.
+  const [lastShell, setLastShell] = useState(null);
+  const cachedShell = shellCache.get(browseSongs);
+  const shell = cachedShell || lastShell;
+  useEffect(() => {
+    if (shellCache.has(browseSongs)) return undefined;
+    return afterPaint(() => setLastShell(computeShell(browseSongs)));
+  }, [browseSongs]);
+  const genres = shell?.genres || EMPTY_LIST;
+  const moods = shell?.moods || EMPTY_LIST;
+  const genreShelves = shell?.shelves || EMPTY_LIST;
+
   // playbackEvents is a new array on every Dexie change (outbox, impressions); rebuild mixes
   // (~0.75 s at 5,000 songs) only when the listening outcomes they learn from change.
   const outcomeSignature = useMemo(() => {
@@ -60,28 +89,37 @@ export function ExploreView({
     const last = outcomes.reduce((latest, event) => (String(event.createdAt || '') > latest ? String(event.createdAt) : latest), '');
     return `${outcomes.length}:${last}`;
   }, [playbackEvents]);
-  const stableEvents = useMemo(() => playbackEvents, [outcomeSignature]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Same for songs: the live query re-reads them on any write; keep the old array while mix inputs are unchanged.
-  const songSignature = useMemo(() => (librarySongs || [])
+  // Same for songs: the live query re-reads them on any write; the signature ignores unrelated fields.
+  const songSignature = cachedSignature(librarySongs, songs => (songs || [])
     .map(song => [song.songKey, song.driveFileId, song.genre, song.year, song.durationSeconds].join('\u0001'))
-    .join('\u0002'), [librarySongs]);
-  const stableSongs = useMemo(() => librarySongs, [songSignature]); // eslint-disable-line react-hooks/exhaustive-deps
-  const likedSignature = (likedSongKeys || []).join('\u0002');
-  const stableLiked = useMemo(() => likedSongKeys, [likedSignature]); // eslint-disable-line react-hooks/exhaustive-deps
-  const taste = useMemo(
-    () => buildExploreMixes(stableSongs, { playbackEvents: stableEvents, likedSongKeys: stableLiked, ...(gemmaVectors?.size ? { gemmaVectors } : {}) }),
-    [stableSongs, stableEvents, stableLiked, gemmaVectors],
-  );
-  const activeMix = taste.mixes.find(mix => mix.id === activeMixId) || null;
-  const rankedSongs = useMemo(() => rankedExploreSearch(query, browseSongs), [browseSongs, query]);
-  const filteredSongs = useMemo(
-    () => filterExploreSongs(rankedSongs, { genre, mood, availability }),
-    [availability, genre, mood, rankedSongs],
-  );
+    .join('\u0002'));
+  const likedSignature = useMemo(() => (likedSongKeys || []).join('\u0002'), [likedSongKeys]);
+  const gemmaForMixes = gemmaVectors?.size ? gemmaVectors : undefined;
+  const mixKey = [songSignature, outcomeSignature, likedSignature, gemmaForMixes];
+  const [lastTaste, setLastTaste] = useState(null);
+  const cachedTaste = mixCache.get(mixKey);
+  const taste = cachedTaste || lastTaste;
+  useEffect(() => {
+    if (mixCache.get(mixKey)) return undefined;
+    return afterPaint(() => {
+      setLastTaste(mixCache.set(mixKey, buildExploreMixes(librarySongs, {
+        playbackEvents,
+        likedSongKeys,
+        ...(gemmaForMixes ? { gemmaVectors: gemmaForMixes } : {}),
+      })));
+    });
+  }, [songSignature, outcomeSignature, likedSignature, gemmaForMixes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const activeMix = taste?.mixes.find(mix => mix.id === activeMixId) || null;
   const isFiltering = Boolean(query || genre || mood || availability !== 'all' || activeMix);
+  // Ranking and filtering only matter while a result list is on screen.
+  const rankedSongs = useMemo(() => (isFiltering ? rankedExploreSearch(query, browseSongs) : EMPTY_LIST), [browseSongs, query, isFiltering]);
+  const filteredSongs = useMemo(
+    () => (isFiltering ? filterExploreSongs(rankedSongs, { genre, mood, availability }) : EMPTY_LIST),
+    [availability, genre, mood, rankedSongs, isFiltering],
+  );
   const impression = activeMix
     ? { surface: 'explore-mix', keys: activeMix.songs.slice(0, 50).map(song => song.songKey), sourceId: activeMix.id }
-    : !isFiltering ? { surface: 'explore-mixes', keys: taste.mixes.flatMap(mix => mix.songs).slice(0, 50).map(song => song.songKey), sourceId: '' } : null;
+    : (!isFiltering && taste) ? { surface: 'explore-mixes', keys: taste.mixes.flatMap(mix => mix.songs).slice(0, 50).map(song => song.songKey), sourceId: '' } : null;
   const impressionSignature = impression ? `${impression.surface}|${impression.sourceId}|${impression.keys.join(',')}` : '';
   const lastImpressionRef = useRef('');
   useEffect(() => {
@@ -90,13 +128,6 @@ export function ExploreView({
     lastImpressionRef.current = impressionSignature;
     onRecommendationShown?.(impression.surface, impression.keys, impression.sourceId);
   }, [impressionSignature]); // eslint-disable-line react-hooks/exhaustive-deps
-  const genreShelves = useMemo(
-    () => genres.slice(0, 4).map(facet => ({
-      ...facet,
-      songs: filterExploreSongs(browseSongs, { genre: facet.label }).slice(0, 10),
-    })).filter(shelf => shelf.songs.length),
-    [browseSongs, genres],
-  );
 
   const chooseMix = mix => {
     setActiveMixId(current => current === mix.id ? '' : mix.id);
@@ -126,7 +157,7 @@ export function ExploreView({
       }
       return;
     } else {
-      const ranked = taste.mixes.find(mix => mix.id === 'your-taste')?.songs || [];
+      const ranked = taste?.mixes.find(mix => mix.id === 'your-taste')?.songs || [];
       const seed = ranked.find(song => gemmaVectors?.has(song.songKey) && gemmaVectors.get(song.songKey)?.vector)
         || librarySongs.find(song => gemmaVectors?.has(song.songKey) && gemmaVectors.get(song.songKey)?.vector);
       if (!seed) return;
@@ -219,6 +250,8 @@ export function ExploreView({
             <div className="empty-state explore-empty"><Music2 size={40} color="var(--text-muted)" /><h3>No matches</h3><p>Try clearing a mood, genre, or library filter.</p></div>
           )}
         </section>
+      ) : !taste ? (
+        <div className="empty-state" role="status"><Sparkles size={40} color="var(--text-muted)" /><h3>Building your mixes</h3><p>Reading your library…</p></div>
       ) : (
         <>
           <section className="explore-section">
