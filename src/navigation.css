@@ -2,19 +2,21 @@
 .song-metadata-link:hover { color: var(--green); }
 .song-metadata-link:focus-visible, .constellation-canvas:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 .navigation-confirm { z-index: 20000; }
-.navigation-confirm__dialog, .navigation-actions { width: min(92vw, 480px); max-height: 85dvh; overflow: auto; background: var(--bg-elevated); color: var(--text); border: 1px solid var(--border); border-radius: 16px; padding: 24px; box-shadow: var(--shadow-soft); }
-.navigation-confirm__dialog p { white-space: pre-wrap; margin: 16px 0; }
+.navigation-confirm__dialog, .navigation-actions {
+  width: min(92vw, 480px);
+  max-height: 85dvh;
+  overflow: auto;
+  background: var(--obsidian-panel, var(--bg-elevated));
+  color: var(--text);
+  border: 1px solid var(--obsidian-hairline, var(--border));
+  border-radius: var(--radius-lg, var(--radius));
+  padding: 24px;
+  box-shadow: var(--shadow-raised);
+}
+.navigation-confirm__message, .navigation-confirm__dialog p { white-space: pre-wrap; margin: 16px 0; color: var(--text); }
 .navigation-confirm__actions { display: flex; justify-content: flex-end; gap: 12px; }
 .navigation-actions { display: grid; gap: 8px; }
-.galaxy-focus-ring { position: absolute; width: 30px; height: 30px; border: 3px solid var(--green); outline: 2px solid var(--text); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+.galaxy-focus-ring { position: absolute; width: 30px; height: 30px; border: 3px solid var(--green); outline: 2px solid var(--text); border-radius: var(--radius-pill); transform: translate(-50%, -50%); pointer-events: none; }
 .navigation-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .song-card__primary[role="button"] { cursor: pointer; }
-@media (max-width: 768px) {
-  .mobile-nav__more-menu { max-height: 65dvh; overflow-y: auto; }
-  .mobile-nav__more-menu > button { flex-shrink: 0; }
-}
-
-/* Two destination actions extend the existing song menu column. */
-.song-prototype-stage { height: 416px; }
-
 .navigation-actions-backdrop { z-index: 11000; }

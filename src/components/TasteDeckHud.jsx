@@ -12,10 +12,10 @@ import { calibrateMatchCosine } from '../services/matchCalibration.js';
 import { getDriveChipLabel, getPrecisionTracklist, getSearchShortcutLabel, getSoundMatchDisplay } from './studioDisplay.js';
 
 const CLUSTER_PALETTE = [
-  'var(--obsidian-cyan, #4de2ff)',
-  'var(--obsidian-amber, #ffb84d)',
-  'var(--accent-purple, #a78bfa)',
-  'var(--accent-emerald, #74d99f)',
+  'var(--obsidian-cyan)',
+  'var(--obsidian-amber)',
+  'var(--accent-purple)',
+  'var(--accent-emerald)',
 ];
 const CHILL_ENERGY_THRESHOLD = 0.58; // 0..1 audio energy scale
 const COMPACT_SEARCH_QUERY = '(max-width: 768px), (pointer: coarse), (hover: none)';
@@ -510,9 +510,9 @@ export function TasteDeckHud({
           {telemetry.trajectory ? (
             <svg viewBox="0 0 200 52" preserveAspectRatio="none" aria-hidden="true">
               {telemetry.trajectory.amber && (
-                <polyline fill="none" stroke="var(--obsidian-amber, #ffb84d)" strokeOpacity="0.72" strokeWidth="1.6" points={telemetry.trajectory.amber} />
+                <polyline fill="none" stroke="var(--obsidian-amber)" strokeOpacity="0.72" strokeWidth="1.6" points={telemetry.trajectory.amber} />
               )}
-              <polyline fill="none" stroke="var(--obsidian-cyan, #4de2ff)" strokeOpacity="0.92" strokeWidth="2" points={telemetry.trajectory.cyan} />
+              <polyline fill="none" stroke="var(--obsidian-cyan)" strokeOpacity="0.92" strokeWidth="2" points={telemetry.trajectory.cyan} />
             </svg>
           ) : (
             <div className="taste-deck-sparkline__idle">Play a few songs to see this session’s mood</div>
