@@ -10,7 +10,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "preview:qa": "vite preview --mode qa --port 4173",
-    "predeploy": "npm run build",
+    "predeploy": "VITE_AGENT_TEST_TOKEN= VITE_AGENT_TEST_TOKEN_SHA256= vite build && node scripts/assert-no-test-token.mjs",
     "deploy": "gh-pages -d dist",
     "test": "node --test",
     "test:browser": "node scripts/verify-player.mjs",
