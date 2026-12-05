@@ -40,7 +40,7 @@
 .content-rail > .song-card.song-card--group25 { min-height: 0; }
 .content-rail > .song-card.song-card--group25 .song-card__primary { min-height: 0; }
 
-.tile-face{position:absolute;inset:0;overflow:hidden;border-radius:inherit;background:#fff;font-family:Inter,system-ui,sans-serif;text-align:left}
+.tile-face{position:absolute;inset:0;overflow:hidden;border-radius:inherit;background:#fff;font-family:var(--font-sans);text-align:left}
 .tile-face__backdrop,.tile-face__layer{position:absolute;inset:0;border-radius:inherit}
 .tile-face__layer{overflow:hidden}
 /* Any aspect ratio: a square box as tall as the tile, so the image's short side equals the tile's long side and cover never leaves bars. */
@@ -69,7 +69,7 @@
   top: var(--menu-top, 8px);
   left: var(--menu-left, 8px);
   width: 352px;
-  height: 388px;
+  height: 416px;
   z-index: 1;
   outline: 0;
   transform: scale(var(--menu-scale, 1));
@@ -112,7 +112,7 @@
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-radius: 11px;
+  border-radius: var(--radius-md);
   color: #fff;
   background-color: rgba(24,30,44,.84);
   background-image: linear-gradient(160deg, rgba(255,255,255,.22), rgba(255,255,255,.03) 60%);

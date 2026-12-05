@@ -17,7 +17,7 @@ export function DeletePlaylistModal({
 
   return (
     <div
-      className="modal-overlay delete-playlist-overlay"
+      className="modal-backdrop delete-playlist-overlay"
       onClick={() => { if (!isDeleting) onClose(); }}
       role="presentation"
     >
@@ -79,7 +79,7 @@ export function DeletePlaylistModal({
           </button>
           <button
             type="button"
-            className="btn-primary delete-playlist-confirm-btn"
+            className="btn-danger delete-playlist-confirm-btn"
             onClick={() => onConfirm(playlist)}
             disabled={isDeleting}
           >
