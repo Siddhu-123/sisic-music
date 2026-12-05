@@ -1,5 +1,5 @@
 # Audit E: Library, playlists, duplicates, picker, delete, song actions, toast
-Repo: /Users/sidslaptop/dev/sisic music/web-app/.claude/worktrees/fusion-recs (read-only audit)
+Repo: <repo> (read-only audit)
 Scope: sections 9, 10, 22, 23. Earlier findings in sections-luna*.md / sections-haiku*.md not repeated.
 
 ## Section: 9 Ready / Library / playlist / artist / album / genre views

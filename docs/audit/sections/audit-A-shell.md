@@ -1,6 +1,6 @@
 # Audit A: shell consistency (sections 1, 2, 3, 4, 5, 7)
 
-Repo: /Users/sidslaptop/dev/sisic music/web-app/.claude/worktrees/fusion-recs (read-only; no edits, no commits)
+Repo: <repo> (read-only; no edits, no commits)
 Coverage: App.jsx (routing, nav, rail, drawer, More menu, top bar, sync/import), LoginScreen.jsx, ImportStatusPanel.jsx, TasteDeckHud.jsx (StudioTopBar), studioDisplay.js, SyncBanner.jsx, useAuth.js, db.js (syncLibraryToDb), useHashRoute.js, navigation.css. CSS: rule bodies read for .sync-banner, .sync-refresh-btn, .setup-card*, .import-status-*, .mobile-nav*, .sidebar__playlist-delete-btn (partial). Not fully read: .studio-playlists-drawer, .studio-pill, .sidebar__rail-badge rule bodies (located only; see Consistency).
 
 ## 1. Sign-in / setup (LoginScreen, useAuth setupStatus)

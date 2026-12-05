@@ -1,0 +1,8 @@
+- **High — playback history disappears after upgrading:** [playbackLogSync.js](src/services/playbackLogSync.js:214) expands only `represented` once that array has an entry. When a new event is compacted into a legacy summary, its existing aggregate counts are ignored. For example, a summary with 10 starts expands to one after an 11th start is compacted. Preserve and expand the legacy remainder, or migrate the old counts before adding represented events.
+
+- **Medium — analysed count depends on arbitrary vector order:** [App.jsx](src/App.jsx:974) selects the first vector’s model and forces the shared count to use it. If that row uses an older model while most ready tracks use another, analysed tracks are undercounted. Select the active space from the ready library’s dominant compatible vectors, or pass the explicitly configured active model.
+
+- **Medium — artist play counts collapse repeated listens:** [tastePassportService.js](src/services/tastePassportService.js:65) treats a session and song as one listen, but a session can contain multiple plays of the same song. Repeated completions therefore count once when event history exceeds the stored play count. Deduplicate events by individual playback instance, while keeping separate replays.
+
+- **Medium — listening minutes double-count stopped plays:** [tastePassportService.js](src/services/tastePassportService.js:90) sums terminal events by event ID. Stopping a song at 60 seconds, resuming it, and completing at 180 seconds reports 240 seconds. Group snapshots by playback instance and count the segment once; retain actual elapsed listening time when compacting history.
+

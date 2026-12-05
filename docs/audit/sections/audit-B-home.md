@@ -1,6 +1,6 @@
 # Sisic Music audit, section B: Home / Taste Deck / DJ
 
-Repo: /Users/sidslaptop/dev/sisic music/web-app/.claude/worktrees/fusion-recs
+Repo: <repo>
 Read-only audit. Files read: src/components/TasteDeckHud.jsx (full), src/App.jsx Home block and derivations, src/components/PlaylistTile.jsx, src/db.js playlist count queries, src/components/studioDisplay.js, src/services/contextualRecommendationService.js (profile and ranking), src/services/tasteInterests.js, src/services/matchCalibration.js, src/services/galaxyService.js (labels), src/services/libraryViewModel.js, src/obsidian-studio.css, src/App.css.
 DJ controls are not on Home. They live in src/components/PlayerBar.jsx and PlaybackSettings.jsx (player section H).
 
