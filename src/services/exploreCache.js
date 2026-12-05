@@ -13,6 +13,41 @@ export function cachedSignature(array, compute) {
   return value;
 }
 
+// Covers every field of every song record (not a hand-picked subset), so any metadata edit that can
+// change ranking or labels (track, artist, album, play count, audio features...) invalidates cached mixes.
+// Two independent 32-bit FNV-1a hashes keep accidental collisions unlikely.
+export function songRankingSignature(songs) {
+  const list = Array.isArray(songs) ? songs : [];
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const mix = text => {
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ code, 0x01000193);
+      h2 = Math.imul(h2 ^ code, 0x85ebca6b);
+    }
+    h1 = Math.imul(h1 ^ 0xff, 0x01000193);
+    h2 = Math.imul(h2 ^ 0xfe, 0x85ebca6b);
+  };
+  const encode = value => {
+    if (value === undefined) return 'u';
+    if (value === null) return 'n';
+    if (typeof value === 'object') {
+      try { return `o${JSON.stringify(value)}`; } catch { return 'o?'; }
+    }
+    return `${typeof value}:${String(value)}`;
+  };
+  for (const song of list) {
+    const record = song && typeof song === 'object' ? song : {};
+    for (const field of Object.keys(record).sort()) {
+      mix(field);
+      mix(encode(record[field]));
+    }
+    mix('|');
+  }
+  return `${list.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
 // Remembers the most recent result and reuses it while every key part is strictly equal.
 export function createLastResultCache() {
   let parts = null;

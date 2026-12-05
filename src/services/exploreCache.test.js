@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { afterPaint, cachedSignature, createLastResultCache } from './exploreCache.js';
+import { afterPaint, cachedSignature, createLastResultCache, songRankingSignature } from './exploreCache.js';
 
 test('cachedSignature computes once per array identity', () => {
   const songs = [{ a: 1 }];
@@ -34,4 +34,30 @@ test('afterPaint runs asynchronously and can be cancelled', async () => {
   cancel();
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(ran, 1);
+});
+
+test('songRankingSignature changes for every ranking input, not just a subset of fields', () => {
+  const base = [
+    { songKey: 'a', driveFileId: 'd1', track: 'Song', artist: 'Band', album: 'Album', genre: 'Rock', year: 1990, durationSeconds: 200, playCount: 3, lyrics: 'la la' },
+    { songKey: 'b', track: 'Other', artist: 'Band 2' },
+  ];
+  const sig = songRankingSignature(base);
+  assert.equal(songRankingSignature(base.map(song => ({ ...song }))), sig, 'same content must give the same signature');
+  const variants = [
+    { track: 'Renamed' }, { artist: 'Someone Else' }, { album: 'New album' }, { playCount: 4 },
+    { lyrics: 'changed' }, { description: 'added' }, { releaseDate: '1990-01-01' }, { energy: 0.4 },
+    { lastPlayedAt: 1234 }, { deleted: true }, { isDuplicate: true }, { songKey: 'c' },
+  ];
+  for (const change of variants) {
+    const next = base.map((song, index) => (index === 0 ? { ...song, ...change } : song));
+    assert.notEqual(songRankingSignature(next), sig, `change ${JSON.stringify(change)} must invalidate the cache`);
+  }
+  assert.notEqual(songRankingSignature(base.slice(1)), sig, 'removing a song must invalidate the cache');
+  assert.notEqual(songRankingSignature([{ energy: null }]), songRankingSignature([{ energy: 0 }]), 'null and 0 are different values');
+  assert.notEqual(songRankingSignature([{ a: '1' }]), songRankingSignature([{ a: 1 }]), 'string and number are different values');
+});
+
+test('songRankingSignature handles empty and non-array input', () => {
+  assert.equal(songRankingSignature([]), songRankingSignature(undefined));
+  assert.ok(songRankingSignature(null).startsWith('0:'));
 });

@@ -50,7 +50,7 @@ const centroid = (songs, ctx, weighted = false) => {
   }
   return unit(sum);
 };
-const flowItem = (ctx, song) => {
+export const flowItem = (ctx, song) => {
   const row = rowOf(ctx, keyOf(song));
   const vector = unit(row?.vector);
   if (!vector) return null;
@@ -60,7 +60,9 @@ const flowItem = (ctx, song) => {
     end: unit(row.endVector) || vector,
     bpm: Number(song.bpm) || null,
     key: song.key || song.camelot || song.musicalKey || null,
-    energy: Number.isFinite(Number(song.energy)) ? Number(song.energy) : null,
+    // Missing energy must stay null: Number(null) is 0, which flowPath would read as a real energy level.
+    energy: song.energy === null || song.energy === undefined || song.energy === '' ? null
+      : (Number.isFinite(Number(song.energy)) ? Number(song.energy) : null),
   };
 };
 const flowOptions = (ctx, extra = {}) => {
@@ -222,10 +224,12 @@ export function buildLongMix(ctx = {}, { minutes = 180, seedKey } = {}) {
   const needed = Math.max(1, Math.ceil(budget / Math.max(30, meanSeconds)));
   const near = byVector(vectorOf(ctx, seed), pool.filter(song => song !== seed), ctx).slice(0, needed * 3);
   const ordered = orderSongs([seed, ...near], ctx, { startId: keyOf(seed), timeBudgetMs: ctx.timeBudgetMs ?? 800 });
+  // Tracks with unknown duration are skipped: counted as 0 they slip past the budget, and the
+  // mix's stated length would no longer match its real length. Every kept track is within budget.
   let total = 0;
   return ordered.filter(song => {
     const duration = songSeconds(song);
-    if (total && total + duration > budget) return false;
+    if (duration <= 0 || total + duration > budget) return false;
     total += duration;
     return true;
   });
