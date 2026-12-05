@@ -321,7 +321,7 @@ function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#12141a' : '#e7e8ec');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#070a13' : '#e7e8ec');
   }, [theme]);
 
   const toggleTheme = useCallback(() => {

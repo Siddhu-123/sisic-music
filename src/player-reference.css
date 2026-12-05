@@ -40,12 +40,12 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
   align-items: center;
   gap: 8px;
   border: 1px solid #4163ba;
-  border-radius: 999px;
+  border-radius:var(--radius-pill);
   padding: 8px 12px;
   color: #8ba9ff;
   background: #243b7729;
   font-size: .67rem;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: .09em;
   white-space: nowrap;
 }
@@ -59,7 +59,7 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
   margin-left: auto;
   padding-left: 14px;
   border: 1px solid var(--player-border);
-  border-radius: 14px;
+  border-radius:var(--radius-md);
   background: var(--player-panel);
 }
 .expanded-player__search-bar > svg { flex: 0 0 auto; color: var(--player-muted); }
@@ -138,7 +138,7 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
   height: auto;
   aspect-ratio: 1.1;
   border: 1px solid #3c5277;
-  border-radius: 18px;
+  border-radius:var(--radius-lg);
   background: linear-gradient(145deg, #17243a, #090f19 70%);
   box-shadow: inset 0 1px 0 #ffffff12, 0 14px 30px #0003;
 }
@@ -186,7 +186,7 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
   overflow-wrap: anywhere;
   margin-bottom: 8px;
 }
-.expanded-player--reference .expanded-player__artist { color: var(--player-ink); font-size: 1.1rem; margin: 0 0 8px; overflow-wrap: anywhere; }
+.expanded-player--reference .expanded-player__artist { color: var(--player-ink); font-size: var(--fs-xl); margin: 0 0 8px; overflow-wrap: anywhere; }
 .expanded-player__subtitle { color: var(--player-muted); font-size: .8rem; line-height: 1.5; overflow-wrap: anywhere; }
 .expanded-player--reference .expanded-player__controls-area { display: block; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; }
 .expanded-player--reference .expanded-progress { display: flex; gap: 10px; width: 100%; margin: 0 0 16px; }
@@ -196,7 +196,7 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
 .expanded-player--reference .expanded-player__actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
 .expanded-player--reference .panel-action-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 44px; padding: 8px 12px; border-radius: 999px;
+  min-height: 44px; padding: 8px 12px; border-radius:var(--radius-pill);
   background: var(--player-panel); color: var(--player-ink); border: 1px solid var(--player-border);
   box-shadow: none; font-size: .75rem; cursor: pointer;
 }
@@ -204,7 +204,7 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
 .expanded-player--reference .expanded-player__metadata { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 0; }
 .expanded-player--reference .expanded-player__text-panel {
   min-width: 0; padding: 14px; background: var(--player-panel);
-  border: 1px solid var(--player-border); border-radius: 14px; box-shadow: none;
+  border: 1px solid var(--player-border); border-radius:var(--radius-md); box-shadow: none;
 }
 .expanded-card-header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .expanded-card-title-row { display: flex; align-items: center; gap: 7px; color: var(--player-muted); }
@@ -217,7 +217,7 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
 .expanded-meta-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; border-top: 1px solid var(--player-border); padding-top: 10px; }
 .expanded-meta-row { display: grid; grid-template-columns: 42px minmax(0, 1fr); align-items: start; gap: 8px; font-size: .72rem; line-height: 1.4; }
 .meta-k { color: var(--player-muted); }
-.meta-v { color: var(--player-ink); font-weight: 500; white-space: normal; overflow-wrap: anywhere; }
+.meta-v { color: var(--player-ink); font-weight: var(--fw-medium); white-space: normal; overflow-wrap: anywhere; }
 .expanded-crate-section { margin-top: 22px; border-top: 1px solid var(--player-border); padding-top: 12px; }
 .expanded-crate-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .expanded-crate-title { display: flex; gap: 12px; align-items: center; }
@@ -229,13 +229,13 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
   flex: 0 0 160px; min-width: 0; padding: 0; background: transparent; border: 0;
   text-align: left; display: flex; flex-direction: column; gap: 8px; cursor: pointer; box-shadow: none;
 }
-.crate-card__art-wrap { width: 100%; aspect-ratio: 1.8; border-radius: 10px; overflow: hidden; position: relative; border: 1px solid var(--player-border); }
+.crate-card__art-wrap { width: 100%; aspect-ratio: 1.8; border-radius:var(--radius-sm); overflow: hidden; position: relative; border: 1px solid var(--player-border); }
 .crate-card__art { width: 100%; height: 100%; object-fit: cover; }
 .crate-card__play-badge { position: absolute; bottom: 8px; right: 8px; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: white; background: #070d1ad9; border: 1px solid #afc1ed; }
 .crate-card__meta { display: flex; flex-direction: column; gap: 3px; width: 100%; }
 .expanded-player--reference .crate-card__track { color: var(--player-ink); font-size: .77rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .expanded-player--reference .crate-card__artist { color: var(--player-muted); font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:root[data-theme="light"] .expanded-player--reference { --player-ink: #172138; --player-muted: #485974; --player-border: #bac7dd; --player-panel: linear-gradient(145deg, #fff, #e9eff8); background: #eef2f8; }
+:root[data-theme="light"] .expanded-player--reference { --player-ink: #172138; --player-muted: #485974; --player-border: #bac7dd; --player-panel: linear-gradient(145deg, var(--c-white), #e9eff8); background: #eef2f8; }
 :root[data-theme="light"] .expanded-player--reference .expanded-player__bg { background: #eef2f8; }
 :root[data-theme="light"] .expanded-player--reference .expanded-card-link,
 :root[data-theme="light"] .expanded-player--reference .crate-view-all-btn,
