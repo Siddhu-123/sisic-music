@@ -829,14 +829,31 @@ export async function syncDownloadJobsToDb(jobs = [], { replaceSnapshot = false 
   });
 }
 
-function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows) {
+const EMPTY_STRINGS = [];
+const TRACK_COLLATOR = new Intl.Collator();
+const songRowIdentityCache = new WeakMap();
+
+function sameStringArray(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return false;
+  }
+  return true;
+}
+
+function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows, { alreadySorted = false, identityKey = null } = {}) {
   const playlistByKey = new Map(playlistsRaw.map(pl => [pl.playlistKey, pl]));
   const embeddingsBySongKey = new Map(embeddingRows.map(embedding => [embedding.songKey, embedding]));
   const linksBySong = new Map();
   const countsByPlaylist = new Map();
   for (const link of links) {
-    if (!linksBySong.has(link.songKey)) linksBySong.set(link.songKey, []);
-    linksBySong.get(link.songKey).push(link.playlistKey);
+    let list = linksBySong.get(link.songKey);
+    if (!list) {
+      list = [];
+      linksBySong.set(link.songKey, list);
+    }
+    list.push(link.playlistKey);
     countsByPlaylist.set(link.playlistKey, (countsByPlaylist.get(link.playlistKey) || 0) + 1);
   }
 
@@ -850,19 +867,41 @@ function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows)
     }
   }
 
+  const prevCache = identityKey ? songRowIdentityCache.get(identityKey) : null;
+  const nextCache = identityKey ? new Map() : null;
+
   const songs = songsRaw.map(rawSong => {
+    const playlistKeys = linksBySong.get(rawSong.songKey) || EMPTY_STRINGS;
+    const playlistNames = playlistKeys.length
+      ? playlistKeys.map(key => playlistByKey.get(key)?.name).filter(Boolean)
+      : EMPTY_STRINGS;
+    const embedding = embeddingsBySongKey.get(rawSong.songKey) || null;
+    const downloadJob = jobsBySong.get(rawSong.songKey) || null;
+    const hasJobFileAsDriveFile = Boolean(rawSong.driveFileId && jobFileIds.has(rawSong.driveFileId));
+    const driveFileId = hasJobFileAsDriveFile ? null : (rawSong.driveFileId ?? undefined);
+
+    const cached = prevCache?.get(rawSong.songKey);
+    if (
+      cached &&
+      cached.rawSong === rawSong &&
+      cached.driveFileId === driveFileId &&
+      cached.downloadJob === downloadJob &&
+      cached.embedding === embedding &&
+      sameStringArray(cached.playlistKeys, playlistKeys) &&
+      sameStringArray(cached.playlistNames, playlistNames)
+    ) {
+      nextCache.set(rawSong.songKey, cached);
+      return cached.result;
+    }
+
     const song = withoutLegacyAudioState(rawSong);
-    const playlistKeys = linksBySong.get(song.songKey) || [];
-    const playlistNames = playlistKeys.map(key => playlistByKey.get(key)?.name).filter(Boolean);
-    const embedding = embeddingsBySongKey.get(song.songKey);
-    const hasJobFileAsDriveFile = Boolean(song.driveFileId && jobFileIds.has(song.driveFileId));
-    return {
+    const result = {
       ...song,
       driveFileId: hasJobFileAsDriveFile ? null : song.driveFileId,
       playlistKeys,
       playlists: playlistNames,
       playlistName: playlistNames[0] || '',
-      downloadJob: jobsBySong.get(song.songKey) || null,
+      downloadJob,
       ...(embedding?.vector?.length ? {
         vector: embedding.vector,
         embeddingProvider: embedding.provider || '',
@@ -873,11 +912,31 @@ function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows)
         embeddingUpdatedAt: embedding.updatedAt || '',
       } : {}),
     };
-  }).sort((a, b) => (a.track || '').localeCompare(b.track || ''));
+    if (nextCache) {
+      nextCache.set(rawSong.songKey, {
+        rawSong,
+        driveFileId,
+        downloadJob,
+        embedding,
+        playlistKeys,
+        playlistNames,
+        result,
+      });
+    }
+    return result;
+  });
+
+  if (!alreadySorted) {
+    songs.sort((a, b) => TRACK_COLLATOR.compare(a.track || '', b.track || ''));
+  }
+
+  if (identityKey && nextCache) {
+    songRowIdentityCache.set(identityKey, nextCache);
+  }
 
   const playlists = playlistsRaw
     .map(pl => ({ ...pl, count: countsByPlaylist.get(pl.playlistKey) || 0 }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => TRACK_COLLATOR.compare(a.name || '', b.name || ''));
 
   return { songs, playlists };
 }
@@ -902,8 +961,34 @@ export function useLibrarySnapshot() {
   const embeddingJobs = useLibraryTable('embeddingJobs');
   const outbox = useLibraryTable('syncOutbox');
   const events = useLibraryTable('playbackEvents');
-  const rows = useMemo(() => buildLibraryRows(songs?.rows || EMPTY_ROWS, playlists?.rows || EMPTY_ROWS,
-    links?.rows || EMPTY_ROWS, jobs?.rows || EMPTY_ROWS, embeddings?.rows || EMPTY_ROWS), [songs, playlists, links, jobs, embeddings]);
+  // Sort raw songs only when the songs table changes; playlist/job/embedding writes skip O(N log N) collation.
+  const sortedSongsRaw = useMemo(
+    () => [...(songs?.rows || EMPTY_ROWS)].sort((a, b) => TRACK_COLLATOR.compare(a.track || '', b.track || '')),
+    [songs],
+  );
+  // Playlist-independent song rows stay referentially identical across Like/playlist writes.
+  const metadataSongs = useMemo(
+    () => buildLibraryRows(
+      sortedSongsRaw,
+      EMPTY_ROWS,
+      EMPTY_ROWS,
+      jobs?.rows || EMPTY_ROWS,
+      embeddings?.rows || EMPTY_ROWS,
+      { alreadySorted: true },
+    ).songs,
+    [sortedSongsRaw, jobs, embeddings],
+  );
+  const rows = useMemo(
+    () => buildLibraryRows(
+      sortedSongsRaw,
+      playlists?.rows || EMPTY_ROWS,
+      links?.rows || EMPTY_ROWS,
+      jobs?.rows || EMPTY_ROWS,
+      embeddings?.rows || EMPTY_ROWS,
+      { alreadySorted: true, identityKey: sortedSongsRaw },
+    ),
+    [sortedSongsRaw, playlists, links, jobs, embeddings],
+  );
   const importRows = useMemo(() => newestFirst(imports?.rows || EMPTY_ROWS), [imports]);
   const embeddingRows = useMemo(() => newestFirst(embeddingJobs?.rows || EMPTY_ROWS), [embeddingJobs]);
   const outboxRows = useMemo(() => newestFirst(outbox?.rows || EMPTY_ROWS), [outbox]);
@@ -911,9 +996,9 @@ export function useLibrarySnapshot() {
   return useMemo(() => {
     const tables = [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events];
     if (tables.some(table => !table)) return undefined;
-    return { ...rows, downloadJobs: jobs.rows, importJobs: importRows, embeddingJobs: embeddingRows,
+    return { ...rows, metadataSongs, downloadJobs: jobs.rows, importJobs: importRows, embeddingJobs: embeddingRows,
       syncOutbox: outboxRows, playbackEvents: eventRows, error: tables.find(table => table.error)?.error || '' };
-  }, [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events, rows, importRows, embeddingRows, outboxRows, eventRows]);
+  }, [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events, rows, metadataSongs, importRows, embeddingRows, outboxRows, eventRows]);
 }
 
 export async function getLibrarySnapshot() {
