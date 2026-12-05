@@ -28,11 +28,11 @@ const SET_MAX_PENALTY = 0.35;
 export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, rankerWeights = null) {
   const observations = useMemo(() => buildSkipObservations(playbackEvents), [playbackEvents]);
   const songByKey = useMemo(() => new Map(songs.map(song => [song.songKey || getSongKey(song), song])), [songs]);
-  const rankingCache = useRef(null);
   const latest = useRef(null);
   const djSetRef = useRef(null);
   const playedRef = useRef([]); // { key, artist } of songs DJ mode has worked from, newest last
   const commentaryMemoryRef = useRef({ recent: [] });
+  const rankingCache = useRef(null); // keep after the refs above: tests address refs by order
 
   useEffect(() => { latest.current = { player, songs, playbackEvents, likedSongKeys, observations, rankerWeights, songByKey }; }, [player, songs, playbackEvents, likedSongKeys, observations, rankerWeights, songByKey]);
   useEffect(() => {
@@ -116,13 +116,20 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         }
 
         // A planned set may have been built before the user rejected one of its songs.
-        const usableInSet = key => {
+        const usableInSet = (key, { allowRecent = false } = {}) => {
           const song = findSong(key);
+          // Avoid going back to a song DJ mode has just worked from (the last 4 sources).
+          if (!allowRecent && playedRef.current.some(entry => entry.key === key)) return false;
           if (!song || blockedForAppPick(listeningMemory, key, { now: memoryNow, maxPenalty: SET_MAX_PENALTY })) return false;
           if (!risks.has(key)) risks.set(key, predictSkipProbability({ song, songs: state.songs, songByKey: state.songByKey, observations: state.observations }).probability);
           return risks.get(key) < DJ_SKIP_THRESHOLD;
         };
-        const eligibleRanked = () => cachedRanking.eligibleRanked ||= ranked.filter(item => usableInSet(item.song.songKey || getSongKey(item.song)));
+        const eligibleRanked = () => {
+          const keyOfItem = item => item.song.songKey || getSongKey(item.song);
+          const fresh = ranked.filter(item => usableInSet(keyOfItem(item)));
+          // Tiny libraries: going back to a recent source beats stopping the mix.
+          return fresh.length ? fresh : ranked.filter(item => usableInSet(keyOfItem(item), { allowRecent: true }));
+        };
         let nextKey = !candidate ? nextFromSet(djSetRef.current, p.currentSongKey) : null;
         if (nextKey) {
           const setItem = ranked.find(item => (item.song.songKey || getSongKey(item.song)) === nextKey);
