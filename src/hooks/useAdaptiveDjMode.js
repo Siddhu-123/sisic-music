@@ -12,6 +12,7 @@ import {
 } from '../services/djSetDirector.js';
 import {
   buildSkipObservations,
+  buildDjSessionSteer,
   chooseDjCandidate,
   chooseDjTransitionTime,
   DJ_SKIP_THRESHOLD,
@@ -26,12 +27,14 @@ const SET_MAX_PENALTY = 0.35;
 
 export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, rankerWeights = null) {
   const observations = useMemo(() => buildSkipObservations(playbackEvents), [playbackEvents]);
+  const songByKey = useMemo(() => new Map(songs.map(song => [song.songKey || getSongKey(song), song])), [songs]);
+  const rankingCache = useRef(null);
   const latest = useRef(null);
   const djSetRef = useRef(null);
   const playedRef = useRef([]); // { key, artist } of songs DJ mode has worked from, newest last
   const commentaryMemoryRef = useRef({ recent: [] });
 
-  useEffect(() => { latest.current = { player, songs, playbackEvents, likedSongKeys, observations, rankerWeights }; }, [player, songs, playbackEvents, likedSongKeys, observations, rankerWeights]);
+  useEffect(() => { latest.current = { player, songs, playbackEvents, likedSongKeys, observations, rankerWeights, songByKey }; }, [player, songs, playbackEvents, likedSongKeys, observations, rankerWeights, songByKey]);
   useEffect(() => {
     if (!player.djModeEnabled || !player.isPlaying) return undefined;
     let cancelled = false;
@@ -55,26 +58,34 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
       const fadeSeconds = Math.max(2, Math.min(p.crossfadeSeconds || 4, 7));
       const minElapsed = Math.min(8, Math.max(2, p.duration * 0.2));
       if (positionSeconds < minElapsed || p.duration - positionSeconds <= 1.5) return;
-      const source = state.songs.find(song => (song.songKey || getSongKey(song)) === p.currentSongKey) || p.currentSong;
-      const prediction = predictSkipProbability({ song: source, songs: state.songs, observations: state.observations, positionSeconds, durationSeconds: p.duration });
+      const source = state.songByKey.get(p.currentSongKey) || p.currentSong;
+      const prediction = predictSkipProbability({ song: source, songs: state.songs, songByKey: state.songByKey, observations: state.observations, positionSeconds, durationSeconds: p.duration });
       p.setDjPrediction(prediction);
       // Plan early skip-rescue before a high-confidence predicted skip; otherwise mix seamlessly at the outro/tail.
       const skipPredicted = prediction.probability >= DJ_SKIP_THRESHOLD;
       const effectivePrediction = skipPredicted ? prediction : { ...prediction, predictedSkipAtSeconds: Infinity };
       busy = true;
       try {
-        // IndexedDB is an optional optimization; unavailable storage must not stop DJ mode.
-        const cached = await getDjTransitionScores(p.currentSongKey).catch(() => []);
-        if (cancelled) return;
-        const transitionAtSeconds = chooseDjTransitionTime(effectivePrediction, p.duration, fadeSeconds, p.djHistory);
-        const rankPosition = Number.isFinite(transitionAtSeconds) ? transitionAtSeconds : positionSeconds;
         const memoryNow = Date.now();
-        const listeningMemory = buildListeningMemory(state.playbackEvents, { now: memoryNow });
-        const ranked = rankDjCandidates({ source, songs: state.songs, playbackEvents: state.playbackEvents, positionSeconds: rankPosition,
-          likedSongKeys: state.likedSongKeys, history: p.djHistory, transitionScores: new Map(cached.map(score => [score.cacheKey, score])),
-          rankerWeights: state.rankerWeights, listeningMemory, now: memoryNow });
-
-        const findSong = key => state.songs.find(s => (s.songKey || getSongKey(s)) === key);
+        const cacheInputs = [p.currentSongKey, skipPredicted, state.songs, state.playbackEvents, state.likedSongKeys, state.rankerWeights, p.djHistory];
+        let cachedRanking = rankingCache.current;
+        if (!cachedRanking || !cacheInputs.every((value, index) => Object.is(value, cachedRanking.inputs[index]))) {
+          // IndexedDB is an optional optimization; unavailable storage must not stop DJ mode.
+          const cached = await getDjTransitionScores(p.currentSongKey).catch(() => []);
+          if (cancelled) return;
+          const transitionAtSeconds = chooseDjTransitionTime(effectivePrediction, p.duration, fadeSeconds, p.djHistory);
+          const rankPosition = Number.isFinite(transitionAtSeconds) ? transitionAtSeconds : positionSeconds;
+          const listeningMemory = buildListeningMemory(state.playbackEvents, { now: memoryNow });
+          const sessionSteer = buildDjSessionSteer(state.playbackEvents, state.songByKey);
+          const ranked = rankDjCandidates({ source, songs: state.songs, songByKey: state.songByKey, observations: state.observations,
+            sessionSteer, playbackEvents: state.playbackEvents, positionSeconds: rankPosition,
+            likedSongKeys: state.likedSongKeys, history: p.djHistory, transitionScores: new Map(cached.map(score => [score.cacheKey, score])),
+            rankerWeights: state.rankerWeights, listeningMemory, now: memoryNow });
+          cachedRanking = { inputs: cacheInputs, ranked, rankPosition, sessionSteer, listeningMemory, risks: new Map(ranked.map(item => [item.song.songKey || getSongKey(item.song), item.skipRisk])) };
+          rankingCache.current = cachedRanking;
+        }
+        const { ranked, rankPosition, sessionSteer, listeningMemory, risks } = cachedRanking;
+        const findSong = key => state.songByKey.get(key);
         if (playedRef.current.at(-1)?.key !== p.currentSongKey) playedRef.current = [...playedRef.current, { key: p.currentSongKey, artist: source.artist }].slice(-4);
 
         let candidate = null;
@@ -105,9 +116,19 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         }
 
         // A planned set may have been built before the user rejected one of its songs.
-        const usableInSet = key => !blockedForAppPick(listeningMemory, key, { now: memoryNow, maxPenalty: SET_MAX_PENALTY });
+        const usableInSet = key => {
+          const song = findSong(key);
+          if (!song || blockedForAppPick(listeningMemory, key, { now: memoryNow, maxPenalty: SET_MAX_PENALTY })) return false;
+          if (!risks.has(key)) risks.set(key, predictSkipProbability({ song, songs: state.songs, songByKey: state.songByKey, observations: state.observations }).probability);
+          return risks.get(key) < DJ_SKIP_THRESHOLD;
+        };
+        const eligibleRanked = () => cachedRanking.eligibleRanked ||= ranked.filter(item => usableInSet(item.song.songKey || getSongKey(item.song)));
         let nextKey = !candidate ? nextFromSet(djSetRef.current, p.currentSongKey) : null;
-        if (nextKey && !usableInSet(nextKey)) { djSetRef.current = null; nextKey = null; }
+        if (nextKey) {
+          const setItem = ranked.find(item => (item.song.songKey || getSongKey(item.song)) === nextKey);
+          const betterSteeredPick = sessionSteer.state && setItem && ranked[0]?.score > setItem.score + 0.15;
+          if (!usableInSet(nextKey) || betterSteeredPick) { djSetRef.current = null; nextKey = null; }
+        }
         if (nextKey) {
           const song = findSong(nextKey);
           if (song && song.driveFileId) {
@@ -118,7 +139,7 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
 
         if (!candidate) {
           const count = 3 + Math.floor(Math.random() * 3);
-          const newSet = planNextSet({ source, ranked, count, rng: Math.random, recentArtists: playedRef.current.slice(0, -1).map(entry => entry.artist) });
+          const newSet = planNextSet({ source, ranked: eligibleRanked(), count, rng: Math.random, recentArtists: playedRef.current.slice(0, -1).map(entry => entry.artist) });
           if (newSet?.keys?.length) {
             djSetRef.current = newSet;
             const firstKey = nextFromSet(newSet, p.currentSongKey);
@@ -135,7 +156,7 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
 
         let choice = null;
         if (!candidate) {
-          choice = chooseDjCandidate(ranked, { history: p.djHistory });
+          choice = chooseDjCandidate(eligibleRanked(), { history: p.djHistory });
           if (choice) {
             candidate = choice.song;
             isFallback = Boolean(choice.fallback);

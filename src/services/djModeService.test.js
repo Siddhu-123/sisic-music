@@ -654,3 +654,26 @@ test('useAdaptiveDjMode plans outro transitions with zero skip history and respe
 });
 
 
+
+test('window probability follows completions, repeated early skips, and sparse track evidence', () => {
+  const history = (key, outcomes) => outcomes.flatMap(skipped => [
+    event('playback-start', key, 0), event(skipped ? 'user-skip' : 'playback-complete', key, skipped ? 10 : 180),
+  ]);
+  const completed = history('source', [false, false, false, false, true, false, false, false, false, true]);
+  const skipped = history('source', [true, true, true, true, true, false]);
+  const predict = playbackEvents => predictSkipProbability({ song: source, songs: [source], playbackEvents, positionSeconds: 0 });
+  assert.ok(predict(completed).probability < 0.3);
+  assert.ok(predict(skipped).probability >= 0.62);
+  assert.ok(predict(history('source', [true, true, true])).probability < 0.62);
+  const transitions = Array.from({ length: 6 }, () => [event('playback-start', 'source', 0), event('dj-transition', 'source', 10)]).flat();
+  assert.ok(predict(transitions).probability < 0.62);
+});
+
+test('DJ session steer derives from current session outcomes and changes candidate scores', async () => {
+  const { buildDjSessionSteer } = await import('./djModeService.js');
+  const { getSongEmbedding } = await import('./tasteEmbeddingService.js');
+  const byKey = new Map([[source.songKey, source]]);
+  const steer = buildDjSessionSteer([event('user-skip', 'source', 5)], byKey);
+  assert.ok(steer.score(getSongEmbedding(source)) < 0);
+  assert.equal(buildDjSessionSteer([], byKey).state, null);
+});

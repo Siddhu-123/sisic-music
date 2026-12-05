@@ -688,3 +688,13 @@ test('planNextSet set size: default 4, 3..5 from rng, exactly one candidate stil
   assert.equal(planNextSet({ ...base, ranked: [item(mk('only'))] }).keys.length, 1);
   assert.equal(planNextSet({ ...base, ranked: [item(mk('src'))] }), null);
 });
+
+test('set planning excludes candidates with high predicted early-skip probability', () => {
+  const source = { songKey: 'src', artist: 'A' };
+  const ranked = [
+    { song: { songKey: 'rejected', artist: 'B' }, contextualScore: 1, skipRisk: 0.8 },
+    { song: { songKey: 'accepted', artist: 'C' }, contextualScore: 0.5, skipRisk: 0.2 },
+  ];
+  assert.deepEqual(planNextSet({ source, ranked, count: 1, seed: 1 }).keys, ['accepted']);
+  assert.equal(planNextSet({ source, ranked: ranked.slice(0, 1), count: 1 }), null);
+});

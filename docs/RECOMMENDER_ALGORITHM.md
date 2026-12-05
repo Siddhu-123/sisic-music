@@ -200,27 +200,23 @@ Step 5 still mixes two scales: songs with vectors and songs without (F11).
 
 ## 7. DJ mode
 
-`useAdaptiveDjMode.js`, evaluated every 3 s while playing. It calls `buildListeningMemory` on each evaluation.
+`useAdaptiveDjMode.js` evaluates every 3 s. Candidate ranking, session steer and candidate risks are cached per source song and invalidated when their inputs change.
 
-### 7.1 Should the DJ act? (`predictSkipProbability`, `djModeService.js` line 138)
-It turns past listens into observations, then estimates the chance you skip in the next 18 s (`DJ_SKIP_HORIZON_SECONDS`) from:
-- this song's skip rate and its skip rate in this position window (weights 2.05 and 1.55)
-- this artist's skip rate (0.48), this genre's (0.26)
-- skips at this hour on this device (0.62)
-- −0.32 if fewer than 4 samples, and the probability is capped at 0.49 then
+### 7.1 Should the DJ act? (`predictSkipProbability`, `djModeService.js`)
+For the next 18 s window, count eligible track listens `n` and user skips `k`. Estimate the background window rate from other tracks as `(background skips + 0.5) / (background listens + 2.5)`, then estimate the track risk as `(k + background rate) / (n + 1)`. This uses one background prior observation; the track's own listens do not enter that prior. Fewer than four eligible track listens cap the result at 0.49. DJ transitions before 80% are censored; transitions at or after 80% count as completions. Seeks are excluded.
 
-If the probability is ≥ `DJ_SKIP_THRESHOLD` (0.62), the DJ plans a transition. The transition point (`chooseDjTransitionTime`, line 300) is `min(duration − fade, predicted skip point − fade)`, stepping back in 5 s steps to avoid recent buckets. **Not verified:** why the probability passes 0.62 for almost every song (F17).
+The previous sigmoid combined overlapping track, artist, genre and context rates as if they were independent evidence. The repeated contribution could inflate the result; a sigmoid alone does not calibrate those weights. The replacement is a smoothed empirical window rate, not a model validated against held-out listening data. At probability ≥ `DJ_SKIP_THRESHOLD` (0.62), the DJ plans an early transition; otherwise it uses the outro.
 
 ### 7.2 What to play? Three routes, in order
 1. **Continue the current DJ set** (`nextFromSet`, `djSetDirector.js` lines 246–256). A set is 3–5 songs planned ahead. If the current song is in the set, play the next one. If it is not, the set's first song is returned only when the current song is the set's `sourceKey` (fixes F1). A set is dropped when its next song fails `usableInSet` (`blockedForAppPick`, `useAdaptiveDjMode.js` line 71).
 2. **Plan a new set** (`planNextSet` → `planSet`, beam width 8):
-   - candidates = `rankDjCandidates` (`djModeService.js` line 264): `rankContextualSongs` over driveFileId songs, top 60, excluding the current song and `djHistory.candidateKeys` (last 6 DJ picks). Score = taste + 0.34 × transition score.
+   - candidates = `rankDjCandidates` (`djModeService.js`): `rankContextualSongs` over driveFileId songs, top 60, excluding the current song and `djHistory.candidateKeys` (last 6 DJ picks). Score = taste + 0.34 × transition score.
    - each step's gain = 0.7 × pair score + 0.3 × taste − penalties (same artist, tempo jump over 8 %, key distance over 1, energy jump) + an arc term (build–peak–cool).
    - pair score (`transitionPairScore`) = transition score − 0.5 without beat sync − 0.5 on a key clash. Without beat grids almost every pair scores 0, so taste decides the set (F12).
    - picks randomly among the top 3 beams (seeded).
 3. **Fallback** `chooseDjCandidate`: best acceptable transition (tempo within 8 BPM, compatible key), else the recommender's #1. Random among near ties (`DJ_NEAR_TIE_DELTA` 0.055, 55 % of the time, `DJ_RANDOMIZATION_BUDGET`), preferring songs not in the last 6 DJ picks.
 
-**Still open:** routes 1 and 2 do not check the skip prediction for the incoming song, do not apply the session steer, and skip the near-tie novelty check (F3). They do drop songs in listening-memory cooldown (`usableInSet`).
+Routes 1 and 2 reject incoming songs at or above the skip threshold and songs in listening-memory cooldown. Candidate ranking builds a session steer from current-session outcomes in metadata-vector space and blends it at 25%, as Up Next does. A continued set is dropped when a steered alternative ranks substantially higher. Set planning still does not use the fallback near-tie novelty check (F3).
 
 ### 7.3 Doing it
 `planDjTransition` (`PlaybackController.js` ~1168) preloads the candidate and tags it `_playbackSourceType: 'dj'`, `_pickedBy: 'dj'`. At the transition point, `insertAfter` puts it in the queue and logs `dj-transition` for the old song, then `playback-start` for the new one with `pickedBy: 'dj'`.
@@ -247,13 +243,13 @@ If the probability is ≥ `DJ_SKIP_THRESHOLD` (0.62), the DJ plans a transition.
 Each skip weight is multiplied by 1.25 when the song was an app pick (`APP_PICKERS`).
 
 Used by:
-- **Session steer** (`createSessionSteer`, used at `contextualRecommendationService.js` ~753): a direction vector per session. Positive outcomes pull toward the song (α 0.25), negative push away (β 0.35), older steps decay by 0.9. Up Next uses it (§6 step 6). The DJ does not.
+- **Session steer** (`createSessionSteer`, used at `contextualRecommendationService.js` ~753): a direction vector per session. Positive outcomes pull toward the song (α 0.25), negative push away (β 0.35), older steps decay by 0.9. Up Next and DJ candidate ranking use it (§6 step 6 and §7.2).
 - **Affinities** (`computeAffinities`, 21-day half-life): Explore and `mixEngine`.
 - Pair transition stats and exploration (`mixEngine`).
 
 **Two weight tables (F13):** the track record in §3.1 and `outcomeWeight` here weigh the same events differently (for example a flat −1 skip versus position-based skips). Both are still used. **Partly fixed:** the app-pick start is now 0 in both.
 
-**Not wired:** `predictSkip`, `registerSkipPredictor`, `queueReplaceSignals`, `buildSkipTrainingRows` have no callers outside tests (F16). Checked by grep 2026-12-05.
+**Skip model wiring:** `personalRanker.js` builds training rows and registers a fitted predictor; contextual recommendations call `predictSkip`. `queueReplaceSignals` has no production caller. The DJ uses its window-based predictor instead of adding the separate model to its score (F16).
 
 ---
 
@@ -286,7 +282,7 @@ Severity: **H** = visibly wrong picks now; **M** = weakens memory; **L** = clean
 |---|---|---|---|---|
 | F1 | H | DJ restarts a set you left (the loop) | **Fixed** | `djSetDirector.js` `nextFromSet` 246–256, `sourceKey` |
 | F2 | H | App-started songs inherit the queue's `sourceType`, so a DJ pick could count as a search play | **Partly fixed** | DJ and autoplay picks now carry their own `_playbackSourceType` (`PlaybackController.js` 947, 1091, 1168). The queue-source fallback remains at `PlaybackController.js` 290. Learning now gives +0.8 only to `pickedBy` user (`behaviourLearning.js` 30+) |
-| F3 | H | DJ set route ignores skip prediction, session steer, near-tie novelty | **Partly fixed** | Set route now drops songs in cooldown (`useAdaptiveDjMode.js` 71). Skip prediction, steer and novelty not applied to set songs (`useAdaptiveDjMode.js` 48 uses it only for the current song) |
+| F3 | H | DJ set route ignores skip prediction, session steer, near-tie novelty | **Partly fixed** | Set routes filter skip risk and cooldown and use session steer; set planning still lacks the fallback near-tie novelty check (§7.2) |
 | F4 | H | Up Next only considers the first 80 library songs | **Fixed** | `contextualRecommendationService.js` 694, 809 (top 300 by cheap score) |
 | F5 | M | Skip memory is one timestamp: no count, no how-early | **Partly fixed** | Memory counts skips and position (`listeningMemory.js`, §4). The taste track record and `lastSkippedAtByKey` (line 281) still use a flat −1 and a timestamp |
 | F6 | M | A start counts as positive even when the app started it | **Fixed** | `addEventToTrack` gives app starts 0 (`contextualRecommendationService.js` ~120–156) |
@@ -299,8 +295,8 @@ Severity: **H** = visibly wrong picks now; **M** = weakens memory; **L** = clean
 | F13 | M | Two weight tables can disagree about the same event | **Partly fixed** | The app-pick start is 0 in both (§8). The track record and `outcomeWeight` still differ for skips |
 | F14 | L | Same song in another language or version counts as separate songs | **Still open** | `songKey` |
 | F15 | L | `contextVectors` are built but only shown, never used for picking | **Still open** | §3.3 |
-| F16 | L | Skip model code is never called | **Still open** | `behaviourLearning.js`, §8 |
-| F17 | L | Why the DJ skip probability passes 0.62 for almost every song is unexplained | **Not verified** | §7.1 |
+| F16 | L | Skip model code is never called | **Partly fixed** | The personal ranker trains and registers it and contextual ranking calls it; `queueReplaceSignals` remains unused (§8). DJ uses its own window predictor |
+| F17 | L | DJ skip probability is inflated by overlapping weighted rates | **Fixed** | Smoothed window rate with a background prior and sparse-track cap (§7.1); held-out calibration remains unverified |
 | F18 | M | The DJ logs `dj-transition` (not `playback-complete`) when it fades out near the end, so songs got no completion credit | **Fixed** | `isCompletion` in `listeningMemory.js`: `dj-transition` at ≥ 80 % counts as a completion in memory, `outcomeWeight` and `addEventToTrack` |
 
 ---
@@ -315,5 +311,7 @@ Severity: **H** = visibly wrong picks now; **M** = weakens memory; **L** = clean
 ---
 
 ## 12. Changelog
+
+- **2026-12-06.** Replaced the DJ skip heuristic with a smoothed window estimate; applied incoming skip risk and session steer to set routes; cached DJ ranking; corrected the skip-model wiring description (F3, F16, F17).
 
 - **2026-12-05.** Rewrote for the listening-memory pipeline: `listeningMemory.js` and `memoryView.js`; provenance (`pickedBy`, `startedBy`); `outcomeWeight` gating on user picks; `contextualRecommendationService.js` (Up Next pool 300, memory penalty, app-start track record); DJ `usableInSet` and set-route changes; Drive log batching and compaction (`playbackLogSync.js`); real-listen `playCount`; Explore caching (`exploreCache.js`). F-table re-checked against code. Added "What the site shows". Historical case study kept and marked. Branch `wip/docs2`, commit ba5883c base.

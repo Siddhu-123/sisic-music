@@ -135,6 +135,7 @@ function meanUnit(vectors) {
   return unit(mean);
 }
 
+// Unused by the application: retained for future queue-replacement training.
 export function queueReplaceSignals(events = [], vectorOf = () => null) {
   const signals = [];
   for (const replacement of events) {
@@ -320,6 +321,8 @@ export function pickWithExploration(ranked = [], { epsilon = 0.1, rng = Math.ran
   return ranked[0];
 }
 
+// The personal ranker trains and registers this model for contextual recommendations.
+// DJ window predictions use predictSkipProbability instead.
 export const SKIP_MODEL_FEATURES = Object.freeze([
   'affinity', 'steerScore', 'transitionPenalty', 'hourOfDay', 'sourceType', 'positionInQueue',
 ]);
