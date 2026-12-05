@@ -560,6 +560,25 @@ export async function updateSongMetadataInDb(songKey, updates = {}) {
   return await db.songs.get(song.id);
 }
 
+function songNeedsDbUpdate(previous, merged) {
+  if (!previous) return true;
+  for (const field of LEGACY_AUDIO_FIELDS) {
+    if (field in previous) return true;
+  }
+  for (const [key, nextVal] of Object.entries(merged)) {
+    const prevVal = previous[key];
+    if (prevVal === nextVal) continue;
+    if (prevVal == null && nextVal == null) continue;
+    if ((prevVal == null || prevVal === '') && (nextVal == null || nextVal === '')) continue;
+    if (Array.isArray(nextVal) && nextVal.length === 0 && (prevVal == null || (Array.isArray(prevVal) && prevVal.length === 0))) continue;
+    if ((key === 'playCount' || key === 'djMetadataVersion') && (prevVal == null || prevVal === 0) && (nextVal == null || nextVal === 0)) continue;
+    if (key === 'dateAdded' && prevVal == null) return true;
+    if (typeof prevVal === 'object' && typeof nextVal === 'object' && JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue;
+    return true;
+  }
+  return false;
+}
+
 export async function addSongToPlaylist(songInput, playlistName, source = 'sisic') {
   const song = normalizeSongInput(songInput);
   const cleanName = String(playlistName || '').trim();
@@ -569,13 +588,14 @@ export async function addSongToPlaylist(songInput, playlistName, source = 'sisic
     await clearPlaylistDeleteTombstones(db, playlistKey);
     const previous = await db.songs.where('songKey').equals(song.songKey).first();
     const merged = bestSongMerge(previous, song);
+    const shouldWriteSong = !previous || songNeedsDbUpdate(previous, merged);
     if (previous) {
-      await db.songs.update(previous.id, merged);
+      if (shouldWriteSong) await db.songs.update(previous.id, merged);
     } else {
       await db.songs.add(merged);
     }
     await putPlaylistMembership(db, cleanName, song.songKey, source);
-    return await db.songs.where('songKey').equals(song.songKey).first();
+    return shouldWriteSong ? await db.songs.where('songKey').equals(song.songKey).first() : previous;
   }));
 }
 
@@ -818,6 +838,7 @@ export async function syncDownloadJobsToDb(jobs = [], { replaceSnapshot = false 
 const EMPTY_STRINGS = [];
 const TRACK_COLLATOR = new Intl.Collator();
 const songRowIdentityCache = new WeakMap();
+const snapshotMembershipCache = new WeakMap();
 
 function sameStringArray(a, b) {
   if (a === b) return true;
@@ -826,6 +847,191 @@ function sameStringArray(a, b) {
     if (a[index] !== b[index]) return false;
   }
   return true;
+}
+
+function applyPlaylistNamesToSong(base, playlistKeys, playlistByKey) {
+  if (!playlistKeys || playlistKeys.length === 0) return base;
+  const playlistNames = playlistKeys.map(key => playlistByKey.get(key)?.name).filter(Boolean);
+  const playlists = playlistNames.length ? playlistNames : EMPTY_STRINGS;
+  return {
+    ...base,
+    playlistKeys,
+    playlists,
+    playlistName: playlists[0] || '',
+  };
+}
+
+function collectPlaylistLinks(links, firstSongByKey) {
+  const linksBySong = new Map();
+  const countsByPlaylist = new Map();
+  const countedLinks = new Set();
+  for (const link of links) {
+    let list = linksBySong.get(link.songKey);
+    if (!list) {
+      list = [];
+      linksBySong.set(link.songKey, list);
+    }
+    list.push(link.playlistKey);
+    const linkId = `${link.playlistKey}|||${link.songKey}`;
+    const linkedSong = firstSongByKey.get(link.songKey);
+    if (linkedSong && !linkedSong.isDeleted && !linkedSong.isDuplicate && !countedLinks.has(linkId)) {
+      countedLinks.add(linkId);
+      countsByPlaylist.set(link.playlistKey, (countsByPlaylist.get(link.playlistKey) || 0) + 1);
+    }
+  }
+  return { linksBySong, countsByPlaylist };
+}
+
+function buildSortedPlaylists(playlistsRaw, countsByPlaylist) {
+  return playlistsRaw
+    .map(pl => ({ ...pl, count: countsByPlaylist.get(pl.playlistKey) || 0 }))
+    .sort((a, b) => TRACK_COLLATOR.compare(a.name || '', b.name || ''));
+}
+
+function samePlaylistCounts(a, b) {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [key, value] of a) {
+    if (b.get(key) !== value) return false;
+  }
+  return true;
+}
+
+export function updateLibraryPlaylistMembership(prevState, {
+  metadataSongs = EMPTY_ROWS,
+  playlistsRaw = EMPTY_ROWS,
+  links = EMPTY_ROWS,
+} = {}) {
+  if (!prevState || prevState.metadataSongs !== metadataSongs) {
+    const songIndicesByKey = new Map();
+    const firstSongByKey = new Map();
+    for (let index = 0; index < metadataSongs.length; index += 1) {
+      const song = metadataSongs[index];
+      const key = song?.songKey;
+      if (!key) continue;
+      if (!firstSongByKey.has(key)) firstSongByKey.set(key, song);
+      const existing = songIndicesByKey.get(key);
+      if (existing === undefined) {
+        songIndicesByKey.set(key, index);
+      } else if (typeof existing === 'number') {
+        songIndicesByKey.set(key, [existing, index]);
+      } else {
+        existing.push(index);
+      }
+    }
+    const playlistByKey = new Map(playlistsRaw.map(pl => [pl.playlistKey, pl]));
+    const { linksBySong, countsByPlaylist } = collectPlaylistLinks(links, firstSongByKey);
+    const songs = new Array(metadataSongs.length);
+    for (let index = 0; index < metadataSongs.length; index += 1) {
+      const base = metadataSongs[index];
+      songs[index] = applyPlaylistNamesToSong(base, linksBySong.get(base?.songKey), playlistByKey);
+    }
+    const playlists = buildSortedPlaylists(playlistsRaw, countsByPlaylist);
+    return {
+      metadataSongs,
+      songIndicesByKey,
+      firstSongByKey,
+      playlistsRaw,
+      playlistByKey,
+      links,
+      linksBySong,
+      countsByPlaylist,
+      songs,
+      playlists,
+    };
+  }
+
+  if (prevState.playlistsRaw === playlistsRaw && prevState.links === links) {
+    return prevState;
+  }
+
+  let nextPlaylistByKey = prevState.playlistByKey;
+  let changedPlaylistNameKeys = null;
+  if (playlistsRaw !== prevState.playlistsRaw) {
+    nextPlaylistByKey = new Map(playlistsRaw.map(pl => [pl.playlistKey, pl]));
+    const changed = new Set();
+    for (const [key, prevPlaylist] of prevState.playlistByKey) {
+      if (nextPlaylistByKey.get(key)?.name !== prevPlaylist?.name) changed.add(key);
+    }
+    for (const [key, nextPlaylist] of nextPlaylistByKey) {
+      if (prevState.playlistByKey.get(key)?.name !== nextPlaylist?.name) changed.add(key);
+    }
+    if (changed.size > 0) changedPlaylistNameKeys = changed;
+  }
+
+  let nextLinksBySong = prevState.linksBySong;
+  let nextCountsByPlaylist = prevState.countsByPlaylist;
+  let nextSongs = prevState.songs;
+
+  if (links === prevState.links) {
+    if (changedPlaylistNameKeys) {
+      let nextSongsCopy = null;
+      for (const [songKey, pKeys] of prevState.linksBySong) {
+        if (!pKeys.some(key => changedPlaylistNameKeys.has(key))) continue;
+        const indices = prevState.songIndicesByKey.get(songKey);
+        if (indices === undefined) continue;
+        if (!nextSongsCopy) nextSongsCopy = prevState.songs.slice();
+        if (typeof indices === 'number') {
+          nextSongsCopy[indices] = applyPlaylistNamesToSong(metadataSongs[indices], pKeys, nextPlaylistByKey);
+        } else {
+          for (const idx of indices) {
+            nextSongsCopy[idx] = applyPlaylistNamesToSong(metadataSongs[idx], pKeys, nextPlaylistByKey);
+          }
+        }
+      }
+      if (nextSongsCopy) nextSongs = nextSongsCopy;
+    }
+  } else {
+    ({ linksBySong: nextLinksBySong, countsByPlaylist: nextCountsByPlaylist } = collectPlaylistLinks(links, prevState.firstSongByKey));
+    let nextSongsCopy = null;
+    const setSongForKey = (songKey, pKeys) => {
+      const indices = prevState.songIndicesByKey.get(songKey);
+      if (indices === undefined) return;
+      if (!nextSongsCopy) nextSongsCopy = prevState.songs.slice();
+      if (typeof indices === 'number') {
+        nextSongsCopy[indices] = applyPlaylistNamesToSong(metadataSongs[indices], pKeys, nextPlaylistByKey);
+      } else {
+        for (const idx of indices) {
+          nextSongsCopy[idx] = applyPlaylistNamesToSong(metadataSongs[idx], pKeys, nextPlaylistByKey);
+        }
+      }
+    };
+
+    for (const [songKey, nextKeys] of nextLinksBySong) {
+      const prevKeys = prevState.linksBySong.get(songKey);
+      if (prevKeys && sameStringArray(prevKeys, nextKeys)) {
+        nextLinksBySong.set(songKey, prevKeys);
+        if (changedPlaylistNameKeys && prevKeys.some(key => changedPlaylistNameKeys.has(key))) {
+          setSongForKey(songKey, prevKeys);
+        }
+      } else {
+        setSongForKey(songKey, nextKeys);
+      }
+    }
+
+    for (const songKey of prevState.linksBySong.keys()) {
+      if (!nextLinksBySong.has(songKey)) {
+        setSongForKey(songKey, EMPTY_STRINGS);
+      }
+    }
+
+    if (nextSongsCopy) nextSongs = nextSongsCopy;
+  }
+
+  const nextPlaylists = (playlistsRaw === prevState.playlistsRaw && samePlaylistCounts(prevState.countsByPlaylist, nextCountsByPlaylist))
+    ? prevState.playlists
+    : buildSortedPlaylists(playlistsRaw, nextCountsByPlaylist);
+
+  return {
+    ...prevState,
+    playlistsRaw,
+    playlistByKey: nextPlaylistByKey,
+    links,
+    linksBySong: nextLinksBySong,
+    countsByPlaylist: nextCountsByPlaylist,
+    songs: nextSongs,
+    playlists: nextPlaylists,
+  };
 }
 
 export function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows, { alreadySorted = false, identityKey = null } = {}) {
@@ -940,6 +1146,7 @@ export function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddi
 }
 
 const EMPTY_ROWS = [];
+const EMPTY_SNAPSHOT_ROWS = { songs: EMPTY_ROWS, playlists: EMPTY_ROWS };
 function useLibraryTable(tableName) {
   return useLiveQuery(async () => {
     try { return { rows: await db.table(tableName).toArray(), error: '' }; }
@@ -961,32 +1168,37 @@ export function useLibrarySnapshot() {
   const events = useLibraryTable('playbackEvents');
   // Sort raw songs only when the songs table changes; playlist/job/embedding writes skip O(N log N) collation.
   const sortedSongsRaw = useMemo(
-    () => [...(songs?.rows || EMPTY_ROWS)].sort((a, b) => TRACK_COLLATOR.compare(a.track || '', b.track || '')),
+    () => (songs?.rows?.length
+      ? [...songs.rows].sort((a, b) => TRACK_COLLATOR.compare(a.track || '', b.track || ''))
+      : EMPTY_ROWS),
     [songs],
   );
   // Playlist-independent song rows stay referentially identical across Like/playlist writes.
   const metadataSongs = useMemo(
-    () => buildLibraryRows(
-      sortedSongsRaw,
-      EMPTY_ROWS,
-      EMPTY_ROWS,
-      jobs?.rows || EMPTY_ROWS,
-      embeddings?.rows || EMPTY_ROWS,
-      { alreadySorted: true },
-    ).songs,
-    [sortedSongsRaw, jobs, embeddings],
+    () => (songs && jobs && embeddings
+      ? buildLibraryRows(
+        sortedSongsRaw,
+        EMPTY_ROWS,
+        EMPTY_ROWS,
+        jobs.rows || EMPTY_ROWS,
+        embeddings.rows || EMPTY_ROWS,
+        { alreadySorted: true, identityKey: sortedSongsRaw },
+      ).songs
+      : EMPTY_ROWS),
+    [songs, sortedSongsRaw, jobs, embeddings],
   );
-  const rows = useMemo(
-    () => buildLibraryRows(
-      sortedSongsRaw,
-      playlists?.rows || EMPTY_ROWS,
-      links?.rows || EMPTY_ROWS,
-      jobs?.rows || EMPTY_ROWS,
-      embeddings?.rows || EMPTY_ROWS,
-      { alreadySorted: true, identityKey: sortedSongsRaw },
-    ),
-    [sortedSongsRaw, playlists, links, jobs, embeddings],
-  );
+  // Update playlist membership incrementally by songKey so playlistSongs/Like writes keep object identity for unchanged songs.
+  const rows = useMemo(() => {
+    if (!songs || !playlists || !links) return EMPTY_SNAPSHOT_ROWS;
+    const prevState = snapshotMembershipCache.get(metadataSongs);
+    const nextState = updateLibraryPlaylistMembership(prevState, {
+      metadataSongs,
+      playlistsRaw: playlists.rows || EMPTY_ROWS,
+      links: links.rows || EMPTY_ROWS,
+    });
+    snapshotMembershipCache.set(metadataSongs, nextState);
+    return { songs: nextState.songs, playlists: nextState.playlists };
+  }, [songs, metadataSongs, playlists, links]);
   const importRows = useMemo(() => newestFirst(imports?.rows || EMPTY_ROWS), [imports]);
   const embeddingRows = useMemo(() => newestFirst(embeddingJobs?.rows || EMPTY_ROWS), [embeddingJobs]);
   const outboxRows = useMemo(() => newestFirst(outbox?.rows || EMPTY_ROWS), [outbox]);
