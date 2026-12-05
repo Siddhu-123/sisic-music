@@ -10,16 +10,16 @@
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-radius: 19px;
+  border-radius:var(--radius-lg);
   container-type: inline-size;
-  background: #000;
+  background: var(--c-black);
   box-shadow: none;
   transition: none;
   isolation: isolate;
 }
 
 .song-card.song-card--group25:hover,
-.song-card.song-card--group25.song-card--active { background: #000; box-shadow: none; transform: none; }
+.song-card.song-card--group25.song-card--active { background: var(--c-black); box-shadow: none; transform: none; }
 .song-card.song-card--group25.song-card--prototype-hidden { visibility: hidden; }
 
 .song-card.song-card--group25 .song-card__primary {
@@ -32,14 +32,14 @@
   overflow: hidden;
   border: 0;
   border-radius: inherit;
-  color: #fff;
-  background: #000;
+  color: var(--c-white);
+  background: var(--c-black);
 }
 
 .content-rail > .song-card.song-card--group25 { min-height: 0; }
 .content-rail > .song-card.song-card--group25 .song-card__primary { min-height: 0; }
 
-.tile-face{position:absolute;inset:0;overflow:hidden;border-radius:inherit;background:#fff;font-family:Inter,system-ui,sans-serif;text-align:left}
+.tile-face{position:absolute;inset:0;overflow:hidden;border-radius:inherit;background:var(--c-white);font-family:Inter,system-ui,sans-serif;text-align:left}
 .tile-face__backdrop,.tile-face__layer{position:absolute;inset:0;border-radius:inherit}
 .tile-face__layer{overflow:hidden}
 /* Any aspect ratio: a square box as tall as the tile, so the image's short side equals the tile's long side and cover never leaves bars. */
@@ -48,16 +48,16 @@
 /* Figma progressive layer blur 12.1 from (167,264.5) to (275.5,41.5) in tile space = 26deg, 31.7% -> 88.9%.
    Each step fades in over the one below; a lower step drops out only once the step above is fully in,
    so the blurred edges of the top steps reveal the white card fill (Figma's light rim at the top-right). */
-.tile-face__layer--0{-webkit-mask-image:linear-gradient(26deg,#000 50.7%,transparent 60%);mask-image:linear-gradient(26deg,#000 50.7%,transparent 60%)}
-.tile-face__layer--1{filter:blur(.6667cqw);-webkit-mask-image:linear-gradient(26deg,transparent 31.7%,#000 50.7%,#000 69.9%,transparent 79%);mask-image:linear-gradient(26deg,transparent 31.7%,#000 50.7%,#000 69.9%,transparent 79%)}
-.tile-face__layer--2{filter:blur(1.3333cqw);-webkit-mask-image:linear-gradient(26deg,transparent 50.7%,#000 69.9%,#000 88.9%,transparent 95%);mask-image:linear-gradient(26deg,transparent 50.7%,#000 69.9%,#000 88.9%,transparent 95%)}
-.tile-face__layer--3{filter:blur(2.0167cqw);-webkit-mask-image:linear-gradient(26deg,transparent 69.9%,#000 88.9%);mask-image:linear-gradient(26deg,transparent 69.9%,#000 88.9%)}
+.tile-face__layer--0{-webkit-mask-image:linear-gradient(26deg,var(--c-black) 50.7%,transparent 60%);mask-image:linear-gradient(26deg,var(--c-black) 50.7%,transparent 60%)}
+.tile-face__layer--1{-webkit-mask-image:linear-gradient(26deg,transparent 31.7%,var(--c-black) 50.7%,var(--c-black) 69.9%,transparent 79%);mask-image:linear-gradient(26deg,transparent 31.7%,var(--c-black) 50.7%,var(--c-black) 69.9%,transparent 79%)}
+.tile-face__layer--2{-webkit-mask-image:linear-gradient(26deg,transparent 50.7%,var(--c-black) 69.9%,var(--c-black) 88.9%,transparent 95%);mask-image:linear-gradient(26deg,transparent 50.7%,var(--c-black) 69.9%,var(--c-black) 88.9%,transparent 95%)}
+.tile-face__layer--3{-webkit-mask-image:linear-gradient(26deg,transparent 69.9%,var(--c-black) 88.9%);mask-image:linear-gradient(26deg,transparent 69.9%,var(--c-black) 88.9%)}
 .tile-face__cover{position:absolute;left:7.6667cqw;top:8.3333cqw;width:84.6667cqw;height:80.3333cqw;overflow:hidden;border-radius:3cqw;opacity:.9;background:rgba(255,255,255,.1)}
 .tile-face__cover-img{position:absolute;left:-13.6667cqw;top:-8.3333cqw;width:112cqw!important;height:112cqw!important;max-width:none;object-fit:cover;aspect-ratio:auto!important}
 /* Glass name box: Figma 177x55 at (13,268), radius 10; hairline rim brightest on the left and upper-right edges. */
 .tile-face__meta{position:absolute;z-index:2;left:4.3333cqw;top:89.3333cqw;width:59cqw;height:18.3333cqw;overflow:hidden;border-radius:3.3333cqw;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.02));-webkit-backdrop-filter:blur(3px) saturate(1.4);backdrop-filter:blur(3px) saturate(1.4)}
-.tile-face__meta-bg{position:absolute;inset:0;padding:1px;border-radius:inherit;pointer-events:none;background:conic-gradient(rgba(255,255,255,.1),rgba(255,255,255,.14) 50deg,rgba(255,255,255,.52) 76deg,rgba(255,255,255,.42) 92deg,rgba(255,255,255,.1) 108deg,rgba(255,255,255,.08) 245deg,rgba(255,255,255,.42) 262deg,rgba(255,255,255,.52) 280deg,rgba(255,255,255,.1) 300deg,rgba(255,255,255,.1));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:exclude}
-.tile-face__title,.tile-face__artist{position:relative;margin:0;padding:0;color:#fff;font-weight:400;line-height:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:49.6667cqw;text-shadow:none}
+.tile-face__meta-bg{position:absolute;inset:0;padding:1px;border-radius:inherit;pointer-events:none;background:conic-gradient(rgba(255,255,255,.1),rgba(255,255,255,.14) 50deg,rgba(255,255,255,.52) 76deg,rgba(255,255,255,.42) 92deg,rgba(255,255,255,.1) 108deg,rgba(255,255,255,.08) 245deg,rgba(255,255,255,.42) 262deg,rgba(255,255,255,.52) 280deg,rgba(255,255,255,.1) 300deg,rgba(255,255,255,.1));-webkit-mask:linear-gradient(var(--c-black) 0 0) content-box,linear-gradient(var(--c-black) 0 0);-webkit-mask-composite:xor;mask:linear-gradient(var(--c-black) 0 0) content-box,linear-gradient(var(--c-black) 0 0);mask-composite:exclude}
+.tile-face__title,.tile-face__artist{position:relative;margin:0;padding:0;color:var(--c-white);font-weight:var(--fw-regular);line-height:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:49.6667cqw;text-shadow:none}
 .tile-face__title{margin:1.6667cqw 0 0 6.3333cqw;font-size:6.6667cqw}
 .tile-face__artist{margin-left:6.3333cqw;font-size:4cqw}
 .tile-face__status{position:absolute;z-index:2;right:8.3333cqw;bottom:5.3333cqw;max-width:28cqw;margin:0;color:rgba(255,255,255,.92);font-size:4cqw;line-height:1;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -85,9 +85,9 @@
   width: 300px;
   height: 336px;
   overflow: hidden;
-  border-radius: 19px;
+  border-radius:var(--radius-lg);
   container-type: inline-size;
-  background: #000;
+  background: var(--c-black);
   box-shadow: 0 17px 42px rgba(0,0,0,.38);
   cursor: pointer;
   pointer-events: auto;
@@ -112,12 +112,10 @@
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-radius: 11px;
-  color: #fff;
+  border-radius:var(--radius-sm);
+  color: var(--c-white);
   background-color: rgba(255,255,255,.12);
   background-image: linear-gradient(160deg, rgba(255,255,255,.14), rgba(255,255,255,0) 60%);
-  -webkit-backdrop-filter: blur(16px) saturate(1.6);
-  backdrop-filter: blur(16px) saturate(1.6);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 6px 16px rgba(0,0,0,.18);
   cursor: pointer;
   pointer-events: auto;
@@ -133,9 +131,9 @@
   border-radius: inherit;
   pointer-events: none;
   background: linear-gradient(90deg, rgba(255,255,255,.48), rgba(255,255,255,.1) 14px, rgba(255,255,255,.1) calc(100% - 14px), rgba(255,255,255,.4));
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask: linear-gradient(var(--c-black) 0 0) content-box, linear-gradient(var(--c-black) 0 0);
   -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask: linear-gradient(var(--c-black) 0 0) content-box, linear-gradient(var(--c-black) 0 0);
   mask-composite: exclude;
 }
 .song-prototype-action__icon { position: relative; display: grid; flex: 0 0 45px; width: 45px; height: 45px; place-items: center; }
@@ -155,9 +153,9 @@
   max-width: 0;
   margin-left: -3px;
   padding-right: 0;
-  color: #fff;
-  font-size: 20px;
-  font-weight: 600;
+  color: var(--c-white);
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-semibold);
   line-height: 45px;
   white-space: nowrap;
   opacity: 0;
@@ -214,7 +212,7 @@
   .song-prototype-scrim { transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
 
-.playlist-tile{cursor:pointer;font:inherit;text-align:left;color:#fff}
-.playlist-tile:focus-visible{outline:2px solid #fff;outline-offset:3px}
+.playlist-tile{cursor:pointer;font:inherit;text-align:left;color:var(--c-white)}
+.playlist-tile:focus-visible{outline:2px solid var(--c-white);outline-offset:3px}
 .playlist-tile__mosaic{position:absolute;inset:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
 .playlist-tile__mosaic-img{display:block;width:100%!important;height:100%!important;object-fit:cover}
