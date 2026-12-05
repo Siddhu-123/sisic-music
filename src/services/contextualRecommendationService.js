@@ -20,7 +20,7 @@ import {
   predictSkip,
   transitionPenalty,
 } from './behaviourLearning.js';
-import { buildListeningMemory, isCompletion, isCoolingDown, memoryPenalty, recentlyStartedKeys } from './listeningMemory.js';
+import { buildListeningMemory, exposurePenalty, isCompletion, isCoolingDown, memoryPenalty, recentlyStartedKeys } from './listeningMemory.js';
 import { GEMMA2_MODEL } from './gemmaVectors.js';
 import {
   DEFAULT_FULL_SCAN_THRESHOLD,
@@ -465,6 +465,7 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
     negativeVector: normaliseVector(negativeAccumulator),
     recentVector: normaliseVector(recentAccumulator),
     sessions,
+    playbackEvents,
     sessionCount: sessions.length,
     positiveSignalCount,
     negativeSignalCount,
@@ -713,7 +714,8 @@ export function rankContextualSongs(songs = [], options = {}) {
     : 0;
   // Short-term memory of what the user rejected recently (replaces the flat 7-day skip penalty).
   const memory = options.listeningMemory
-    || (profile?.sessions?.length ? buildListeningMemory(profile.sessions.flatMap(session => session.events || []), { now }) : null);
+    || (profile?.playbackEvents ? buildListeningMemory(profile.playbackEvents, { now })
+      : profile?.sessions?.length ? buildListeningMemory(profile.sessions.flatMap(session => session.events || []), { now }) : null);
   const appPick = options.appPick !== false;
   // Stale sessions hand their weight back to long-term taste instead of
   // steering today's picks with what was played weeks ago.
@@ -791,6 +793,7 @@ export function rankContextualSongs(songs = [], options = {}) {
       const features = extracted.features;
       let score = 0;
       for (let i = 0; i < weights.length; i++) score += weights[i] * (features[i] || 0);
+      if (appPick && memory) score -= exposurePenalty(memory, extracted.key);
       if (useCollab) {
         score += collabWeight * scoreCooccurrenceCandidate(collabGraph, collabAnchorKeys, extracted.key);
       }

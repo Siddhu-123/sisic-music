@@ -130,12 +130,19 @@ Events are grouped into sessions by `sessionId`, or by a gap of more than 20 min
 | `MAX_PENALTY` | 0.6 | the largest penalty any song can get |
 | `FORGIVENESS` | 0.25 | a completed or liked song's penalty is multiplied by this |
 | `FADING_PENALTY_MIN` | 0.05 | below this a penalty is treated as gone |
+| `EXPOSURE_HALF_LIFE_MS` | 12 h | unplayed suggestions halve in weight every 12 h |
+| `EXPOSURE_WINDOW_MS` | 48 h | only recent suggestions count |
+| `EXPOSURE_DEDUPE_MS` | 10 min | repeated suggestions for a song on the same surface count once |
+| `EXPOSURE_MAX_PENALTY` | 0.12 | maximum suggestion penalty |
+| `EXPOSURE_PENALTY_SCALE` | 1.5 | suggestion penalty = maximum × (1 − exp(−exposure score / 1.5)) |
 
 **Who picked the song** (`resolvePicker`, line 32): uses `pickedBy`; for older events it falls back to `startedBy`, `sourceType`.
 
 **Cooldown rule:** the penalty for a song is built from its skips. An early skip of an **app pick** (`APP_PICKERS`: autoplay, dj, radio) within 6 h, with at least 2 such skips, starts a cooldown. The cooldown runs 6 h from the latest early skip (`until = lastEarly.time + COOLDOWN_MS`). It ends early if a later user pick of the song is recorded (`_lastForgiveSeq`). A later **like** does not end it (code check: the like path does not set `_lastForgiveSeq`).
 
 **Completion** (`isCompletion`, line 48): `playback-complete`, or a `dj-transition` past 80 %. A completion forgives the song (×0.25 penalty).
+
+**Suggestion exposure:** each shown song adds a decaying weight unless the same surface showed it within 10 minutes. A later start, like or completion clears its accumulated exposure. The capped penalty applies only to app picks and never blocks a song.
 
 **Never a ban:** the penalty always fades. `memoryPenalty` (line 169) feeds the ranker. Cooldown only blocks app picks: `blockedForAppPick` (line 186) is used by Up Next (`appPick` default true in `rankContextualSongs`) and by the DJ set route (`maxPenalty` 0.35, `SET_MAX_PENALTY` in `useAdaptiveDjMode.js` line 25).
 
@@ -164,6 +171,7 @@ score = tasteAffinity     × tasteWeight            // cosine to best-fitting in
       + 0.035 (0.05 with no signal) if never played // discovery
       − recencyPenalty                             // 0.26 fading to 0 over 14 days since last played
       − memoryPenalty                              // listening memory (§4), all picks
+      − exposurePenalty                            // unplayed suggestions (§4), app picks only
       + 0.2 × sessionSteer score                   // only if a steer is passed
 ```
 
@@ -291,7 +299,7 @@ Severity: **H** = visibly wrong picks now; **M** = weakens memory; **L** = clean
 | F5 | M | Skip memory is one timestamp: no count, no how-early | **Partly fixed** | Memory counts skips and position (`listeningMemory.js`, §4). The taste track record and `lastSkippedAtByKey` (line 281) still use a flat −1 and a timestamp |
 | F6 | M | A start counts as positive even when the app started it | **Fixed** | `addEventToTrack` gives app starts 0 (`contextualRecommendationService.js` ~120–156) |
 | F7 | M | `playCount` increments at start, even for a 2 s listen | **Fixed** | `App.jsx` ~1492–1507, real listen only (`REAL_LISTEN_SECONDS` 30 s or 50 %) |
-| F8 | M | No memory of "already suggested today" | **Still open** | `recommendation-shown` is logged (`App.jsx` ~1629) but nothing reads it for ranking (only `ExploreView.jsx` line 88 filters it out) |
+| F8 | M | No memory of "already suggested today" | **Fixed** | Listening memory reads shown events and applies a decaying, capped penalty to app picks (§4–5). |
 | F9 | M | "Don't repeat" list resets on reload | **Partly fixed** | Up Next uses the event log, 3 h (`recentlyStartedKeys`, `listeningMemory.js` 174). `countedPlaybackRef` (`App.jsx` 512) is still in-memory. DJ history is still the last 6 picks |
 | F10 | M | Drive log loses events and fields, so other devices learn less | **Partly fixed** | Batched and serialized writer (`playbackLogSync.js`); schema v2; cap 2000 (was 200); old events compacted into `dailySummaries`. Summary-derived synthetic events lack `pickedBy` and `sourceType`. Whether new devices learn enough is **not verified** |
 | F11 | M | Songs with no vector are invisible to "sounds like" terms; Up Next mixes two scales | **Still open** | §3.3, §6 step 5 |
@@ -315,5 +323,7 @@ Severity: **H** = visibly wrong picks now; **M** = weakens memory; **L** = clean
 ---
 
 ## 12. Changelog
+
+- **2026-12-06.** Added decaying suggestion exposure memory, surface deduplication, app-pick scoring and explanations (F8).
 
 - **2026-12-05.** Rewrote for the listening-memory pipeline: `listeningMemory.js` and `memoryView.js`; provenance (`pickedBy`, `startedBy`); `outcomeWeight` gating on user picks; `contextualRecommendationService.js` (Up Next pool 300, memory penalty, app-start track record); DJ `usableInSet` and set-route changes; Drive log batching and compaction (`playbackLogSync.js`); real-listen `playCount`; Explore caching (`exploreCache.js`). F-table re-checked against code. Added "What the site shows". Historical case study kept and marked. Branch `wip/docs2`, commit ba5883c base.

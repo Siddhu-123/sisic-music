@@ -39,6 +39,16 @@ test('describeMemory does not expose raw song keys when library metadata is miss
   assert.equal(view.fading[0].song.track, 'Unknown track');
 });
 
+test('describeMemory explains unplayed suggestions and exposes their constants', () => {
+  const events = [ev('', 'recommendation-shown', 1000, { surface: 'radio', songKeys: ['a'] })];
+  const view = describeMemory(memoryFromEvents(events, NOW), songs, { now: NOW });
+  assert.match(view.fading[0].reason, /suggested 1× today, not played/);
+  const rows = Object.fromEntries(recommenderNumbers().map(row => [row.label, row.value]));
+  assert.equal(rows['Suggestion penalty half-life'], '12 h');
+  assert.equal(rows['Suggestion repeat window'], '10 min');
+  assert.equal(rows['Largest suggestion penalty'], '12%');
+});
+
 test('recommenderNumbers reads the live constants', () => {
   const rows = Object.fromEntries(recommenderNumbers().map(row => [row.label, row]));
   assert.equal(rows['Skip penalty half-life'].value, `${Math.round(SKIP_HALF_LIFE_MS / 3600000)} h`);

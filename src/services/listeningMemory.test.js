@@ -7,6 +7,7 @@ import {
   skipWeight,
   penaltyFromScore,
   blockedForAppPick,
+  exposurePenalty, EXPOSURE_MAX_PENALTY,
 } from './listeningMemory.js';
 
 const T0 = Date.parse('2026-12-04T20:00:00.000Z');
@@ -16,6 +17,31 @@ const ev = (songKey, eventType, atMs, extra = {}) => ({
 });
 const skip = (key, atMs, positionSeconds, pickedBy = 'user') => ev(key, 'user-skip', atMs, { positionSeconds, pickedBy });
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} !~ ${b}`);
+
+const shown = (at, keys = ['s'], surface = 'radio') => ev('', 'recommendation-shown', at, { songKeys: keys, surface });
+test('unplayed exposure decays, expires, and is forgiven by later engagement', () => {
+  const events = [shown(0)];
+  const fresh = buildListeningMemory(events, { now: T0 });
+  assert.ok(exposurePenalty(fresh, 's') > 0);
+  near(buildListeningMemory(events, { now: T0 + 12 * H }).get('s').exposureScore, 0.5);
+  assert.equal(exposurePenalty(buildListeningMemory(events, { now: T0 + 49 * H }), 's'), 0);
+  for (const type of ['playback-start', 'song-like', 'playback-complete', 'dj-transition']) {
+    const memory = buildListeningMemory([...events, ev('s', type, 1000, { positionSeconds: 180 })], { now: T0 + 2000 });
+    assert.equal(exposurePenalty(memory, 's'), 0, type);
+  }
+  assert.ok(exposurePenalty(buildListeningMemory([shown(2000), ev('s', 'playback-start', 1000)], { now: T0 + 2000 }), 's') > 0);
+});
+
+test('exposures dedupe per song and surface and saturate below the cap', () => {
+  const events = [shown(0, ['s', 's', 'b']), shown(1000, ['b', 's']), shown(2000, ['s'], 'dj'), shown(600000)];
+  const memory = buildListeningMemory(events, { now: T0 + 600000 });
+  assert.equal(memory.get('s').exposureCount, 3);
+  assert.equal(memory.get('b').exposureCount, 1);
+  const many = Array.from({ length: 100 }, (_, i) => shown(i * 600000));
+  const penalty = exposurePenalty(buildListeningMemory(many, { now: T0 + 100 * 600000 }), 's');
+  assert.ok(penalty > 0.119 && penalty <= EXPOSURE_MAX_PENALTY);
+  assert.equal(blockedForAppPick(memory, 's', { now: T0 + 600000 }), false);
+});
 
 test('skip weight depends on how far into the song the skip happened', () => {
   const w = positionSeconds => skipWeight({ positionSeconds, durationSeconds: 200 });

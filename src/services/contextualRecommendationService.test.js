@@ -1,5 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buildListeningMemory } from './listeningMemory.js';
+
+test('exposure changes app rankings but not user-pick rankings', () => {
+  const now = 1800000000000;
+  const songs = [{ songKey: 'a', track: 'Alpha', artist: 'A' }, { songKey: 'b', track: 'Beta', artist: 'B' }];
+  const memory = buildListeningMemory([{ eventType: 'recommendation-shown', createdAt: new Date(now).toISOString(), surface: 'radio', songKeys: ['a'] }], { now });
+  const rank = appPick => rankContextualSongs(songs, { now, listeningMemory: memory, appPick }).map(item => item.songKey);
+  assert.deepEqual(rank(true), ['b', 'a']);
+  assert.deepEqual(rank(false), ['a', 'b']);
+  const events = [{ eventType: 'recommendation-shown', createdAt: new Date(now).toISOString(), surface: 'radio', songKeys: ['a'] }];
+  const profile = buildContextualTasteProfile(songs, events, { now });
+  assert.deepEqual(rankContextualSongs(songs, { now, profile }).map(item => item.songKey), ['b', 'a']);
+});
 import {
   areVectorSpacesCompatible,
   buildContextualTasteProfile,

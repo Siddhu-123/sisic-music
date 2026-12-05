@@ -12,6 +12,11 @@ export const PENALTY_SCALE = 1.5;
 export const APP_SKIP_MULTIPLIER = 1.25;
 export const EARLY_APP_SKIP_SECONDS = 60;
 export const FADING_PENALTY_MIN = 0.05;
+export const EXPOSURE_HALF_LIFE_MS = 12 * HOUR_MS;
+export const EXPOSURE_WINDOW_MS = 48 * HOUR_MS;
+export const EXPOSURE_DEDUPE_MS = 10 * 60 * 1000;
+export const EXPOSURE_MAX_PENALTY = 0.12;
+export const EXPOSURE_PENALTY_SCALE = 1.5;
 // A play counts as a real listen after this many seconds, or this fraction of the song, whichever comes first.
 export const REAL_LISTEN_SECONDS = 30;
 export const REAL_LISTEN_FRACTION = 0.5;
@@ -74,7 +79,7 @@ function clock(time) {
 function emptyEntry() {
   return {
     skipScore: 0, rejectedRecently: false, lastSkipAt: null, lastUserPickAt: null, lastCompleteAt: null,
-    penalty: 0, cooldownUntil: null, reasons: [],
+    penalty: 0, exposureScore: 0, exposureCountToday: 0, exposureCount: 0, exposurePenalty: 0, cooldownUntil: null, reasons: [],
     _lastDecayAt: null, _earlyAppSkips: [], _skipCount: 0, _skipSeconds: 0, _lastForgiveSeq: -1,
   };
 }
@@ -90,20 +95,44 @@ export function buildListeningMemory(events = [], { now = Date.now() } = {}) {
   const current = asTime(now) ?? Date.now();
   const ordered = [];
   events.forEach((event, index) => {
-    const time = event?.songKey ? asTime(event.createdAt) : null;
+    const time = event?.songKey || (event?.eventType === 'recommendation-shown' && Array.isArray(event.songKeys)) ? asTime(event.createdAt) : null;
     if (time !== null && time <= current) ordered.push({ event, time, index });
   });
   ordered.sort((a, b) => a.time - b.time || a.index - b.index);
 
   const entries = new Map();
   const lastStartPicker = new Map();
+  const lastShown = new Map();
   let seq = 0;
   for (const { event, time } of ordered) {
     seq += 1;
+    if (event.eventType === 'recommendation-shown') {
+      if (current - time > EXPOSURE_WINDOW_MS || !Array.isArray(event.songKeys)) continue;
+      const surface = event.surface || '';
+      for (const key of new Set(event.songKeys)) {
+        if (typeof key !== 'string' || !key) continue;
+        let surfaces = lastShown.get(key);
+        if (!surfaces) { surfaces = new Map(); lastShown.set(key, surfaces); }
+        const last = surfaces.get(surface);
+        if (last !== undefined && time - last < EXPOSURE_DEDUPE_MS) continue;
+        surfaces.set(surface, time);
+        let entry = entries.get(key);
+        if (!entry) { entry = emptyEntry(); entries.set(key, entry); }
+        entry.exposureScore += Math.pow(0.5, (current - time) / EXPOSURE_HALF_LIFE_MS);
+        entry.exposureCount += 1;
+        if (current - time < 24 * HOUR_MS) entry.exposureCountToday += 1;
+      }
+      continue;
+    }
     const key = event.songKey;
     let entry = entries.get(key);
     if (!entry) { entry = emptyEntry(); entries.set(key, entry); }
     const type = event.eventType;
+    if (type === 'playback-start' || type === 'song-like' || isCompletion(event)) {
+      entry.exposureScore = 0;
+      entry.exposureCount = 0;
+      entry.exposureCountToday = 0;
+    }
     if (type === 'playback-start') {
       const picker = resolvePicker(event) || 'context';
       lastStartPicker.set(key, picker);
@@ -136,6 +165,7 @@ export function buildListeningMemory(events = [], { now = Date.now() } = {}) {
   for (const entry of entries.values()) {
     decayTo(entry, current);
     entry.penalty = penaltyFromScore(entry.skipScore);
+    entry.exposurePenalty = EXPOSURE_MAX_PENALTY * (1 - Math.exp(-entry.exposureScore / EXPOSURE_PENALTY_SCALE));
     // Two early app-picked skips within 6 h of each other; the cooldown runs 6 h from the latest of them
     // (a later harmless skip must not restart it). A later completion or user pick ends it early.
     const lastEarly = entry._earlyAppSkips.at(-1) ?? null;
@@ -168,6 +198,10 @@ export function isCoolingDown(memory, key, now = Date.now()) {
 
 export function memoryPenalty(memory, key) {
   return memoryFor(memory, key)?.penalty || 0;
+}
+
+export function exposurePenalty(memory, key) {
+  return memoryFor(memory, key)?.exposurePenalty || 0;
 }
 
 // Songs that began playing within the window; replaces an in-memory set that reset on reload.

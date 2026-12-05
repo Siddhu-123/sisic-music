@@ -3,7 +3,7 @@
 import {
   APP_PICKERS, APP_SKIP_MULTIPLIER, COOLDOWN_MS, COOLDOWN_SKIPS, EARLY_APP_SKIP_SECONDS, FADING_PENALTY_MIN, FORGIVENESS,
   LATE_SKIP_WEIGHT, MAX_PENALTY, NEAR_COMPLETE_RATIO, REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS, SKIP_HALF_LIFE_MS,
-  SKIP_WEIGHT_TIERS, buildListeningMemory,
+  SKIP_WEIGHT_TIERS, EXPOSURE_HALF_LIFE_MS, EXPOSURE_WINDOW_MS, EXPOSURE_DEDUPE_MS, EXPOSURE_MAX_PENALTY, EXPOSURE_PENALTY_SCALE, buildListeningMemory,
 } from './listeningMemory.js';
 import { WEIGHTS } from './behaviourLearning.js';
 import { DJ_SKIP_THRESHOLD } from './djModeService.js';
@@ -29,11 +29,15 @@ export function describeMemory(memory, songs = [], { now = Date.now(), forgivenW
   const forgiven = [];
   for (const [key, entry] of memory instanceof Map ? memory : []) {
     const song = byKey.get(key) || { songKey: key, track: 'Unknown track', artist: '' };
-    const reason = entry.reasons.filter(text => !text.startsWith('cooling')).join(' · ');
+    const reasons = entry.reasons.filter(text => !text.startsWith('cooling'));
+    if (entry.exposureCountToday) reasons.push(`suggested ${entry.exposureCountToday}× today, not played`);
+    else if (entry.exposureCount) reasons.push(`suggested ${entry.exposureCount}× recently, not played`);
+    const reason = reasons.join(' · ');
     if (entry.cooldownUntil && entry.cooldownUntil > now) {
       cooling.push({ song, until: entry.cooldownUntil, untilLabel: clockLabel(entry.cooldownUntil), penalty: entry.penalty, reason });
-    } else if (entry.penalty >= FADING_PENALTY_MIN) {
-      fading.push({ song, penalty: entry.penalty, share: entry.penalty / MAX_PENALTY, reason });
+    } else if (entry.penalty >= FADING_PENALTY_MIN || entry.exposurePenalty > 0) {
+      const penalty = entry.penalty + (entry.exposurePenalty || 0);
+      fading.push({ song, penalty, share: Math.min(1, penalty / MAX_PENALTY), reason });
     }
     const completedAt = entry.lastCompleteAt;
     const pickedAt = entry.lastUserPickAt;
@@ -60,6 +64,9 @@ export function recommenderNumbers() {
   tiers.push(`later: ${LATE_SKIP_WEIGHT}`, `over ${Math.round(NEAR_COMPLETE_RATIO * 100)}% played: 0`);
   return [
     { label: 'Skip penalty half-life', value: hours(SKIP_HALF_LIFE_MS), note: 'a skip fades by half every this long' },
+    { label: 'Suggestion penalty half-life', value: hours(EXPOSURE_HALF_LIFE_MS), note: `only the last ${hours(EXPOSURE_WINDOW_MS)} count` },
+    { label: 'Suggestion repeat window', value: `${EXPOSURE_DEDUPE_MS / 60000} min`, note: 'repeated suggestions on the same surface count once' },
+    { label: 'Largest suggestion penalty', value: `${Math.round(EXPOSURE_MAX_PENALTY * 100)}%`, note: `of score; saturates with scale ${EXPOSURE_PENALTY_SCALE}, never a ban` },
     { label: 'Autoplay cooldown', value: hours(COOLDOWN_MS), note: `after ${COOLDOWN_SKIPS} early skips (under ${EARLY_APP_SKIP_SECONDS} s) of an app pick; never applies to songs you tap` },
     { label: 'Skip weight by position', value: tiers.join(' · '), note: `skipping an app pick counts x${APP_SKIP_MULTIPLIER}` },
     { label: 'Largest penalty', value: `${Math.round(MAX_PENALTY * 100)}%`, note: 'taken off a song score, never a ban' },
