@@ -9,6 +9,8 @@ import {
 } from '../services/tastePassportService.js';
 import { getPlaybackContext } from '../services/contextualRecommendationService.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { describeMemory, recommenderNumbers } from '../services/memoryView.js';
+import '../memory-ui.css';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 
 const MAX_BARS = 64;
@@ -51,6 +53,7 @@ export function TasteProfileModal({
   personalRankerState = null,
   onImportListeningHistory = null,
   onPlayMix,
+  listeningMemory = null,
 }) {
   const dialogRef = useDialogFocus(isOpen, onClose);
   const fileInputRef = useRef(null);
@@ -89,25 +92,32 @@ export function TasteProfileModal({
     [imported, pool, gemmaVectors],
   );
 
+  // Real listens only (30 s or half the song): song.playCount, not raw starts, so skipped songs do not inflate an artist.
   const topArtists = (() => {
-    // Playback events fall back to "Unknown" when a song has no artist; never rank that as an artist.
-    const fromStarts = (metrics.topArtistsByStarts || [])
-      .filter(item => item?.artist && !/^unknown( artist)?$/i.test(String(item.artist).trim()));
-    if (fromStarts.length > 0) {
-      return fromStarts.slice(0, 8);
-    }
     const artistMap = new Map();
     for (const song of songs) {
-      const artist = song.artist || 'Unknown Artist';
-      if (!artist || artist === 'Unknown Artist') continue;
-      const count = (song.playCount || 0) > 0 ? song.playCount : 1;
+      const artist = (song.artist || '').trim();
+      const count = Number(song.playCount) || 0;
+      if (!artist || artist === 'Unknown Artist' || count <= 0) continue;
       artistMap.set(artist, (artistMap.get(artist) || 0) + count);
     }
-    return [...artistMap.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 8)
-      .map(([artist, plays]) => ({ artist, plays }));
+    if (artistMap.size > 0) {
+      return [...artistMap.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([artist, plays]) => ({ artist, plays }));
+    }
+    // Fallback for imported Spotify/YTM listening history when local playCount is still 0.
+    const fromStarts = (metrics.topArtistsByStarts || [])
+      .filter(item => item?.artist && !/^unknown( artist)?$/i.test(String(item.artist).trim()));
+    return fromStarts.slice(0, 8);
   })();
+
+  const memorySections = useMemo(
+    () => (isOpen && listeningMemory ? describeMemory(listeningMemory.memory, songs, { now: listeningMemory.now }) : null),
+    [isOpen, listeningMemory, songs],
+  );
+  const numbers = useMemo(() => recommenderNumbers(), []);
 
   const artistSongMap = (() => {
     const map = new Map();
@@ -318,20 +328,80 @@ export function TasteProfileModal({
           </div>
         </div>
 
+        <section className="memory-section" aria-label="Listening memory">
+          <div className="affinities-header">
+            <div className="affinities-title-row">
+              <Clock size={18} className="affinities-icon" />
+              <div>
+                <h3 className="section-heading">Listening memory</h3>
+                <span className="section-subtitle">What autoplay is resting and why. Songs you tap always play.</span>
+              </div>
+            </div>
+          </div>
+          {memorySections && (
+            <div className="memory-groups">
+              <div className="memory-group">
+                <h4>Cooling down</h4>
+                {memorySections.cooling.length === 0 && <span className="empty-subtext">Nothing is resting.</span>}
+                {memorySections.cooling.map(item => (
+                  <div key={item.song.songKey} className="memory-row">
+                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
+                    <span className="memory-row__meta">until {item.untilLabel}{item.reason ? ` · ${item.reason}` : ''}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="memory-group">
+                <h4>Fading skip penalty</h4>
+                {memorySections.fading.length === 0 && <span className="empty-subtext">No recent skips are counting against songs.</span>}
+                {memorySections.fading.slice(0, 8).map(item => (
+                  <div key={item.song.songKey} className="memory-row">
+                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
+                    <span className="memory-bar" role="img" aria-label={`Penalty ${Math.round(item.penalty * 100)} percent`}>
+                      <span className="memory-bar__fill" style={{ width: `${Math.min(100, Math.round(item.share * 100))}%` }} />
+                    </span>
+                    <span className="memory-row__meta">-{Math.round(item.penalty * 100)}%</span>
+                  </div>
+                ))}
+              </div>
+              <div className="memory-group">
+                <h4>Recently forgiven</h4>
+                {memorySections.forgiven.length === 0 && <span className="empty-subtext">No completions or picks of yours in the last day.</span>}
+                {memorySections.forgiven.slice(0, 8).map(item => (
+                  <div key={item.song.songKey} className="memory-row">
+                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
+                    <span className="memory-row__meta">{item.kind}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <details className="how-picks" open>
+            <summary>How picks are made</summary>
+            <dl>
+              {numbers.map(row => (
+                <div key={row.label} className="how-picks__row">
+                  <dt>{row.label}</dt>
+                  <dd><strong>{row.value}</strong><small>{row.note}</small></dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        </section>
+
         <section className="top-artists-section" aria-label="Top artist affinities">
           <div className="affinities-header">
             <div className="affinities-title-row">
               <Activity size={18} className="affinities-icon" />
               <div>
                 <h3 className="section-heading">Top Artist Affinities</h3>
-                <span className="section-subtitle">Artists you listen to most, based on your unique taste vector</span>
+                <span className="section-subtitle">Artists you really listen to most (30 s or half a song counts; skips do not)</span>
               </div>
             </div>
           </div>
 
           <div className="artist-cards-grid">
             {topArtists.length === 0 ? (
-              <span className="empty-subtext">Play more songs to build your affinity graph.</span>
+              <span className="empty-subtext">Listen to songs for 30 seconds or half their length to build your affinity graph.</span>
             ) : (
               topArtists.map((item, idx) => {
                 const song = artistSongMap.get(item.artist.toLowerCase());
@@ -346,7 +416,7 @@ export function TasteProfileModal({
                       )}
                     </div>
                     <strong className="artist-card-name" title={item.artist}>{item.artist}</strong>
-                    <span className="artist-card-plays">{item.plays} play{item.plays === 1 ? '' : 's'}</span>
+                    <span className="artist-card-plays">{item.plays} listen{item.plays === 1 ? '' : 's'}</span>
                   </div>
                 );
               })

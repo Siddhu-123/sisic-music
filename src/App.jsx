@@ -76,6 +76,7 @@ import {
 } from './services/gemmaVectors.js';
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
 import { useAdaptiveDjMode } from './hooks/useAdaptiveDjMode.js';
+import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS, buildListeningMemory } from './services/listeningMemory.js';
 import { getActiveRadio } from './services/infiniteRadio.js';
 import {
   formatDurationSeconds,
@@ -1702,6 +1703,14 @@ function App() {
     personalRankerState?.rankerEnabled ? personalRankerState.rankerWeights : null,
   );
 
+  // One memory object for the panels that show it, built from the existing event log only while one is open.
+  const memoryPanelOpen = showQueue || isTasteProfileOpen || Boolean(songInfo);
+  const listeningMemoryView = useMemo(() => {
+    if (!memoryPanelOpen) return null;
+    const now = Date.now();
+    return { now, memory: buildListeningMemory(canonicalPlaybackEvents, { now }) };
+  }, [memoryPanelOpen, canonicalPlaybackEvents]);
+
   // playCount counts real listens only: 30 s or half the song (whichever comes first), once per play.
   // Progress already re-renders App via the player state, so this effect adds no renders of its own.
   const playbackProgress = player.progress;
@@ -1715,7 +1724,7 @@ function App() {
       if (listened < 2) counted.delete(currentSongKey);
       return;
     }
-    if (listened < Math.min(30, playbackDuration * 0.5)) return;
+    if (listened < Math.min(REAL_LISTEN_SECONDS, playbackDuration * REAL_LISTEN_FRACTION)) return;
     counted.add(currentSongKey);
     touchSongPlayed(currentSongKey).catch(error => console.error('Play count update failed:', error));
   }, [currentSongKey, isPlaying, playbackProgress, playbackDuration]);
@@ -3087,6 +3096,7 @@ function App() {
         <SongInfoPanel
           key={songInfo.songKey}
           song={songInfo}
+          listeningMemory={listeningMemoryView}
           onClose={() => setSongInfo(null)}
           onPlay={song => handlePlaySong(song, [song])}
           onPlayNext={song => { player.enqueueNext(song); addToast(`Playing "${song.track}" next`); }}
@@ -3189,6 +3199,7 @@ function App() {
               isOpen
               onClose={() => setIsTasteProfileOpen(false)}
               librarySummary={canonicalLibrarySummary}
+              listeningMemory={listeningMemoryView}
               songs={effectiveAllSongs}
               likedSongKeys={canonicalLikedKeys}
               gemmaVectors={gemmaVectors}
