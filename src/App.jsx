@@ -1825,17 +1825,34 @@ function App() {
 
   useEffect(() => {
     if (!exploreLibrarySongs.length || !canonicalPlaybackEvents.length) return undefined;
-    const timer = setTimeout(() => {
-      refreshPersonalRanker({
-        songs: exploreLibrarySongs,
-        playbackEvents: canonicalPlaybackEvents,
-        likedSongKeys: canonicalLikedKeys,
-        gemmaVectors: gemmaVectors.size ? gemmaVectors : null,
-      }).then(nextState => {
-        if (nextState) setPersonalRankerState(nextState);
-      }).catch(() => {});
-    }, 1200);
-    return () => clearTimeout(timer);
+    let cancelIdle = () => {};
+    let timer;
+    let active = true;
+    const schedule = () => {
+      clearTimeout(timer);
+      cancelIdle();
+      timer = setTimeout(() => {
+        cancelIdle = scheduleIdleWork(() => {
+          refreshPersonalRanker({
+            songs: exploreLibrarySongs,
+            playbackEvents: canonicalPlaybackEvents,
+            likedSongKeys: canonicalLikedKeys,
+            gemmaVectors: gemmaVectors.size ? gemmaVectors : null,
+          }).then(nextState => {
+            if (active && nextState) setPersonalRankerState(nextState);
+          }).catch(() => {});
+        });
+      }, 1200);
+    };
+    const interactionEvents = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchmove'];
+    interactionEvents.forEach(type => window.addEventListener(type, schedule, { passive: true }));
+    schedule();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      cancelIdle();
+      interactionEvents.forEach(type => window.removeEventListener(type, schedule));
+    };
   }, [canonicalLikedKeys, canonicalPlaybackEvents, exploreLibrarySongs, gemmaVectors]);
 
   const memoryPanelOpen = showQueue || isTasteProfileOpen || Boolean(songInfo);
@@ -1973,16 +1990,18 @@ function App() {
     const sourceType = options.sourceType || (isSearch ? 'search' : selectedPlaylistKey ? 'playlist' : 'library');
     const sourceId = options.sourceId || (sourceType === 'search' ? sourceHash(String(options.searchText ?? searchQuery).trim()) : sourceType === 'playlist' ? selectedPlaylistKey : '');
     const sourceSongs = (isSearch ? [song] : (songList || [song]))
-      .map(asSongRecord)
-      .map(item => mergeJob(allSongsByKey.get(item.songKey) || item, jobBySongKey));
+      .map(item => {
+        const key = getSongKey(item);
+        return mergeJob(allSongsByKey.get(key) || asSongRecord(item), jobBySongKey);
+      });
     const startIdx = Math.max(0, sourceSongs.findIndex(item => item.songKey === selectedKey));
 
     try {
       const resolved = await resolvePlayableSong(sourceSongs[startIdx] || song, { queueIfMissing: true, showToast: true });
       if (request !== songClickRequestRef.current || resolved?.downloadBlocked) return;
       if (resolved) {
-        const updated = sourceSongs.map(item => item.songKey === selectedKey ? { ...item, ...resolved } : item);
-        player.setQueueAndPlay(updated, startIdx, { isSearch, sourceType, sourceId });
+        sourceSongs[startIdx] = { ...sourceSongs[startIdx], ...resolved };
+        player.setQueueAndPlay(sourceSongs, startIdx, { isSearch, sourceType, sourceId });
         return;
       }
 

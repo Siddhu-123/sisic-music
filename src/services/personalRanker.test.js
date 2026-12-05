@@ -202,3 +202,23 @@ test('temporal holdout promotes learned ranker when user exhibits consistent fin
   assert.ok(typeof djRanked[0].skipRisk === 'number');
   clearSkipPredictor();
 });
+
+test('ranker retrains only after ten new outcome events', async () => {
+  const { countRankerOutcomes, shouldFitRanker } = await import('./personalRanker.js');
+  const events = [
+    { eventType: 'recommendation-shown' }, { eventType: 'playback-start', pickedBy: 'autoplay' },
+    { eventType: 'playback-start', pickedBy: 'user' }, { eventType: 'user-skip' },
+    { eventType: 'playback-complete' }, { eventType: 'dj-transition' },
+    { eventType: 'song-like' }, { eventType: 'song-unlike' },
+  ];
+  assert.equal(countRankerOutcomes(events), 6);
+  assert.equal(shouldFitRanker({ outcomeCount: 6 }, 15), false);
+  assert.equal(shouldFitRanker({ outcomeCount: 6 }, 16), true);
+  assert.equal(shouldFitRanker({ outcomeCount: 6 }, 6, true), true);
+});
+
+test('worker compute module preserves the original exported fit result', async () => {
+  const { fitAndEvaluatePersonalRanker: workerFit } = await import('./personalRankerCompute.js');
+  const input = { songs: [{ songKey: 'a' }], playbackEvents: [], now: 1000 };
+  assert.deepEqual(workerFit(input), fitAndEvaluatePersonalRanker(input));
+});

@@ -1,10 +1,27 @@
 import { buildUpNextRecommendations, rankContextualSongs } from '../services/contextualRecommendationService.js';
+import { fitAndEvaluatePersonalRanker } from '../services/personalRankerCompute.js';
+
+let librarySongs = [];
+let gemmaVectors = null;
+let playbackEvents = [];
+let recommendationOptions = {};
 
 self.onmessage = async event => {
-  const { requestId, mode, payload } = event.data || {};
+  const { requestId, mode, payload, sync } = event.data || {};
   try {
+    if (mode === 'fit-personal-ranker') {
+      self.postMessage({ requestId, result: fitAndEvaluatePersonalRanker(payload || {}) });
+      return;
+    }
     if (mode === 'up-next') {
-      const songs = await buildUpNextRecommendations(payload || {});
+      if (sync) {
+        for (const key of sync.removedOptions || []) delete recommendationOptions[key];
+        Object.assign(recommendationOptions, sync.options);
+        if ('librarySongs' in sync) librarySongs = sync.librarySongs;
+        if ('gemmaVectors' in sync) gemmaVectors = sync.gemmaVectors;
+        playbackEvents = sync.eventsReset ? sync.events : playbackEvents.concat(sync.events || []);
+      }
+      const songs = await buildUpNextRecommendations({ ...recommendationOptions, ...payload, librarySongs, gemmaVectors, playbackEvents });
       self.postMessage({ requestId, songKeys: songs.map(s => s.songKey), items: songs });
       return;
     }

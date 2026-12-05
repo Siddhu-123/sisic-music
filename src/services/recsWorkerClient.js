@@ -3,6 +3,10 @@ import { buildUpNextRecommendations } from './contextualRecommendationService.js
 let worker;
 let workerFactory;
 let nextRequestId = 1;
+let syncedLibrary;
+let syncedVectors;
+let syncedEvents = [];
+let syncedOptions = {};
 const pending = new Map();
 const WORKER_CATALOG_THRESHOLD = 300;
 
@@ -14,6 +18,10 @@ function clearWorker() {
   worker?.terminate?.();
   worker = undefined;
   workerFactory = undefined;
+  syncedLibrary = undefined;
+  syncedVectors = undefined;
+  syncedEvents = [];
+  syncedOptions = {};
 }
 
 function failPending(error) {
@@ -37,7 +45,7 @@ function getWorker(createWorker) {
     if (!request) return;
     pending.delete(reply.requestId);
     if (reply.error) request.reject(new Error(reply.error));
-    else request.resolve(reply.items || []);
+    else request.resolve(request.mode === 'fit-personal-ranker' ? reply.result : (reply.items || []));
   };
   instance.onerror = event => {
     event.preventDefault?.();
@@ -50,6 +58,40 @@ function getWorker(createWorker) {
 function stripNonCloneables(params = {}) {
   const { signal: _signal, getEmbedding: _getEmbedding, sessionSteer: _steer, ...serializable } = params;
   return serializable;
+}
+
+
+export function prepareRecommendationPayload(params, previous = {}) {
+  const { librarySongs, gemmaVectors, playbackEvents = [], currentSong, manualQueue, ...options } = stripNonCloneables(params);
+  const previousOptions = previous.options || {};
+  const changedOptions = Object.fromEntries(Object.entries(options).filter(([key, value]) => !Object.is(value, previousOptions[key])));
+  const removedOptions = Object.keys(previousOptions).filter(key => !Object.hasOwn(options, key));
+  const oldEvents = previous.events || [];
+  const prefixMatches = oldEvents.length <= playbackEvents.length && oldEvents.every((event, index) => {
+    const next = playbackEvents[index];
+    return event === next || (event?.id != null && event.id === next?.id && JSON.stringify(event) === JSON.stringify(next));
+  });
+  return {
+    payload: { currentSong, manualQueue },
+    sync: {
+      options: changedOptions, removedOptions,
+      ...(previous.library !== librarySongs ? { librarySongs } : {}),
+      ...(previous.vectors !== gemmaVectors ? { gemmaVectors } : {}),
+      eventsReset: !prefixMatches,
+      events: prefixMatches ? playbackEvents.slice(oldEvents.length) : playbackEvents,
+    },
+  };
+}
+
+export async function fitPersonalRankerAsync(payload, { createWorker } = {}) {
+  if (typeof Worker === 'undefined' && !createWorker) return null;
+  const instance = getWorker(createWorker);
+  const requestId = nextRequestId++;
+  return new Promise((resolve, reject) => {
+    pending.set(requestId, { resolve, reject, mode: 'fit-personal-ranker' });
+    try { instance.postMessage({ requestId, mode: 'fit-personal-ranker', payload }); }
+    catch (error) { failPending(error); }
+  });
 }
 
 /**
@@ -73,7 +115,13 @@ export async function computeUpNextRecommendationsAsync(params = {}, { createWor
     const items = await new Promise((resolve, reject) => {
       pending.set(requestId, { resolve, reject });
       try {
-        instance.postMessage({ requestId, mode: 'up-next', payload: stripNonCloneables(params) });
+        const message = prepareRecommendationPayload(params, { library: syncedLibrary, vectors: syncedVectors, events: syncedEvents, options: syncedOptions });
+        instance.postMessage({ requestId, mode: 'up-next', ...message });
+        syncedLibrary = params.librarySongs;
+        syncedVectors = params.gemmaVectors;
+        syncedEvents = (params.playbackEvents || []).slice();
+        const { librarySongs: _library, gemmaVectors: _vectors, playbackEvents: _events, currentSong: _current, manualQueue: _queue, ...options } = stripNonCloneables(params);
+        syncedOptions = options;
       } catch (error) {
         if (worker === instance) failPending(error);
         else {

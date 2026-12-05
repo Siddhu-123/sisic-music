@@ -114,3 +114,12 @@ test('the last three known mix styles survive a save and restore, in order, repe
   assert.deepEqual(save(undefined).djHistory.styles, []);
   assert.deepEqual(save('cut').djHistory.styles, []);
 });
+
+test('compact queue persists keys and restores old and new formats', () => {
+  const item = { songKey: 'a', track: 'A', driveFileId: 'drive', vector: Array(100).fill(1), _pickedBy: 'user' };
+  const saved = JSON.parse(serializeQueueState({ queue: [item], manualQueue: [item], originalQueue: [item] }));
+  assert.deepEqual(saved.queue, ['a']);
+  assert.equal(saved.records.a.vector, undefined);
+  assert.deepEqual(restoreQueueState(saved).queue[0], { songKey: 'a', driveFileId: 'drive', track: 'A', _pickedBy: 'user' });
+  assert.deepEqual(restoreQueueState({ version: 1, queue: [item] }).queue[0], item);
+});

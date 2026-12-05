@@ -1123,6 +1123,7 @@ test('controller voice: enabling persists and survives restore', async t => {
   assert.equal(c.state.djVoiceEnabled, false);
   c.setDjVoiceEnabled(true);
   assert.equal(c.state.djVoiceEnabled, true);
+  c.persist({ flush: true });
 
   const restored = new PlaybackController({
     storage,
@@ -1438,6 +1439,7 @@ test('after syncing to another track, Play in the idle tab loads the synced trac
   const { c: tabA } = fixture(t, { storage });
   tabA.setQueueAndPlay(songs.slice(0, 3), 0);
   await settle();
+  tabA.persist({ flush: true });
 
   const gate = { blocked: true };
   const { c: tabB } = fixture(t, { storage, createAudio: gestureGatedAudio(gate) });

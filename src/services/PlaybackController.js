@@ -233,8 +233,8 @@ export class PlaybackController {
   // Leading write plus one trailing write coalesces queue/telemetry bursts. Lifecycle callers flush.
   persist = ({ broadcast = true, flush = false } = {}) => {
     this.persistBroadcast = this.persistBroadcast || broadcast;
-    const delay = 250 - (this.now() - this.lastWriteAt);
-    if (!flush && delay > 0) {
+    const delay = 250;
+    if (!flush) {
       if (!this.persistTimer) {
         this.persistTimer = setTimeout(() => { this.persistTimer = null; this.persist({ broadcast: false, flush: true }); }, delay);
         this.persistTimer.unref?.();

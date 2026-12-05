@@ -77,7 +77,15 @@ const MIX_STYLES = ['beat-blend', 'filter-blend', 'echo-out', 'cut'];
 const restoreMixStyles = value => (Array.isArray(value) ? value.filter(style => MIX_STYLES.includes(style)).slice(0, 3) : []);
 
 export function serializeQueueState(state = {}) {
-  return JSON.stringify({ ...restoreQueueState(state), version: 1, savedAt: new Date().toISOString() });
+  const restored = restoreQueueState(state);
+  if (!restored) return JSON.stringify(null);
+  const fields = ['songKey', 'id', 'driveFileId', 'track', 'artist', 'album', 'filename', 'duration', 'durationSeconds', 'artwork', 'cover', 'coverUrl', 'image', 'artworkUrl', 'mimeType', 'playlistName', 'isTestTrack', '_pickedBy', '_playbackSourceType', '_playbackSourceId'];
+  const records = {};
+  for (const song of [...restored.queue, ...restored.manualQueue, ...restored.originalQueue]) {
+    const key = queueItemKey(song);
+    if (key && !Object.hasOwn(records, key)) records[key] = Object.fromEntries(fields.filter(field => song[field] != null).map(field => [field, song[field]]));
+  }
+  return JSON.stringify({ ...restored, queue: restored.queue.map(queueItemKey), manualQueue: restored.manualQueue.map(queueItemKey), originalQueue: restored.originalQueue.map(queueItemKey), records, version: 2, savedAt: new Date().toISOString() });
 }
 
 // Saved EQ settings may come from the older five-band layout. Known presets are
@@ -97,6 +105,12 @@ export function restoreQueueState(raw) {
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if (!parsed || !Array.isArray(parsed.queue)) return null;
+    if (parsed.version === 2 && parsed.records && typeof parsed.records === 'object') {
+      const expand = value => Array.isArray(value) ? value.map(key => parsed.records[key] || { songKey: key }) : [];
+      parsed.queue = expand(parsed.queue);
+      parsed.manualQueue = expand(parsed.manualQueue);
+      parsed.originalQueue = expand(parsed.originalQueue);
+    }
     const selectedKey = queueItemKey(parsed.queue[Math.floor(nonnegative(parsed.queueIndex))]);
     const cleanRecord = song => {
       if (!song || typeof song !== 'object') return null;
@@ -106,8 +120,9 @@ export function restoreQueueState(raw) {
     };
     const queue = dedupeQueue(parsed.queue).map(cleanRecord).filter(Boolean);
     const selectedIndex = queue.findIndex(song => queueItemKey(song) === selectedKey);
+    const byKey = new Map(queue.map(song => [queueItemKey(song), song]));
     const manualQueue = dedupeQueue(parsed.manualQueue || [])
-      .map(song => queue.find(item => queueItemKey(item) === queueItemKey(song)) || cleanRecord(song))
+      .map(song => byKey.get(queueItemKey(song)) || cleanRecord(song))
       .filter(song => queueItemKey(song));
     const sleepTimer = parsed.sleepTimer?.mode === 'track' ? { mode: 'track' }
       : parsed.sleepTimer?.mode === 'time' && Number.isFinite(parsed.sleepTimer.deadline) ? { mode: 'time', deadline: parsed.sleepTimer.deadline } : null;
@@ -117,7 +132,7 @@ export function restoreQueueState(raw) {
       : [];
     return {
       queue,
-      originalQueue: dedupeQueue(parsed.originalQueue || []).map(song => queue.find(item => queueItemKey(item) === queueItemKey(song))).filter(Boolean),
+      originalQueue: dedupeQueue(parsed.originalQueue || []).map(song => byKey.get(queueItemKey(song))).filter(Boolean),
       manualQueue,
       queueIndex: selectedIndex >= 0 ? selectedIndex : Math.min(Math.floor(nonnegative(parsed.queueIndex)), Math.max(0, queue.length - 1)),
       repeatMode: REPEAT_MODES.includes(parsed.repeatMode) ? parsed.repeatMode : 'off',
