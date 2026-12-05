@@ -24,6 +24,7 @@ import {
   db,
 } from './db.js';
 import { driveService } from './services/GoogleDriveService.js';
+import { createPlaybackLogSyncer, dropShadowedSynthetic } from './services/playbackLogSync.js';
 import { useAudioPlayer } from './hooks/useAudioPlayer.js';
 import { useAuth, DRIVE_FOLDER_ID } from './hooks/useAuth.js';
 import { AsyncArtworkImage, DownloadStatusPanel, ImportStatusPanel, MacWorkerTasksPanel, PlayerBar, SongCard, SongInfoPanel, SongReviewPanel, LoginScreen, SyncBanner } from './components/Components.jsx';
@@ -180,7 +181,7 @@ function buildAnalyticsExport({ songs = [], playlists = [], downloadJobs = [], i
     .filter(item => item.entityType === 'playback-event' && item.payload?.id)
     .map(item => item.payload);
   const eventsById = new Map([...drivePlaybackEvents, ...playbackEvents, ...queuedEvents].map(event => [event.id || event.eventId, event]));
-  const events = [...eventsById.values()].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  const events = dropShadowedSynthetic([...eventsById.values()]).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
   const starts = events.filter(event => ['playback-start', 'playback-resume'].includes(event.eventType));
   const listenedSeconds = events
     .filter(event => ['playback-complete', 'playback-short-ended', 'playback-pause', 'playback-stop', 'user-skip', 'playback-stream-error'].includes(event.eventType))
@@ -340,6 +341,21 @@ function App() {
   const [driveDeletedSongs, setDriveDeletedSongs] = useState([]);
   const [driveDuplicateSongs, setDriveDuplicateSongs] = useState([]);
   const [drivePlaybackEvents, setDrivePlaybackEvents] = useState([]);
+  // One serialized, batched writer for sisic-playback-log.json (never two overlapping writes).
+  const [playbackLogSyncer] = useState(() => createPlaybackLogSyncer({
+      write: events => driveService.appendPlaybackLogs(DRIVE_FOLDER_ID, events),
+      onFailure: (events, error) => {
+        console.warn('Playback log write failed; queued for retry:', error);
+        for (const event of events) {
+          enqueueSyncOutbox({
+            entityType: 'playback-event',
+            entityKey: event.id,
+            payload: event,
+            error: errorMessage(error),
+          }).catch(queueError => console.warn('Playback outbox enqueue failed:', queueError));
+        }
+      },
+  }));
   const [driveQuota, setDriveQuota] = useState(null);
   const [showStoragePanel, setShowStoragePanel] = useState(false);
   const [playlistPicker, setPlaylistPicker] = useState(null);
@@ -521,7 +537,7 @@ function App() {
         if (!operation) continue;
         try {
           if (operation.entityType === 'playback-event') {
-            await driveService.appendPlaybackLog(DRIVE_FOLDER_ID, operation.payload);
+            await playbackLogSyncer.submit([operation.payload]);
           } else if (operation.entityType === 'song-metadata') {
             await driveService.updateSongMetadata(
               DRIVE_FOLDER_ID,
@@ -565,7 +581,7 @@ function App() {
     };
     flushSyncOutbox();
     return () => { cancelled = true; };
-  }, [isAuthenticated, syncOutbox, syncRetryTick]);
+  }, [isAuthenticated, syncOutbox, syncRetryTick, playbackLogSyncer]);
 
   const visiblePlaylists = useMemo(() => {
     return playlists.filter(playlist => playlist.playlistKey !== LISTENING_HISTORY_KEY);
@@ -824,7 +840,7 @@ function App() {
         setDriveIndexSongs(result.songs || []);
         setDriveDeletedSongs(result.deleted || []);
         setDriveDuplicateSongs(result.duplicates || []);
-        setDrivePlaybackEvents(result.playbackEvents || []);
+        setDrivePlaybackEvents(result.playbackEventsWithSummaries || result.playbackEvents || []);
         setDriveQuota(result.quota || null);
         await syncDownloadJobsToDb(result.jobs || [], { replaceSnapshot: true });
         await syncPlaylistIndexToDb(result.playlists || []);
@@ -1295,20 +1311,22 @@ function App() {
         });
         return;
       }
-      try {
-        await driveService.appendPlaybackLog(DRIVE_FOLDER_ID, event);
-      } catch (error) {
-        await enqueueSyncOutbox({
-          entityType: 'playback-event',
-          entityKey: event.id,
-          payload: event,
-          error: errorMessage(error),
-        });
-        console.warn('Playback log write failed; queued for retry:', error);
-      }
+      playbackLogSyncer.add(event);
     };
     syncPlaybackEvent().catch(error => console.warn('Playback telemetry queue failed:', error));
-  }, [isAuthenticated, playbackEvent]);
+  }, [isAuthenticated, playbackEvent, playbackLogSyncer]);
+
+  useEffect(() => {
+    const syncer = playbackLogSyncer;
+    const flushNow = () => { syncer.flush(); };
+    const onVisibility = () => { if (document.visibilityState === 'hidden') flushNow(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flushNow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flushNow);
+    };
+  }, [playbackLogSyncer]);
 
   const handleExportData = useCallback(() => {
     const exportData = buildAnalyticsExport({

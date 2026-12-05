@@ -6,6 +6,7 @@ import {
   getSongKey,
   jobFilePrefix,
 } from '../songIdentity.js';
+import { MAX_PLAYBACK_LOG_EVENTS, PLAYBACK_LOG_SCHEMA_VERSION, mergePlaybackLog, sanitizeEvent, driveLogToEvents } from './playbackLogSync.js';
 import { cleanImportedFilename } from '../importIdentity.js';
 import { tokenExpiryFromResponse } from './driveAuth.js';
 import { getKnownDurationSeconds } from './downloadPolicy.js';
@@ -39,7 +40,6 @@ const DUPLICATE_INDEX_FILENAME = 'sisic-duplicates.json';
 const PLAYLIST_INDEX_FILENAME = 'sisic-playlists.json';
 const PLAYBACK_LOG_FILENAME = 'sisic-playback-log.json';
 const CLIENT_INSTANCE_STORAGE_KEY = 'sisic_client_instance_id';
-const MAX_PLAYBACK_LOGS = 200;
 const JOB_FILE_FIELDS = 'files(id,name,modifiedTime,appProperties)';
 const AUDIO_FILE_FIELDS = 'files(id,name,mimeType,size,modifiedTime,appProperties)';
 const FILE_METADATA_FIELDS = 'id,name,mimeType,size,appProperties';
@@ -1270,35 +1270,40 @@ export class GoogleDriveService {
     return {
       ...body,
       events: Array.isArray(body.events) ? body.events : [],
+      dailySummaries: body.dailySummaries && typeof body.dailySummaries === 'object' && !Array.isArray(body.dailySummaries)
+        ? body.dailySummaries
+        : {},
     };
   }
 
-  async appendPlaybackLog(folderId, event = {}) {
-    const logEntry = {
-      id: event.id || crypto.randomUUID(),
-      eventType: event.eventType || 'playback-event',
-      songKey: event.songKey || '',
-      artist: event.artist || '',
-      track: event.track || '',
-      driveFileId: event.driveFileId || '',
-      positionSeconds: Number(event.positionSeconds || 0),
-      durationSeconds: Number(event.durationSeconds || 0),
-      secondsPlayed: Number(event.secondsPlayed == null ? event.positionSeconds || 0 : event.secondsPlayed),
-      expectedFullPlay: Boolean(event.expectedFullPlay),
-      userInitiated: Boolean(event.userInitiated),
-      sessionId: event.sessionId || '',
-      context: event.context && typeof event.context === 'object' ? { ...event.context } : null,
-      sourceSurface: event.sourceSurface || event.source || 'player',
-      skipReason: event.skipReason || '',
-      message: event.message || '',
-      createdAt: event.createdAt || new Date().toISOString(),
-      createdBy: CLIENT_INSTANCE_ID,
+  // One read-modify-write for a whole batch. Rejects on failure so the caller's
+  // IndexedDB outbox can retry. Callers must serialize calls (see playbackLogSync).
+  async appendPlaybackLogs(folderId, events = []) {
+    const entries = (Array.isArray(events) ? events : []).map(event => {
+      const clean = sanitizeEvent(event);
+      return {
+        ...clean,
+        id: clean.id || crypto.randomUUID(),
+        eventType: clean.eventType || 'playback-event',
+        createdAt: clean.createdAt || new Date().toISOString(),
+        createdBy: clean.createdBy || CLIENT_INSTANCE_ID,
+      };
+    });
+    if (!entries.length) return [];
+    const current = await this.readJsonIndex(folderId, PLAYBACK_LOG_FILENAME, indexBody('events', []));
+    const merged = mergePlaybackLog(current, entries, { cap: MAX_PLAYBACK_LOG_EVENTS });
+    const body = {
+      ...indexBody('events', merged.events, current),
+      schemaVersion: PLAYBACK_LOG_SCHEMA_VERSION,
+      dailySummaries: merged.dailySummaries,
     };
-    // The caller owns the IndexedDB outbox retry; failed writes must reject.
-    await this.mutateJsonIndex(folderId, PLAYBACK_LOG_FILENAME, 'events', [], events => (
-      [logEntry, ...events.filter(item => item.id !== logEntry.id)].slice(0, MAX_PLAYBACK_LOGS)
-    ));
-    return logEntry;
+    await this.writeJsonIndex(folderId, PLAYBACK_LOG_FILENAME, body);
+    return entries;
+  }
+
+  async appendPlaybackLog(folderId, event = {}) {
+    const [entry] = await this.appendPlaybackLogs(folderId, [event]);
+    return entry;
   }
 
   async loadDriveIndexes(folderId) {
@@ -1318,6 +1323,8 @@ export class GoogleDriveService {
       duplicates: duplicates.duplicates || [],
       playlists: playlists.playlists || [],
       playbackEvents: playback.events || [],
+      playbackSummaries: playback.dailySummaries || {},
+      playbackEventsWithSummaries: driveLogToEvents(playback),
       quota,
     };
   }
