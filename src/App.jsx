@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import React, { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useDeferredValue, startTransition } from 'react';
 import { BarChart3, Home, Search, Library, Music2, RefreshCw, TrendingUp, X, FolderOpen, HardDriveDownload, FileDown, Sliders, Sparkles, Compass, Copy, LogOut, MoreHorizontal, Plus, Trash2, ListMusic } from 'lucide-react';
 import {
   db,
@@ -653,7 +653,7 @@ function App() {
             if (!bySongKey.has(song.songKey)) bySongKey.set(song.songKey, song);
           }
         }
-        setCatalogue([...bySongKey.values()]);
+        startTransition(() => setCatalogue([...bySongKey.values()]));
       } catch (error) {
         if (!cancelled) console.error('Failed to load search catalogue:', error);
       } finally {
@@ -2509,14 +2509,15 @@ function App() {
 
   const activeLibraryQuery = (selectedPlaylist || route.filter) ? playlistFilterQuery : searchQuery;
   const setActiveLibraryQuery = (selectedPlaylist || route.filter) ? setPlaylistFilterQuery : setSearchQuery;
-  const trimmedLibraryQuery = activeLibraryQuery.trim();
+  const deferredLibraryQuery = useDeferredValue(activeLibraryQuery);
+  const trimmedLibraryQuery = deferredLibraryQuery.trim();
   const filteredLibrarySongs = useMemo(() => resolveLibrarySearchSongs({
-    searchQuery: activeLibraryQuery,
+    searchQuery: deferredLibraryQuery,
     selectedPlaylistKey: selectedPlaylistKey || (route.filter ? '__route_filter__' : null),
     playlistSongs: librarySongs,
     driveReadySongs,
     browseSongs: exploreBrowseSongs,
-  }), [activeLibraryQuery, driveReadySongs, exploreBrowseSongs, librarySongs, route.filter, selectedPlaylistKey]);
+  }), [deferredLibraryQuery, driveReadySongs, exploreBrowseSongs, librarySongs, route.filter, selectedPlaylistKey]);
 
   const trimmedDuplicatesQuery = duplicatesFilterQuery.trim();
   const filteredDuplicateSongs = useMemo(() => {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { normalizeText } from '../songIdentity.js';
 import { GEMMA2_MODEL, RECS_V4_MODEL } from './gemmaVectors.js';
 import {
   buildExploreMixes,
@@ -90,4 +91,40 @@ test('pageExploreSongs reports the total, the shown count and whether more remai
   assert.equal(last.hasMore, false);
   assert.deepEqual(pageExploreSongs([], 48), { items: [], total: 0, shown: 0, hasMore: false });
   assert.equal(pageExploreSongs(songs, Number.NaN).shown, 0, 'a bad limit shows nothing rather than everything');
+});
+
+
+test('cached search matches the original ranking across repeated queries and new song records', () => {
+  const original = (query, list) => {
+    const normalizedQuery = normalizeText(query);
+    const tokens = normalizedQuery.split(' ').filter(token => token.length >= 2);
+    return [...list].map(song => {
+      const track = normalizeText(song.track || '');
+      const artist = normalizeText(song.artist || '');
+      const album = normalizeText(song.album || '');
+      const facets = normalizeText([...getSongGenres(song), ...getSongMoods(song)].join(' '));
+      const fields = `${track} ${artist} ${album} ${facets}`.trim();
+      let score = 0;
+      if (track === normalizedQuery) score += 150;
+      if (artist === normalizedQuery) score += 130;
+      if (track.startsWith(normalizedQuery)) score += 90;
+      if (artist.startsWith(normalizedQuery)) score += 75;
+      if (fields.includes(normalizedQuery)) score += 36;
+      for (const token of tokens) {
+        if (track.includes(token)) score += 28;
+        else if (artist.includes(token)) score += 23;
+        else if (album.includes(token)) score += 14;
+        else if (facets.includes(token)) score += 12;
+      }
+      return { song, score };
+    }).filter(item => item.score > 0)
+      .sort((a, b) => b.score - a.score || (Number(b.song.playCount) || 0) - (Number(a.song.playCount) || 0))
+      .map(item => item.song);
+  };
+  const changed = [{ ...songs[0], track: 'Summer Midnight' }, ...songs.slice(1)];
+  for (const list of [songs, songs, changed]) {
+    for (const query of ['midnight', 'summer rock', 'chill', 'night artist']) {
+      assert.deepEqual(rankedExploreSearch(query, list), original(query, list));
+    }
+  }
 });

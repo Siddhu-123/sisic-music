@@ -12,11 +12,11 @@ import {
 import { buildLongMix } from '../services/mixEngine.js';
 import { startRadio } from '../services/infiniteRadio.js';
 import { computeDevilMix } from '../services/devilMixClient.js';
-import { afterPaint, cachedSignature, createLastResultCache, songRankingSignature } from '../services/exploreCache.js';
+import { afterPaint, createResultCache, songRankingSignature } from '../services/exploreCache.js';
 
 const EMPTY_LIST = [];
 const shellCache = new WeakMap();
-const mixCache = createLastResultCache();
+const mixCache = createResultCache(4);
 
 function computeShell(browseSongs) {
   const genres = getExploreFacets(browseSongs, 'genre');
@@ -93,8 +93,8 @@ export function ExploreView({
     const last = outcomes.reduce((latest, event) => (String(event.createdAt || '') > latest ? String(event.createdAt) : latest), '');
     return `${outcomes.length}:${last}`;
   }, [playbackEvents]);
-  // Same for songs: every record field can feed ranking or labels, so the signature covers all of them.
-  const songSignature = cachedSignature(librarySongs, songRankingSignature);
+  // A new immutable library snapshot invalidates mixes.
+  const songSignature = songRankingSignature(librarySongs);
   const likedSignature = useMemo(() => (likedSongKeys || []).join('\u0002'), [likedSongKeys]);
   const gemmaForMixes = gemmaVectors?.size ? gemmaVectors : undefined;
   const mixKey = [songSignature, outcomeSignature, likedSignature, gemmaForMixes];

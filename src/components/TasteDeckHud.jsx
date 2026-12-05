@@ -1,3 +1,4 @@
+import { createResultCache } from '../services/exploreCache.js';
 import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Activity, Cpu, Database, Play, Search, Sparkles } from 'lucide-react';
 import { buildContextualTasteProfile, rankContextualSongs } from '../services/contextualRecommendationService.js';
@@ -279,6 +280,8 @@ function PrecisionTracklist({ title, songs, getMatchPercent, onPlaySong, isQueue
   );
 }
 
+const tasteTelemetryCache = createResultCache(4);
+
 export function TasteDeckHud({
   songs = [],
   playbackEvents = [],
@@ -291,6 +294,9 @@ export function TasteDeckHud({
   onOpenTasteProfile,
 }) {
   const telemetry = useMemo(() => {
+    const key = [songs, playbackEvents, gemmaVectors, likedSongKeys];
+    const cached = tasteTelemetryCache.get(key);
+    if (cached) return cached;
     const cleanSongs = [];
     const songByKey = new Map();
     const playableSongs = [];
@@ -424,16 +430,11 @@ export function TasteDeckHud({
         })
       : [];
 
-    const upNext = selectUpcomingQueueItems({ queue, queueIndex, currentSong })
-      .map(entry => entry.song)
-      .filter(song => song && !song.isDeleted && !song.isDuplicate)
-      .slice(0, 5);
-
     const activeDims = useAudioSpace
       ? localSpace.audio.dimensions
       : EMBEDDING_DIMENSIONS;
 
-    return {
+    return tasteTelemetryCache.set(key, {
       interests,
       activeDims,
       activeVectors,
@@ -443,10 +444,13 @@ export function TasteDeckHud({
       primaryClusterVec: interests[0]?.vector || profile.vector || null,
       focusMixes: focusMixes.slice(0, 4),
       focusRanked,
-      upNext,
       trajectory: buildRealTrajectory(playbackEvents, songByKey),
-    };
-  }, [songs, playbackEvents, gemmaVectors, likedSongKeys, queue, queueIndex, currentSong]);
+    });
+  }, [songs, playbackEvents, gemmaVectors, likedSongKeys]);
+  const upNext = useMemo(() => selectUpcomingQueueItems({ queue, queueIndex, currentSong })
+    .map(entry => entry.song)
+    .filter(song => song && !song.isDeleted && !song.isDuplicate)
+    .slice(0, 5), [queue, queueIndex, currentSong]);
 
   const getMatchPercent = song => (
     telemetry.hasSignal
@@ -571,7 +575,7 @@ export function TasteDeckHud({
         </section>
       )}
 
-      {(telemetry.focusRanked.length > 0 || telemetry.upNext.length > 0) && (
+      {(telemetry.focusRanked.length > 0 || upNext.length > 0) && (
         <section className="home-precision-split" aria-label="Precision recommendations and queue path">
           {telemetry.focusRanked.length > 0 && (
             <PrecisionTracklist
@@ -583,10 +587,10 @@ export function TasteDeckHud({
             />
           )}
 
-          {telemetry.upNext.length > 0 && (
+          {upNext.length > 0 && (
             <PrecisionTracklist
               title="Active Queue Continuum"
-              songs={telemetry.upNext}
+              songs={upNext}
               getMatchPercent={getMatchPercent}
               onPlaySong={onPlaySong}
               isQueue
