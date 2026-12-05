@@ -1,7 +1,7 @@
 import { Laptop, RefreshCw } from 'lucide-react';
 import { workerTaskStatus } from './componentUtils.jsx';
 
-export function MacWorkerTasksPanel({ tasks = [], canonicalRecordCount = 0, onRetry, onReview, onRefresh }) {
+export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenReadySong, canonicalRecordCount = 0, onRetry, onReview, onRefresh }) {
   const queuedCount = tasks.filter(task => task.workerJob?.status === 'queued').length;
   const activeCount = tasks.filter(task => task.workerJob?.status === 'downloading').length;
   const reviewCount = tasks.filter(task => task.workerJob?.status === 'needs-review').length;
@@ -35,6 +35,7 @@ export function MacWorkerTasksPanel({ tasks = [], canonicalRecordCount = 0, onRe
           <div className="download-status-empty">No remaining Mac worker tasks. The queue is caught up.</div>
         ) : tasks.map(task => {
           const job = task.workerJob || {};
+          const readySong = playableSongs.find(song => song.songKey === task.songKey) || (task.driveFileId ? task : null);
           const status = workerTaskStatus(job);
           const needsReview = job.status === 'needs-review';
           const retryable = ['failed', 'error', 'blocked'].includes(job.status) || (job.status === 'done' && !job.uploadedFileId);
@@ -47,6 +48,7 @@ export function MacWorkerTasksPanel({ tasks = [], canonicalRecordCount = 0, onRe
                 <small>{job.sourceFileId ? `Imported source${job.sourceFileName ? ` · ${job.sourceFileName}` : ''}` : 'yt-dlp source'}{job.expectedFilename ? ` · ${job.expectedFilename}` : ''}</small>
                 {job.lastError && <small className="mac-worker-task__error">{job.lastError}</small>}
               </div>
+              {readySong && <a className="download-status-row__action" href={`#/ready?panel=info&info-songKey=${encodeURIComponent(readySong.songKey)}`} onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenReadySong?.(readySong); } }}>Open in Ready</a>}
               {needsReview && <button className="download-status-row__action" onClick={() => onReview?.(task)} type="button">Review sources</button>}
               {retryable && <button className="download-status-row__action" onClick={() => onRetry?.(task)} type="button">Retry</button>}
             </div>

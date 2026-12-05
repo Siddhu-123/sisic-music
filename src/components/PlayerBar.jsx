@@ -1,4 +1,8 @@
-import { Suspense, useState } from 'react';
+import { Suspense } from 'react';
+import { createPortal } from 'react-dom';
+import { useHashRoute } from '../hooks/useHashRoute.js';
+import { songActions } from './songActions.js';
+import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { Play, Pause, SkipForward, SkipBack, Volume2, VolumeX, Shuffle, Repeat, Repeat1, ListMusic, Info, LoaderCircle } from 'lucide-react';
 import { formatTime } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
@@ -11,6 +15,12 @@ const ExpandedPlayer = lazyWithRetry(() => import('./ExpandedPlayer.jsx'), 'Expa
 
 export function PlayerBar({
   player,
+  onPlay,
+  onToggleLike,
+  isLiked,
+  onGoToArtist,
+  onGoToAlbum,
+  onGoToGenre,
   onToggleQueue,
   onOpenSongInfo,
   onAddToPlaylist,
@@ -23,7 +33,11 @@ export function PlayerBar({
   onMoreLikeThis,
   onSearchLibrary,
 }) {
-  const [isExpanded, setIsExpanded] = useState(false);
+  const { route, openPanel, closePanel } = useHashRoute();
+  const isExpanded = route.panel === 'expanded';
+  const setIsExpanded = value => value ? openPanel('expanded') : closePanel('expanded');
+  const actionsOpen = route.panel === 'actions';
+  const actionsRef = useDialogFocus(actionsOpen, () => closePanel('actions'));
   const hue = player.currentSong ? (player.currentSong.track || 'S').charCodeAt(0) % 360 : 0;
 
   const {
@@ -47,7 +61,7 @@ export function PlayerBar({
     : 'DJ OFF';
   const isLoadingPlayback = Boolean(player.isBuffering && player.isPlayRequested);
   const playActionLabel = isPlaying || isLoadingPlayback ? 'Pause' : 'Play';
-
+  const actions = currentSong ? songActions(currentSong, { onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo: onOpenSongInfo, onGoToArtist, onGoToAlbum }, isLiked) : [];
   return (
     <div className="player-bar player-bar--floating">
       <div className="player-song-info">
@@ -65,6 +79,7 @@ export function PlayerBar({
                 <span className="player-artist">{currentSong.artist}</span>
               </span>
             </button>
+            <button className="icon-btn player-actions-btn" aria-label="Song actions" onClick={() => openPanel('actions')}>•••</button>
             <button className="icon-btn player-info-btn" onClick={event => { event.stopPropagation(); onOpenSongInfo?.(currentSong); }} aria-label="Song info" title="Song info">
               <Info size={16} />
             </button>
@@ -139,11 +154,24 @@ export function PlayerBar({
         <PlaybackSettings player={player} />
       </div>
 
+      {actionsOpen && currentSong && createPortal(<div className="modal-backdrop navigation-actions-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closePanel('actions'); }}>
+        <section ref={actionsRef} className="navigation-actions" role="dialog" aria-modal="true" aria-label={`Actions for ${currentSong.track}`} tabIndex={-1}>
+          <button data-dialog-autofocus className="panel-action-btn" onClick={() => closePanel('actions')}>Close actions</button>
+          {actions.map(action => <button key={action.slot} className="panel-action-btn" disabled={action.disabled} onClick={() => action.action(currentSong)}>{action.label}</button>)}
+        </section>
+      </div>, document.body)}
+
       {isExpanded && (
         <AsyncBoundary label="the expanded player" variant="modal" onDismiss={() => setIsExpanded(false)}>
           <Suspense fallback={<div className="view-loading" role="status">Loading player…</div>}>
             <ExpandedPlayer
               player={player}
+              onPlay={onPlay}
+              onToggleLike={onToggleLike}
+              isLiked={isLiked}
+              onGoToArtist={onGoToArtist}
+              onGoToAlbum={onGoToAlbum}
+              onGoToGenre={onGoToGenre}
               onClose={() => setIsExpanded(false)}
               hue={hue}
               onToggleQueue={onToggleQueue}

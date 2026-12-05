@@ -335,6 +335,11 @@ export function ConstellationView({
   onPlayCluster,
 }) {
   const canvasRef = useRef(null);
+  const ringRef = useRef(null);
+  const keyboardActiveRef = useRef(false);
+  const updateRingRef = useRef(() => {});
+  const [focusedKey, setFocusedKey] = useState(null);
+  const [keyboardActive, setKeyboardActive] = useState(false);
   const wrapperRef = useRef(null);
   const popoverRef = useRef(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -417,6 +422,52 @@ export function ConstellationView({
   );
   const { points, clusters } = galaxy;
   const clusterById = useMemo(() => new Map(clusters.map(cluster => [cluster.clusterId, cluster])), [clusters]);
+
+  const focusedPoint = points.find(point => point.songKey === focusedKey) || points[0];
+  useEffect(() => {
+    const update = () => {
+      if (!ringRef.current || !canvasRef.current || !focusedPoint) return;
+      const rect = canvasRef.current.getBoundingClientRect();
+      const position = screenPosition(focusedPoint, rect.width, rect.height, zoomRef.current, rotationRef.current, camCurrentRef.current, panRef.current, povRef.current);
+      if (!position) return;
+      ringRef.current.style.left = `${position.x}px`;
+      ringRef.current.style.top = `${position.y}px`;
+    };
+    updateRingRef.current = update;
+    update();
+    redrawRef.current();
+  }, [focusedPoint, keyboardActive]);
+
+  const handleMapKeyDown = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.key) || !focusedPoint) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      if (event.shiftKey) onAddToQueue?.(focusedPoint);
+      else onPlaySong?.(focusedPoint);
+      return;
+    }
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const origin = screenPosition(focusedPoint, rect.width, rect.height, zoomRef.current, rotationRef.current, camCurrentRef.current, panRef.current, povRef.current);
+    if (!origin) return;
+    const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    let nearest;
+    let distance = Infinity;
+    for (const point of points) {
+      if (point === focusedPoint) continue;
+      const position = screenPosition(point, rect.width, rect.height, zoomRef.current, rotationRef.current, camCurrentRef.current, panRef.current, povRef.current);
+      if (!position) continue;
+      const dx = position.x - origin.x;
+      const dy = position.y - origin.y;
+      const candidateDistance = Math.hypot(dx, dy);
+      if (dx * direction[0] + dy * direction[1] > 0 && candidateDistance < distance) {
+        nearest = point;
+        distance = candidateDistance;
+      }
+    }
+    if (nearest) setFocusedKey(nearest.songKey);
+  };
 
   const categories = useMemo(() => {
     const groups = new Map();
@@ -873,7 +924,7 @@ export function ConstellationView({
             rotationRef.current.y += diffY * step;
             rotMoving = true;
           }
-        } else if (!dragRef.current && !isCloseInspect && !motion.matches && preset.fps > 0) {
+        } else if (!keyboardActiveRef.current && !dragRef.current && !isCloseInspect && !motion.matches && preset.fps > 0) {
           rotationRef.current.y += dtSec * 0.068;
         }
         if (!dragRef.current && targetRotXRef.current !== null) {
@@ -945,6 +996,7 @@ export function ConstellationView({
           gl.uniform1f(pointUniforms.u_time, (motion.matches || preset.fps === 0) ? 0 : time * 0.001);
           gl.uniform1f(pointUniforms.u_simple, preset.simple);
           gl.drawArrays(gl.POINTS, 0, points.length);
+          updateRingRef.current();
         }
 
         // Eco mode only keeps looping during active 3D flight.
@@ -1252,7 +1304,21 @@ export function ConstellationView({
         onContextMenu={event => event.preventDefault()}
         onClick={handleClick}
       >
-        <canvas ref={canvasRef} className="constellation-canvas" aria-label="3D music galaxy map" />
+        <canvas
+          ref={canvasRef}
+          className="constellation-canvas"
+          tabIndex={0}
+          role="application"
+          aria-label="Music galaxy. Arrow keys select the nearest song in that direction. Enter plays. Shift Enter adds to queue."
+          aria-describedby="galaxy-focus-announcement"
+          onKeyDown={handleMapKeyDown}
+          onFocus={() => { keyboardActiveRef.current = true; setKeyboardActive(true); updateRingRef.current(); }}
+          onBlur={() => { keyboardActiveRef.current = false; setKeyboardActive(false); }}
+        />
+        {keyboardActive && focusedPoint && <span ref={ringRef} className="galaxy-focus-ring" aria-hidden="true" />}
+        <span id="galaxy-focus-announcement" className="navigation-sr-only" aria-live="polite" aria-atomic="true">
+          {keyboardActive && focusedPoint ? `${focusedPoint.track} by ${focusedPoint.artist}` : ''}
+        </span>
         {points.length === 0 && (
           <p className="constellation-empty" role="status">
             {songs.length ? 'No tracks match this filter.' : 'Import or sync songs to see them in your Galaxy.'}
