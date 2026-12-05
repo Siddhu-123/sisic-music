@@ -1,0 +1,11 @@
+Implemented the in-scope fixes:
+
+- Taste Profile now accepts `libraryStats`, counts all distinct listened artists while showing only eight cards, includes qualified external listening events, ignores pause snapshots when calculating listening time, and renders signed vector bars. Fusion space messaging, blend availability, artist and memory links, and memory list limits are corrected in [TasteProfileModal.jsx](src/components/TasteProfileModal.jsx:49) and [tastePassportService.js](src/services/tastePassportService.js:33).
+- Equalizer readout uses the audio graph’s sample rate; preset styling aliases match existing theme selectors. Sweep transitions and bass-cut reset are fixed in [EqualizerModal.jsx](src/components/EqualizerModal.jsx:76) and [audioGraph.js](src/services/audioGraph.js:222).
+- Song Info now guards empty artist links and unavailable songs, resets edit fields on entry, gates Delete and Prepare actions, and exposes the passed Like and Similar actions in [SongInfoPanel.jsx](src/components/SongInfoPanel.jsx:30).
+- Song Review blocks closing while busy, supports keyboard preview toggling, sanitizes thumbnails, clamps match percentages, validates YouTube hosts, and uses matching input selector classes in [SongReviewPanel.jsx](src/components/SongReviewPanel.jsx:44).
+- Missing memory metadata now displays “Unknown track” in [memoryView.js](src/services/memoryView.js:31).
+
+Added tests for taste bars, artist counts, listening-time aggregation, memory fallbacks, and audio graph resets/transitions. Full suite: **558 passed, 1 skipped**. `npx eslint src` and `git diff --check` pass.
+
+**Remaining audit items:** This checkout’s `App.jsx` does not pass `libraryStats`; the modal accepts it, but uses its existing fallback until that wiring is added. The allowed file list excludes `App.jsx`, so review-song deep-link/job resolution and closing Song Info after a successful delete remain unchanged. TasteDeck clustering parity and remaining theme surface/color fixes also require files outside the allowed list.
