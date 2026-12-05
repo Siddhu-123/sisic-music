@@ -677,3 +677,20 @@ test('DJ session steer derives from current session outcomes and changes candida
   assert.ok(steer.score(getSongEmbedding(source)) < 0);
   assert.equal(buildDjSessionSteer([], byKey).state, null);
 });
+
+test('candidate ranking reuses the snapshot and matches individual skip predictions', () => {
+  let scans = 0;
+  const raw = Array.from({ length: 100 }, (_, i) => ({ songKey: i % 2 ? 'a' : 'b', entryPosition: 0, position: 30, skipped: true, skipPosition: 20 }));
+  const observations = new Proxy(raw, { get(target, key, receiver) { if (key === Symbol.iterator || key === 'filter') scans++; return Reflect.get(target, key, receiver); } });
+  const sourceSong = { songKey: 'source' };
+  const candidates = [{ songKey: 'a', driveFileId: 'a', track: 'A', artist: 'A' }, { songKey: 'b', driveFileId: 'b', track: 'B', artist: 'B' }];
+  const args = { source: sourceSong, songs: candidates, observations, playbackEvents: [], currentContext: { hour: 1, deviceType: 'desktop' } };
+  const ranked = rankDjCandidates(args);
+  assert.equal(ranked.length, 2);
+  const after = scans;
+  rankDjCandidates(args);
+  assert.equal(scans, after);
+  for (const result of ranked) {
+    assert.equal(result.skipRisk, predictSkipProbability({ song: result.song, observations: raw, positionSeconds: 0 }).probability);
+  }
+});

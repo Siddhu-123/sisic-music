@@ -1,6 +1,6 @@
 import { db } from '../db.js';
 import { CONTEXTUAL_PRIOR_WEIGHTS, resolveRankerWeights } from './contextualRecommendationService.js';
-import { clearSkipPredictor, createSkipPredictorFromWeights, registerSkipPredictor, SKIP_PRIOR_WEIGHTS, MAP_PRIOR_WEIGHTS } from './behaviourLearning.js';
+import { outcomeWeight, clearSkipPredictor, createSkipPredictorFromWeights, registerSkipPredictor, SKIP_PRIOR_WEIGHTS, MAP_PRIOR_WEIGHTS } from './behaviourLearning.js';
 import { deserializeCooccurrenceGraph } from './sessionCooccurrence.js';
 import { fitPersonalRankerAsync } from './recsWorkerClient.js';
 export { CONTEXTUAL_DELTA_BOUNDS, sortEventsChronologically, buildRankerPairsFromEvents, fitAndEvaluatePersonalRanker } from './personalRankerCompute.js';
@@ -10,11 +10,10 @@ const collabGraphCache = new WeakMap();
 let pendingFit = null;
 
 export function countRankerOutcomes(events = []) {
-  return events.filter(event => ['playback-complete', 'user-skip', 'dj-transition', 'song-like', 'song-unlike'].includes(event?.eventType)
-    || (event?.eventType === 'playback-start' && event.pickedBy === 'user')).length;
+  return events.filter(event => event && outcomeWeight(event) !== 0).length;
 }
-export function shouldFitRanker(cached, outcomeCount, force = false) {
-  return force || !cached || !Number.isFinite(cached.outcomeCount) || outcomeCount - cached.outcomeCount >= 10;
+export function shouldFitRanker(cached, outcomeCount, force = false, vectorSpace) {
+  return force || !cached || !Number.isFinite(cached.outcomeCount) || outcomeCount < cached.outcomeCount || outcomeCount - cached.outcomeCount >= 10 || (vectorSpace !== undefined && cached.vectorSpace !== vectorSpace);
 }
 
 export function resolvePersonalRankerCollab(state) {
@@ -85,18 +84,25 @@ export async function refreshPersonalRanker({
   gemmaVectors = null,
   now = Date.now(),
   force = false,
+  vectorModel = '',
+  vectorDimensions = 0,
 } = {}) {
   const cached = await loadPersonalRankerState();
   const outcomeCount = countRankerOutcomes(playbackEvents);
-  if (!shouldFitRanker(cached, outcomeCount, force)) {
+  const vectorSpace = `${vectorModel}:${vectorDimensions}`;
+  if (!shouldFitRanker(cached, outcomeCount, force, vectorSpace)) {
     applyPersonalRankerState(cached);
     return cached;
   }
-  if (pendingFit) return pendingFit;
+  if (pendingFit) {
+    await pendingFit;
+    return refreshPersonalRanker({ songs, playbackEvents, likedSongKeys, gemmaVectors, now, force, vectorModel, vectorDimensions });
+  }
   pendingFit = (async () => {
     const fitted = await fitPersonalRankerAsync({ songs, playbackEvents, likedSongKeys, gemmaVectors, now });
     if (!fitted) return cached;
     fitted.outcomeCount = outcomeCount;
+    fitted.vectorSpace = vectorSpace;
     applyPersonalRankerState(fitted);
     await savePersonalRankerState(fitted);
     return fitted;

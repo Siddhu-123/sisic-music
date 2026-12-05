@@ -1489,29 +1489,19 @@ test('progress ticks notify leaf subscribers without rendering the App snapshot 
   unsubscribeApp(); unsubscribeLeaf();
 });
 
-test('queue persistence coalesces bursts, skips unchanged snapshots, and flushes the latest edit', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let now = 1000;
+test('structural queue changes write immediately while unchanged snapshots are skipped', t => {
   let writes = 0;
   const storage = { getItem: () => null, setItem: () => { writes++; } };
-  const { c } = fixture(t, { storage, now: () => now });
+  const { c } = fixture(t, { storage });
   c.persist({ flush: true });
   const initial = writes;
   c.persist({ flush: true });
-  assert.equal(writes, initial, 'unchanged snapshots do not serialize/write again');
+  assert.equal(writes, initial);
   for (let i = 1; i <= 5; i++) {
     c.update({ queue: songs.slice(0, i % 4 + 1), queueRevision: i });
     c.persist();
+    assert.equal(writes, initial + i);
   }
-  assert.equal(writes, initial, 'burst edits wait for the trailing write');
-  now += 250;
-  t.mock.timers.tick(250);
-  assert.equal(writes, initial + 1);
-  c.update({ queue: songs });
-  c.persist();
-  c.dispose();
-  assert.equal(writes, initial + 2, 'dispose flushes the latest edit before the timer');
-  assert.equal(c.persistTimer, null);
 });
 
 test('infinite radio skips listening-memory cooldowns without blocking user selections', async t => {
@@ -1604,4 +1594,59 @@ test('manual queue provenance stays user across DJ transitions and reorderQueue 
   c.playNext({ reason: 'user-next' });
   const skipEvent = c.state.playbackEventQueue.findLast(ev => ev.eventType === 'user-skip');
   assert.equal(skipEvent.pickedBy, 'user');
+});
+
+test('v2 storage isolates old tabs, migrates v1 only when absent, and protects failed loads', t => {
+  const legacy = 'sisic:queue-state:v1';
+  const entries = new Map([[legacy, JSON.stringify({ queue: [songs[0]] })]]);
+  const storage = { getItem: key => entries.get(key) ?? null, setItem: (key, value) => entries.set(key, value) };
+  assert.notEqual(QUEUE_STORAGE_KEY, legacy);
+  const { c } = fixture(t, { storage });
+  assert.equal(c.state.queue[0].songKey, 'a');
+  c.persist({ flush: true });
+  assert.equal(JSON.parse(entries.get(legacy)).queue[0].songKey, 'a');
+  entries.set(QUEUE_STORAGE_KEY, '{broken');
+  const { c: broken } = fixture(t, { storage });
+  assert.equal(broken.state.queue.length, 0);
+  broken.persist({ flush: true });
+  assert.equal(entries.get(QUEUE_STORAGE_KEY), '{broken');
+});
+
+test('structural edits persist immediately and survive another tab sync', async t => {
+  const storage = sharedStorage();
+  const { c: a } = fixture(t, { storage });
+  a.update({ queue: [songs[0]], queueRevision: 1 }); a.persist({ flush: true });
+  const { c: b } = fixture(t, { storage });
+  await settle();
+  a.addToQueue(songs[1]);
+  assert.equal(JSON.parse(storage.getItem(QUEUE_STORAGE_KEY)).queue.length, 2);
+  b.toggleRepeat(); b.persist({ flush: true });
+  assert.equal(JSON.parse(storage.getItem(QUEUE_STORAGE_KEY)).queue.length, 2, 'repeat keeps edit');
+  a.syncFromStorage();
+  assert.deepEqual(a.state.queue.map(x => x.songKey), ['a', 'b']);
+});
+
+test('advancing to the next song persists the new queue index', async t => {
+  const { c, storage } = fixture(t);
+  c.setQueueAndPlay(songs, 0);
+  await settle();
+  c.persist({ flush: true });
+  await c.playNext({ reason: "user-skip" });
+  await settle();
+  c.persist({ flush: true });
+  assert.equal(c.state.queueIndex, 1);
+  assert.equal(JSON.parse(storage.getItem(QUEUE_STORAGE_KEY)).queueIndex, 1);
+});
+
+test('picking another queued song persists its index without a queue change', async t => {
+  const { c, storage } = fixture(t);
+  c.setQueueAndPlay(songs, 0);
+  await settle();
+  c.persist({ flush: true });
+  const queueBefore = c.state.queue;
+  await c.select(2, { startedBy: 'user-pick' });
+  await settle();
+  c.persist({ flush: true });
+  assert.equal(c.state.queue, queueBefore);
+  assert.equal(JSON.parse(storage.getItem(QUEUE_STORAGE_KEY)).queueIndex, 2);
 });

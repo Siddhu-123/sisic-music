@@ -1838,6 +1838,7 @@ function App() {
             playbackEvents: canonicalPlaybackEvents,
             likedSongKeys: canonicalLikedKeys,
             gemmaVectors: gemmaVectors.size ? gemmaVectors : null,
+            vectorModel: activeVectorModel, vectorDimensions: activeVectorDimensions,
           }).then(nextState => {
             if (active && nextState) setPersonalRankerState(nextState);
           }).catch(() => {});
@@ -1853,7 +1854,7 @@ function App() {
       cancelIdle();
       interactionEvents.forEach(type => window.removeEventListener(type, schedule));
     };
-  }, [canonicalLikedKeys, canonicalPlaybackEvents, exploreLibrarySongs, gemmaVectors]);
+  }, [canonicalLikedKeys, canonicalPlaybackEvents, exploreLibrarySongs, gemmaVectors, activeVectorModel, activeVectorDimensions]);
 
   const memoryPanelOpen = showQueue || isTasteProfileOpen || Boolean(songInfo);
   const listeningMemory = useMemo(() => {

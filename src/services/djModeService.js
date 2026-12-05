@@ -270,6 +270,27 @@ export function buildDjSessionSteer(playbackEvents = [], songByKey = new Map()) 
   return sessionSteer;
 }
 
+// Ranker needs only the start-of-track probability, so summarize each snapshot once.
+const startSkipCache = new WeakMap();
+function startSkipProbability(observations, songKey) {
+  let summary = startSkipCache.get(observations);
+  if (!summary) {
+    summary = { samples: 0, skips: 0, tracks: new Map() };
+    for (const item of observations) {
+      if (!(item.entryPosition <= 0 && item.position >= 0
+        && (item.position >= DJ_SKIP_HORIZON_SECONDS || item.skipped || item.complete))) continue;
+      const track = summary.tracks.get(item.songKey) || { samples: 0, skips: 0 };
+      track.samples++; summary.samples++;
+      if (item.skipped && item.skipPosition <= DJ_SKIP_HORIZON_SECONDS) { track.skips++; summary.skips++; }
+      summary.tracks.set(item.songKey, track);
+    }
+    startSkipCache.set(observations, summary);
+  }
+  const track = summary.tracks.get(songKey) || { samples: 0, skips: 0 };
+  const prior = (summary.skips - track.skips + 0.5) / (summary.samples - track.samples + 2.5);
+  return Math.min(track.samples < 4 ? 0.49 : 1, (track.skips + prior) / (track.samples + 1));
+}
+
 export function rankDjCandidates({ source, songs = [], similarityFor = styleSimilarity, playbackEvents = [], likedSongKeys = [], transitionScores = new Map(), history = {}, positionSeconds, now = Date.now(), listeningMemory, currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent), rankerWeights, observations = buildSkipObservations(playbackEvents), songByKey = new Map(songs.map(song => [keyOf(song), song])), sessionSteer = buildDjSessionSteer(playbackEvents, songByKey) } = {}) {
   const sourceKey = keyOf(source);
   const profile = buildContextualTasteProfile(songs, playbackEvents, { now, currentContext, likedSongKeys });
@@ -288,7 +309,7 @@ export function rankDjCandidates({ source, songs = [], similarityFor = styleSimi
   });
   return contextual.map((song, index) => {
     const transition = transitionScores.get(transitionCacheKey(source, song, positionSeconds)) || scoreDjTransition(source, song, positionSeconds, { similarity: similarityFor(source, song) });
-    const skipRisk = predictSkipProbability({ song, songs, songByKey, observations, positionSeconds: 0, currentContext }).probability;
+    const skipRisk = startSkipProbability(observations, keyOf(song));
     const rawScore = song.tasteScore ?? song.recommendationScore ?? 0;
     // Match Up Next's 25% session-steer rerank in the same metadata space.
     const baseScore = sessionSteer.state ? 0.75 * rawScore + 0.25 * sessionSteer.score(getSongEmbedding(song)) : rawScore;

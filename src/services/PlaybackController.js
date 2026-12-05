@@ -9,7 +9,8 @@ import { createDjVoice } from './djVoice.js';
 import { broadcastTabMessage } from './tabSync.js';
 import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS } from './listeningMemory.js';
 
-export const QUEUE_STORAGE_KEY = 'sisic:queue-state:v1';
+export const QUEUE_STORAGE_KEY = 'sisic:queue-state:v2';
+const LEGACY_QUEUE_STORAGE_KEY = 'sisic:queue-state:v1';
 const keyOf = queueItemKey;
 const PROGRESS_FIELDS = new Set(['progress', 'duration', 'buffered', 'playedSeconds', 'listenInstanceId']);
 const PERSIST_FIELDS = ['queue', 'manualQueue', 'queueIndex', 'queueId', 'sourceType', 'sourceId', 'sessionId',
@@ -78,7 +79,13 @@ export class PlaybackController {
     this.recommendationAbort = null;
     this.voice = createVoice({ duck: (db, s) => this.setDuck(db, s) });
     let saved;
-    try { saved = restoreQueueState(storage?.getItem(QUEUE_STORAGE_KEY)); } catch { /* storage may be disabled */ }
+    this.queueLoadFailed = false;
+    try {
+      const raw = storage?.getItem(QUEUE_STORAGE_KEY);
+      const source = raw == null ? storage?.getItem(LEGACY_QUEUE_STORAGE_KEY) : raw;
+      saved = restoreQueueState(source);
+      this.queueLoadFailed = source != null && (!saved || (!saved.queue.length && JSON.parse(source)?.queue?.length > 0));
+    } catch { this.queueLoadFailed = true; }
     this.state = {
       currentSong: null, currentSongKey: null, queue: saved?.queue || [], queueIndex: saved?.queueIndex || 0,
       manualQueue: saved?.manualQueue || [],
@@ -100,6 +107,8 @@ export class PlaybackController {
     this.progressStore = createPlaybackProgressStore({ progress: 0, duration: 0, buffered: 0, playedSeconds: 0, listenInstanceId: 0 });
     this.snapshot = transportSnapshot(this.state);
     this.persistTimer = null;
+    this.persistedQueue = this.state.queue;
+    this.persistedManualQueue = this.state.manualQueue;
     this.lastWriteAt = -Infinity;
     this.lastPersistInput = null;
     this.originalQueue = saved?.originalQueue || [];
@@ -234,6 +243,8 @@ export class PlaybackController {
   persist = ({ broadcast = true, flush = false } = {}) => {
     this.persistBroadcast = this.persistBroadcast || broadcast;
     const delay = 250;
+    const structural = this.state.queue !== this.persistedQueue || this.state.manualQueue !== this.persistedManualQueue;
+    if (structural) flush = true;
     if (!flush) {
       if (!this.persistTimer) {
         this.persistTimer = setTimeout(() => { this.persistTimer = null; this.persist({ broadcast: false, flush: true }); }, delay);
@@ -247,17 +258,32 @@ export class PlaybackController {
     input.originalQueue = this.originalQueue;
     input.positionSeconds = this.loading ? this.state.resumePosition : this.audio?.currentTime || this.state.resumePosition;
     input.isPlaying = this.desiredPlaying;
+    if (this.queueLoadFailed && !input.queue.length) return;
+    if (!structural) {
+      try {
+        const remote = restoreQueueState(this.storage?.getItem(QUEUE_STORAGE_KEY));
+        if (remote) { input.queue = remote.queue; input.manualQueue = remote.manualQueue; input.originalQueue = remote.originalQueue; input.queueIndex = remote.queueIndex; }
+      } catch { return; }
+    }
     const shouldBroadcast = this.persistBroadcast;
     this.persistBroadcast = false;
     if (this.lastPersistInput && Object.keys(input).every(key => Object.is(input[key], this.lastPersistInput[key]))) return;
     try {
       this.storage?.setItem(QUEUE_STORAGE_KEY, serializeQueueState(input));
       this.lastPersistInput = input;
+      this.persistedQueue = this.state.queue;
+      this.persistedManualQueue = this.state.manualQueue;
+      this.queueLoadFailed = false;
       this.lastWriteAt = this.now();
       if (shouldBroadcast) broadcastTabMessage('queue-state-updated', { queueRevision: this.state.queueRevision });
     } catch { /* full or disabled storage must never interrupt playback */ }
   };
   syncFromStorage = () => {
+    if (this.state.queue !== this.persistedQueue || this.state.manualQueue !== this.persistedManualQueue) {
+      this.persist({ flush: true });
+      if (this.state.queue !== this.persistedQueue || this.state.manualQueue !== this.persistedManualQueue) return false;
+    }
+    clearTimeout(this.persistTimer); this.persistTimer = null;
     let saved;
     try { saved = restoreQueueState(this.storage?.getItem(QUEUE_STORAGE_KEY)); } catch { return false; }
     if (!saved) return false;
@@ -290,6 +316,7 @@ export class PlaybackController {
         currentSongKey: nextKey,
         queueRevision: this.state.queueRevision + 1,
       });
+      this.persistedQueue = this.state.queue; this.persistedManualQueue = this.state.manualQueue;
       if (this.audio) this.applySettings(this.audio);
       return true;
     }
@@ -299,6 +326,7 @@ export class PlaybackController {
       eqGains: saved.eqGains || this.state.eqGains,
       eqEnabled: saved.eqEnabled !== false,
     });
+    this.persistedManualQueue = this.state.manualQueue;
     if (this.audio) this.applySettings(this.audio);
     return true;
   };
@@ -1208,6 +1236,7 @@ export class PlaybackController {
     return this.select(index, { startedBy: 'user-pick' });
   };
   clearQueue = () => {
+    this.queueLoadFailed = false;
     this.stop(); this.cancelPreload(); this.originalQueue = []; this.failed.clear(); this.played.clear();
     this.recommendationAbort?.abort();
     this.update({ queue: [], manualQueue: [], queueIndex: 0, queueRevision: this.state.queueRevision + 1 }); this.persist();

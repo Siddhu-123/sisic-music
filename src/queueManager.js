@@ -76,16 +76,18 @@ const MIX_STYLES = ['beat-blend', 'filter-blend', 'echo-out', 'cut'];
 // The last 3 mix styles, newest first (repeats allowed: only the order matters), so the next mix can rotate.
 const restoreMixStyles = value => (Array.isArray(value) ? value.filter(style => MIX_STYLES.includes(style)).slice(0, 3) : []);
 
+const recordKey = song => { const key = queueItemKey(song); return typeof key === 'number' ? `number:${key}` : String(key).startsWith('number:') || String(key).startsWith('string:') ? `string:${key}` : key; };
+
 export function serializeQueueState(state = {}) {
   const restored = restoreQueueState(state);
   if (!restored) return JSON.stringify(null);
   const fields = ['songKey', 'id', 'driveFileId', 'track', 'artist', 'album', 'filename', 'duration', 'durationSeconds', 'artwork', 'cover', 'coverUrl', 'image', 'artworkUrl', 'mimeType', 'playlistName', 'isTestTrack', '_pickedBy', '_playbackSourceType', '_playbackSourceId'];
   const records = {};
   for (const song of [...restored.queue, ...restored.manualQueue, ...restored.originalQueue]) {
-    const key = queueItemKey(song);
+    const key = recordKey(song);
     if (key && !Object.hasOwn(records, key)) records[key] = Object.fromEntries(fields.filter(field => song[field] != null).map(field => [field, song[field]]));
   }
-  return JSON.stringify({ ...restored, queue: restored.queue.map(queueItemKey), manualQueue: restored.manualQueue.map(queueItemKey), originalQueue: restored.originalQueue.map(queueItemKey), records, version: 2, savedAt: new Date().toISOString() });
+  return JSON.stringify({ ...restored, queue: restored.queue.map(recordKey), manualQueue: restored.manualQueue.map(recordKey), originalQueue: restored.originalQueue.map(recordKey), records, version: 2, savedAt: new Date().toISOString() });
 }
 
 // Saved EQ settings may come from the older five-band layout. Known presets are

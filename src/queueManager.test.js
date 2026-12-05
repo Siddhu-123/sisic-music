@@ -123,3 +123,8 @@ test('compact queue persists keys and restores old and new formats', () => {
   assert.deepEqual(restoreQueueState(saved).queue[0], { songKey: 'a', driveFileId: 'drive', track: 'A', _pickedBy: 'user' });
   assert.deepEqual(restoreQueueState({ version: 1, queue: [item] }).queue[0], item);
 });
+
+test('compact records distinguish numeric and string ids', () => {
+  const queue = [{ id: 7, track: 'number' }, { id: '7', track: 'string' }];
+  assert.deepEqual(restoreQueueState(serializeQueueState({ queue })).queue, queue);
+});

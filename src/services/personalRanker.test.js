@@ -208,7 +208,7 @@ test('ranker retrains only after ten new outcome events', async () => {
   const events = [
     { eventType: 'recommendation-shown' }, { eventType: 'playback-start', pickedBy: 'autoplay' },
     { eventType: 'playback-start', pickedBy: 'user' }, { eventType: 'user-skip' },
-    { eventType: 'playback-complete' }, { eventType: 'dj-transition' },
+    { eventType: 'playback-complete' }, { eventType: 'dj-transition', positionSeconds: 90, durationSeconds: 100 },
     { eventType: 'song-like' }, { eventType: 'song-unlike' },
   ];
   assert.equal(countRankerOutcomes(events), 6);
@@ -221,4 +221,14 @@ test('worker compute module preserves the original exported fit result', async (
   const { fitAndEvaluatePersonalRanker: workerFit } = await import('./personalRankerCompute.js');
   const input = { songs: [{ songKey: 'a' }], playbackEvents: [], now: 1000 };
   assert.deepEqual(workerFit(input), fitAndEvaluatePersonalRanker(input));
+});
+
+test('ranker gate follows trainer outcomes and invalidates changed vector spaces or shrinking history', async () => {
+  const { countRankerOutcomes, shouldFitRanker } = await import('./personalRanker.js');
+  assert.equal(countRankerOutcomes([{ eventType: 'playback-replay' }, { eventType: 'dj-transition', positionSeconds: 5, durationSeconds: 100 }]), 1);
+  const cached = { outcomeCount: 20, vectorSpace: 'a:2' };
+  assert.equal(shouldFitRanker(cached, 19, false, 'a:2'), true);
+  assert.equal(shouldFitRanker(cached, 20, false, 'b:2'), true);
+  assert.equal(shouldFitRanker(cached, 20, false, 'a:3'), true);
+  assert.equal(shouldFitRanker(cached, 20, false, 'a:2'), false);
 });

@@ -1,3 +1,4 @@
+import { fitAndEvaluatePersonalRanker } from './personalRankerCompute.js';
 import { buildUpNextRecommendations } from './contextualRecommendationService.js';
 
 let worker;
@@ -5,6 +6,7 @@ let workerFactory;
 let nextRequestId = 1;
 let syncedLibrary;
 let syncedVectors;
+let syncedRevision;
 let syncedEvents = [];
 let syncedOptions = {};
 const pending = new Map();
@@ -20,6 +22,7 @@ function clearWorker() {
   workerFactory = undefined;
   syncedLibrary = undefined;
   syncedVectors = undefined;
+  syncedRevision = undefined;
   syncedEvents = [];
   syncedOptions = {};
 }
@@ -62,7 +65,7 @@ function stripNonCloneables(params = {}) {
 
 
 export function prepareRecommendationPayload(params, previous = {}) {
-  const { librarySongs, gemmaVectors, playbackEvents = [], currentSong, manualQueue, ...options } = stripNonCloneables(params);
+  const { librarySongs, gemmaVectors, libraryRevision, playbackEvents = [], currentSong, manualQueue, ...options } = stripNonCloneables(params);
   const previousOptions = previous.options || {};
   const changedOptions = Object.fromEntries(Object.entries(options).filter(([key, value]) => !Object.is(value, previousOptions[key])));
   const removedOptions = Object.keys(previousOptions).filter(key => !Object.hasOwn(options, key));
@@ -75,8 +78,8 @@ export function prepareRecommendationPayload(params, previous = {}) {
     payload: { currentSong, manualQueue },
     sync: {
       options: changedOptions, removedOptions,
-      ...(previous.library !== librarySongs ? { librarySongs } : {}),
-      ...(previous.vectors !== gemmaVectors ? { gemmaVectors } : {}),
+      ...(previous.library !== librarySongs || previous.libraryRevision !== libraryRevision ? { librarySongs } : {}),
+      ...(previous.vectors !== gemmaVectors || previous.libraryRevision !== libraryRevision ? { gemmaVectors } : {}),
       eventsReset: !prefixMatches,
       events: prefixMatches ? playbackEvents.slice(oldEvents.length) : playbackEvents,
     },
@@ -84,14 +87,22 @@ export function prepareRecommendationPayload(params, previous = {}) {
 }
 
 export async function fitPersonalRankerAsync(payload, { createWorker } = {}) {
-  if (typeof Worker === 'undefined' && !createWorker) return null;
-  const instance = getWorker(createWorker);
-  const requestId = nextRequestId++;
-  return new Promise((resolve, reject) => {
-    pending.set(requestId, { resolve, reject, mode: 'fit-personal-ranker' });
-    try { instance.postMessage({ requestId, mode: 'fit-personal-ranker', payload }); }
-    catch (error) { failPending(error); }
-  });
+  try {
+    if (typeof Worker === 'undefined' && !createWorker) throw new Error('Worker unavailable');
+    const instance = getWorker(createWorker);
+    const requestId = nextRequestId++;
+    return await new Promise((resolve, reject) => {
+      pending.set(requestId, { resolve, reject, mode: 'fit-personal-ranker' });
+      try { instance.postMessage({ requestId, mode: 'fit-personal-ranker', payload }); }
+      catch (error) { failPending(error); }
+    });
+  } catch {
+    return new Promise((resolve, reject) => {
+      const run = () => { try { resolve(fitAndEvaluatePersonalRanker(payload)); } catch (error) { reject(error); } };
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2000 });
+      else setTimeout(run, 0);
+    });
+  }
 }
 
 /**
@@ -115,12 +126,13 @@ export async function computeUpNextRecommendationsAsync(params = {}, { createWor
     const items = await new Promise((resolve, reject) => {
       pending.set(requestId, { resolve, reject });
       try {
-        const message = prepareRecommendationPayload(params, { library: syncedLibrary, vectors: syncedVectors, events: syncedEvents, options: syncedOptions });
+        const message = prepareRecommendationPayload(params, { library: syncedLibrary, vectors: syncedVectors, libraryRevision: syncedRevision, events: syncedEvents, options: syncedOptions });
         instance.postMessage({ requestId, mode: 'up-next', ...message });
         syncedLibrary = params.librarySongs;
         syncedVectors = params.gemmaVectors;
+        syncedRevision = params.libraryRevision;
         syncedEvents = (params.playbackEvents || []).slice();
-        const { librarySongs: _library, gemmaVectors: _vectors, playbackEvents: _events, currentSong: _current, manualQueue: _queue, ...options } = stripNonCloneables(params);
+        const { librarySongs: _library, gemmaVectors: _vectors, libraryRevision: _revision, playbackEvents: _events, currentSong: _current, manualQueue: _queue, ...options } = stripNonCloneables(params);
         syncedOptions = options;
       } catch (error) {
         if (worker === instance) failPending(error);

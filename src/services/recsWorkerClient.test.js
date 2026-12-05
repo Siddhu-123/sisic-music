@@ -38,3 +38,24 @@ test('worker produces the same fit and recommendations as the pure computations'
     globalThis.self = previousSelf;
   }
 });
+
+test('personal fit falls back at idle when worker is unavailable or fails', async () => {
+  const { fitPersonalRankerAsync } = await import('./recsWorkerClient.js');
+  const { fitAndEvaluatePersonalRanker } = await import('./personalRankerCompute.js');
+  const payload = { songs: [{ songKey: 'a' }], playbackEvents: [], now: 123 };
+  let idleCalls = 0;
+  const old = globalThis.requestIdleCallback;
+  globalThis.requestIdleCallback = callback => { idleCalls++; setTimeout(callback, 0); };
+  try {
+    assert.deepEqual(await fitPersonalRankerAsync(payload), fitAndEvaluatePersonalRanker(payload));
+    assert.deepEqual(await fitPersonalRankerAsync(payload, { createWorker: () => { throw Error('failed'); } }), fitAndEvaluatePersonalRanker(payload));
+    assert.deepEqual(await fitPersonalRankerAsync(payload, { createWorker: () => ({ postMessage() { this.onerror({ preventDefault() {} }); }, terminate() {} }) }), fitAndEvaluatePersonalRanker(payload));
+    assert.equal(idleCalls, 3);
+  } finally { globalThis.requestIdleCallback = old; }
+});
+
+test('explicit revision resyncs mutated library and vectors', () => {
+  const library = [{ songKey: 'a' }], vectors = new Map();
+  const sync = prepareRecommendationPayload({ librarySongs: library, gemmaVectors: vectors, libraryRevision: 2 }, { library, vectors, libraryRevision: 1 }).sync;
+  assert.equal(sync.librarySongs, library); assert.equal(sync.gemmaVectors, vectors);
+});
