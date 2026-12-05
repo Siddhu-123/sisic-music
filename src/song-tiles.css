@@ -38,10 +38,7 @@
   color: var(--c-white);
   background: var(--c-black);
 }
-.content-rail > .song-card.song-card--group25 {
-  min-height: 0;
-}
-.content-rail > .song-card.song-card--group25 .song-card__primary {
+.content-rail > .song-card.song-card--group25, .content-rail > .song-card.song-card--group25 .song-card__primary {
   min-height: 0;
 }
 .tile-face {
@@ -53,12 +50,15 @@
   font-family: Inter,system-ui,sans-serif;
   text-align: left;
 }
-.tile-face__backdrop,.tile-face__layer {
+.tile-face__backdrop {
   position: absolute;
   inset: 0;
   border-radius: inherit;
 }
 .tile-face__layer {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
   overflow: hidden;
 }
 /* Any aspect ratio: a square box as tall as the tile, so the image's short side equals the tile's long side and cover never leaves bars. */
@@ -67,8 +67,8 @@
   left: -6cqw;
   top: 0;
   display: block;
-  width: 112cqw !important;
-  height: 112cqw !important;
+  width: 112cqw;
+  height: 112cqw;
   max-width: none;
   object-fit: cover;
   aspect-ratio: auto !important;
@@ -116,8 +116,8 @@
   position: absolute;
   left: -13.6667cqw;
   top: -8.3333cqw;
-  width: 112cqw !important;
-  height: 112cqw !important;
+  width: 112cqw;
+  height: 112cqw;
   max-width: none;
   object-fit: cover;
   aspect-ratio: auto !important;
@@ -148,7 +148,21 @@
   mask: linear-gradient(var(--c-black) 0 0) content-box,linear-gradient(var(--c-black) 0 0);
   mask-composite: exclude;
 }
-.tile-face__title,.tile-face__artist {
+.tile-face__title {
+  position: relative;
+  padding: 0;
+  color: var(--c-white);
+  font-weight: var(--fw-regular);
+  line-height: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 49.6667cqw;
+  text-shadow: none;
+  margin: 1.6667cqw 0 0 6.3333cqw;
+  font-size: 6.6667cqw;
+}
+.tile-face__artist {
   position: relative;
   margin: 0;
   padding: 0;
@@ -160,12 +174,6 @@
   text-overflow: ellipsis;
   max-width: 49.6667cqw;
   text-shadow: none;
-}
-.tile-face__title {
-  margin: 1.6667cqw 0 0 6.3333cqw;
-  font-size: 6.6667cqw;
-}
-.tile-face__artist {
   margin-left: 6.3333cqw;
   font-size: 4cqw;
 }
@@ -212,20 +220,23 @@
   pointer-events: none;
 }
 /* Right-anchored flex: a hovered pill grows left and pushes its neighbours aside instead of covering them. */
-.song-prototype-actions__row, .song-prototype-actions__column {
+.song-prototype-actions__row {
   position: absolute;
   right: 0;
   display: flex;
   gap: 7px;
   pointer-events: none;
-}
-.song-prototype-actions__row {
   top: 0;
   flex-direction: row;
   justify-content: flex-end;
   align-items: flex-start;
 }
 .song-prototype-actions__column {
+  position: absolute;
+  right: 0;
+  display: flex;
+  gap: 7px;
+  pointer-events: none;
   top: 52px;
   flex-direction: column;
   align-items: flex-end;
@@ -411,12 +422,6 @@
   transition: opacity .3s ease-out;
 }
 @keyframes song-prototype-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .song-prototype-action, .song-prototype-action__label, .song-prototype-stage, .song-prototype-scrim {
-    transition-duration: .01ms !important;
-    animation-duration: .01ms !important;
-  }
-}
 .playlist-tile {
   cursor: pointer;
   font: inherit;
@@ -436,7 +441,7 @@
 }
 .playlist-tile__mosaic-img {
   display: block;
-  width: 100% !important;
-  height: 100% !important;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
 }

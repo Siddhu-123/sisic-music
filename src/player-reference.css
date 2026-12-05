@@ -101,10 +101,11 @@ body:has(.expanded-player--reference) .queue-panel {
   color: var(--player-muted);
   box-shadow: none;
 }
-.expanded-player--reference .icon-btn:hover, .expanded-player--reference .icon-btn--active {
+.expanded-player--reference .icon-btn:hover {
   color: #99b0ff;
   border-color: #6689ed;
 }
+.expanded-player--reference .icon-btn.icon-btn--active { color: var(--green); border-color: #6689ed; }
 .expanded-player--reference .icon-btn--close {
   margin-left: auto;
 }
@@ -207,8 +208,9 @@ body:has(.expanded-player--reference) .queue-panel {
 .expanded-player--reference .turntable__pitch-control {
   flex: 1 1 240px;
   grid-template-columns: auto minmax(55px, 1fr) auto;
+  color: var(--player-muted);
 }
-.expanded-player--reference .turntable__pitch-control, .expanded-player--reference .turntable__rpm-control {
+.expanded-player--reference .turntable__rpm-control {
   color: var(--player-muted);
 }
 .expanded-player--reference .expanded-player__details-column {
@@ -598,5 +600,10 @@ body:has(.expanded-player--reference) .queue-panel {
   .expanded-player--reference *, .expanded-player--reference *::before, .expanded-player--reference *::after {
     transition: none !important;
     scroll-behavior: auto;
+  }
+}
+@media (max-width: 640px) {
+  .expanded-player--reference .crate-card {
+    flex: 0 0 120px;
   }
 }
