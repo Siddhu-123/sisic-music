@@ -1,3 +1,4 @@
+import { createPlaybackProgressStore } from './playbackProgressStore.js';
 import { VinylAudioEngine } from './VinylAudioEngine.js';
 import { EQ_PRESETS } from './audioGraph.js';
 import { beatFollower, beatSeconds, decodeBeatList, followerStep, hasBeatGrid, incomingStartPosition, phaseErrorSeconds } from './djBeatMath.js';
@@ -9,6 +10,11 @@ import { broadcastTabMessage } from './tabSync.js';
 
 export const QUEUE_STORAGE_KEY = 'sisic:queue-state:v1';
 const keyOf = queueItemKey;
+const PROGRESS_FIELDS = new Set(['progress', 'duration', 'buffered']);
+const PERSIST_FIELDS = ['queue', 'manualQueue', 'queueIndex', 'queueId', 'sourceType', 'sourceId', 'sessionId',
+  'lastEventAt', 'lastPlaybackAt', 'skipsInQueue', 'playedInQueue', 'shuffleMode', 'repeatMode', 'volume', 'muted',
+  'crossfadeSeconds', 'sleepTimer', 'djModeEnabled', 'djVoiceEnabled', 'djHistory', 'eqPreset', 'eqGains', 'eqEnabled'];
+const transportSnapshot = state => Object.fromEntries(Object.entries(state).filter(([key]) => !PROGRESS_FIELDS.has(key)));
 const sameSource = (a, b) => Boolean(a && b && keyOf(a) === keyOf(b) && a.driveFileId === b.driveFileId);
 const bounded = (value, max, fallback = 0) => Number.isFinite(Number(value)) ? Math.max(0, Math.min(max, Number(value))) : fallback;
 const playable = song => Boolean(song?.driveFileId);
@@ -57,7 +63,7 @@ export class PlaybackController {
       sessionId: saved?.sessionId || newId(), lastEventAt: saved?.lastEventAt || 0,
       lastPlaybackAt: saved?.lastPlaybackAt || 0,
       skipsInQueue: saved?.skipsInQueue || 0, playedInQueue: Boolean(saved?.playedInQueue),
-      queueRevision: 0, isPlaying: false, isSpinningDown: false, isBuffering: false,
+      queueRevision: 0, isPlayRequested: false, isPlaying: false, isSpinningDown: false, isBuffering: false,
       progress: 0, duration: 0, buffered: 0, error: '', playbackEvent: null, playbackEventQueue: [],
       shuffleMode: saved?.shuffleMode || 'off', repeatMode: saved?.repeatMode || 'off',
       resumeOnRestore: Boolean(saved?.isPlaying), resumePosition: saved?.positionSeconds || 0,
@@ -68,6 +74,11 @@ export class PlaybackController {
       eqPreset: saved?.eqPreset || 'flat', eqGains: saved?.eqGains || [...EQ_PRESETS.flat.gains], eqEnabled: saved?.eqEnabled !== false,
       rpm: 45, pitchModifier: 1, pitchRange: 0.08,
     };
+    this.progressStore = createPlaybackProgressStore();
+    this.snapshot = transportSnapshot(this.state);
+    this.persistTimer = null;
+    this.lastWriteAt = -Infinity;
+    this.lastPersistInput = null;
     this.originalQueue = saved?.originalQueue || [];
     this.listeners = new Set();
     this.failed = new Set();
@@ -104,11 +115,15 @@ export class PlaybackController {
     this.resolveSong = async song => song;
   }
 
-  getSnapshot = () => this.state;
+  getSnapshot = () => this.snapshot;
   subscribe = listener => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
   update(patch) {
-    this.state = { ...this.state, ...patch, isPlayRequested: this.desiredPlaying };
-    this.listeners.forEach(listener => listener());
+    const next = { ...patch, isPlayRequested: this.desiredPlaying };
+    const changed = Object.keys(next).some(key => !PROGRESS_FIELDS.has(key) && !Object.is(this.state[key], next[key]));
+    this.state = { ...this.state, ...next };
+    if (changed) this.snapshot = transportSnapshot(this.state);
+    this.progressStore.update({ progress: this.state.progress, duration: this.state.duration, buffered: this.state.buffered });
+    if (changed) this.listeners.forEach(listener => listener());
   }
   activate = () => {
     this.active = true;
@@ -116,8 +131,9 @@ export class PlaybackController {
     this.audioRef.current = this.audio;
     this.checkSleep();
   };
-  configurePlayback = ({ enabled, resolveSong, getRecommendations, getRadioExtension }) => {
+  configurePlayback = ({ enabled, resolveSong, getRecommendations, getRadioExtension, isBlockedForAppPick }) => {
     this.resolveSong = resolveSong || this.resolveSong;
+    if (isBlockedForAppPick !== undefined) this.isBlockedForAppPick = isBlockedForAppPick;
     if (getRecommendations !== undefined) this.getRecommendations = getRecommendations;
     if (getRadioExtension !== undefined) this.getRadioExtension = getRadioExtension;
     const shouldRestore = enabled && !this.enabled;
@@ -172,15 +188,31 @@ export class PlaybackController {
       else this.state.eqGains.forEach((gain, i) => audio.setBandGain(i, gain));
     } else audio.applyPreset(this.state.eqPreset);
   }
-  persist = ({ broadcast = true } = {}) => {
+  // Leading write plus one trailing write coalesces queue/telemetry bursts. Lifecycle callers flush.
+  persist = ({ broadcast = true, flush = false } = {}) => {
+    this.persistBroadcast = this.persistBroadcast || broadcast;
+    const delay = 250 - (this.now() - this.lastWriteAt);
+    if (!flush && delay > 0) {
+      if (!this.persistTimer) {
+        this.persistTimer = setTimeout(() => { this.persistTimer = null; this.persist({ broadcast: false, flush: true }); }, delay);
+        this.persistTimer.unref?.();
+      }
+      return;
+    }
+    clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+    const input = Object.fromEntries(PERSIST_FIELDS.map(key => [key, this.state[key]]));
+    input.originalQueue = this.originalQueue;
+    input.positionSeconds = this.loading ? this.state.resumePosition : this.audio?.currentTime || this.state.resumePosition;
+    input.isPlaying = this.desiredPlaying;
+    const shouldBroadcast = this.persistBroadcast;
+    this.persistBroadcast = false;
+    if (this.lastPersistInput && Object.keys(input).every(key => Object.is(input[key], this.lastPersistInput[key]))) return;
     try {
-      const { playbackEvent, playbackEventQueue, ...persistedState } = this.state;
-      this.storage?.setItem(QUEUE_STORAGE_KEY, serializeQueueState({
-        ...persistedState, originalQueue: this.originalQueue,
-        positionSeconds: this.loading ? this.state.resumePosition : this.audio?.currentTime || this.state.resumePosition,
-        isPlaying: this.desiredPlaying,
-      }));
-      if (broadcast) broadcastTabMessage('queue-state-updated', { queueRevision: this.state.queueRevision });
+      this.storage?.setItem(QUEUE_STORAGE_KEY, serializeQueueState(input));
+      this.lastPersistInput = input;
+      this.lastWriteAt = this.now();
+      if (shouldBroadcast) broadcastTabMessage('queue-state-updated', { queueRevision: this.state.queueRevision });
     } catch { /* full or disabled storage must never interrupt playback */ }
   };
   syncFromStorage = () => {
@@ -998,7 +1030,7 @@ export class PlaybackController {
       const song = radio.next();
       if (!song) break;
       const key = keyOf(song);
-      if (!key || seen.has(key)) continue;
+      if (!key || seen.has(key) || this.isBlockedForAppPick?.(key)) continue;
       seen.add(key);
       additions.push({ ...cleanSong(song), _playbackSourceType: 'radio', _playbackSourceId: 'infinite-radio', _pickedBy: 'radio' });
     }
@@ -1296,13 +1328,13 @@ export class PlaybackController {
   setEqEnabled = enabled => { this.audio?.setEqEnabled?.(enabled); this.update({ eqEnabled: enabled !== false }); this.persist(); };
   clearError = () => this.update({ error: '' });
   setPlayerError = message => this.update({ error: message || '', isBuffering: false });
-  visibilityChanged = hidden => { this.audio?.handleVisibilityChange(hidden); this.retiring?.handleVisibilityChange(hidden); this.checkSleep(); this.persist(); };
+  visibilityChanged = hidden => { this.audio?.handleVisibilityChange(hidden); this.retiring?.handleVisibilityChange(hidden); this.checkSleep(); this.persist({ flush: true }); };
   dispose = () => {
     this.voice?.cancel?.();
     this.djPlan = null;
     this.recommendationAbort?.abort();
     this.update({ djPlan: null, djPrediction: null });
-    this.persist(); this.active = false; this.enabled = false; this.cancelLoad(); this.cancelPreload(); this.finishFade();
+    this.persist({ flush: true }); this.active = false; this.enabled = false; this.cancelLoad(); this.cancelPreload(); this.finishFade();
     this.followLoop?.stop('finished'); this.followLoop = null;
     this.audio?.dispose(); this.standby?.dispose(); this.audio = null; this.standby = null; this.loadedSong = null;
   };

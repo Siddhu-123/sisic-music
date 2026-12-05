@@ -31,15 +31,24 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
   const playedRef = useRef([]); // { key, artist } of songs DJ mode has worked from, newest last
   const commentaryMemoryRef = useRef({ recent: [] });
 
-  useEffect(() => { latest.current = { player, songs, playbackEvents, likedSongKeys, observations, rankerWeights }; });
+  useEffect(() => { latest.current = { player, songs, playbackEvents, likedSongKeys, observations, rankerWeights }; }, [player, songs, playbackEvents, likedSongKeys, observations, rankerWeights]);
   useEffect(() => {
     if (!player.djModeEnabled || !player.isPlaying) return undefined;
     let cancelled = false;
     let busy = false;
+    const store = player.progressStore;
+    let progress = store?.getSnapshot();
+    const unsubscribe = store?.subscribe(() => { progress = store.getSnapshot(); });
+    let previousInputs = null;
     const evaluate = async () => {
       if (busy || cancelled) return;
       const state = latest.current;
-      const p = state.player;
+      const p = { ...state.player, ...progress };
+      const inputs = [p.currentSongKey, p.queueRevision, p.isBuffering, p.repeatMode, p.sleepTimer, p.djPlan,
+        p.djHistory, p.crossfadeSeconds, p.djVoiceEnabled, p.progress, p.duration,
+        state.songs, state.observations, state.playbackEvents, state.likedSongKeys];
+      if (previousInputs && inputs.every((value, index) => Object.is(value, previousInputs[index]))) return;
+      previousInputs = inputs;
       if (!p.currentSong || p.djPlan || p.isBuffering || p.repeatMode === 'one' || p.sleepTimer?.mode === 'track') return;
       if (!Number.isFinite(p.duration) || p.duration <= 4) return;
       const positionSeconds = p.progress / 100 * p.duration;
@@ -131,8 +140,9 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         if (plan?.transitionAtSeconds == null) return;
 
         const current = latest.current.player;
+        const currentProgress = current.progressStore?.getSnapshot() || current;
         if (current.currentSongKey !== p.currentSongKey || current.queueRevision !== p.queueRevision
-          || Math.abs(current.progress / 100 * current.duration - positionSeconds) > 4) return;
+          || Math.abs(currentProgress.progress / 100 * currentProgress.duration - positionSeconds) > 4) return;
 
         let commentaryText = null;
         if (p.djVoiceEnabled && kind) {
@@ -191,6 +201,6 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
     };
     evaluate();
     const timer = setInterval(evaluate, 3000);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [player.djModeEnabled, player.isPlaying, player.currentSongKey]);
+    return () => { cancelled = true; clearInterval(timer); unsubscribe?.(); };
+  }, [player.djModeEnabled, player.isPlaying, player.currentSongKey, player.progressStore]);
 }

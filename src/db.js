@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import Dexie from 'dexie';
 import { asSongRecord, getPlaylistKey, getSongKey } from './songIdentity.js';
 import { parseDurationSeconds } from './services/downloadPolicy.js';
@@ -813,6 +815,93 @@ export async function syncDownloadJobsToDb(jobs = [], { replaceSnapshot = false 
   });
 }
 
+function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows) {
+  const playlistByKey = new Map(playlistsRaw.map(pl => [pl.playlistKey, pl]));
+  const embeddingsBySongKey = new Map(embeddingRows.map(embedding => [embedding.songKey, embedding]));
+  const linksBySong = new Map();
+  const countsByPlaylist = new Map();
+  for (const link of links) {
+    if (!linksBySong.has(link.songKey)) linksBySong.set(link.songKey, []);
+    linksBySong.get(link.songKey).push(link.playlistKey);
+    countsByPlaylist.set(link.playlistKey, (countsByPlaylist.get(link.playlistKey) || 0) + 1);
+  }
+
+  const jobsBySong = new Map();
+  const jobFileIds = new Set();
+  for (const job of jobsRaw) {
+    if (job.jobFileId) jobFileIds.add(job.jobFileId);
+    const prev = jobsBySong.get(job.songKey);
+    if (!prev || String(job.updatedAt || '') > String(prev.updatedAt || '')) {
+      jobsBySong.set(job.songKey, job);
+    }
+  }
+
+  const songs = songsRaw.map(rawSong => {
+    const song = withoutLegacyAudioState(rawSong);
+    const playlistKeys = linksBySong.get(song.songKey) || [];
+    const playlistNames = playlistKeys.map(key => playlistByKey.get(key)?.name).filter(Boolean);
+    const embedding = embeddingsBySongKey.get(song.songKey);
+    const hasJobFileAsDriveFile = Boolean(song.driveFileId && jobFileIds.has(song.driveFileId));
+    return {
+      ...song,
+      driveFileId: hasJobFileAsDriveFile ? null : song.driveFileId,
+      playlistKeys,
+      playlists: playlistNames,
+      playlistName: playlistNames[0] || '',
+      downloadJob: jobsBySong.get(song.songKey) || null,
+      ...(embedding?.vector?.length ? {
+        vector: embedding.vector,
+        embeddingProvider: embedding.provider || '',
+        embeddingModel: embedding.model || (embedding.vectorType === 'learned-audio' ? 'unknown-audio-model' : 'metadata-ngram-v1'),
+        embeddingModelVersion: embedding.modelVersion || '1.0.0',
+        embeddingDimensions: embedding.dimensions || embedding.vector.length,
+        vectorType: embedding.vectorType || 'metadata',
+        embeddingUpdatedAt: embedding.updatedAt || '',
+      } : {}),
+    };
+  }).sort((a, b) => (a.track || '').localeCompare(b.track || ''));
+
+  const playlists = playlistsRaw
+    .map(pl => ({ ...pl, count: countsByPlaylist.get(pl.playlistKey) || 0 }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  return { songs, playlists };
+}
+
+const EMPTY_ROWS = [];
+function useLibraryTable(tableName) {
+  return useLiveQuery(async () => {
+    try { return { rows: await db.table(tableName).toArray(), error: '' }; }
+    catch (error) { return { rows: EMPTY_ROWS, error: `Local library is unavailable: ${errorMessage(error)}` }; }
+  }, [tableName]);
+}
+const newestFirst = rows => [...rows].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+// Each query observes one table. Telemetry/outbox writes retain the grid's rows and derived objects.
+export function useLibrarySnapshot() {
+  const songs = useLibraryTable('songs');
+  const playlists = useLibraryTable('playlists');
+  const links = useLibraryTable('playlistSongs');
+  const jobs = useLibraryTable('downloadJobs');
+  const embeddings = useLibraryTable('songEmbeddings');
+  const imports = useLibraryTable('importJobs');
+  const embeddingJobs = useLibraryTable('embeddingJobs');
+  const outbox = useLibraryTable('syncOutbox');
+  const events = useLibraryTable('playbackEvents');
+  const rows = useMemo(() => buildLibraryRows(songs?.rows || EMPTY_ROWS, playlists?.rows || EMPTY_ROWS,
+    links?.rows || EMPTY_ROWS, jobs?.rows || EMPTY_ROWS, embeddings?.rows || EMPTY_ROWS), [songs, playlists, links, jobs, embeddings]);
+  const importRows = useMemo(() => newestFirst(imports?.rows || EMPTY_ROWS), [imports]);
+  const embeddingRows = useMemo(() => newestFirst(embeddingJobs?.rows || EMPTY_ROWS), [embeddingJobs]);
+  const outboxRows = useMemo(() => newestFirst(outbox?.rows || EMPTY_ROWS), [outbox]);
+  const eventRows = useMemo(() => [...(events?.rows || EMPTY_ROWS)].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))), [events]);
+  return useMemo(() => {
+    const tables = [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events];
+    if (tables.some(table => !table)) return undefined;
+    return { ...rows, downloadJobs: jobs.rows, importJobs: importRows, embeddingJobs: embeddingRows,
+      syncOutbox: outboxRows, playbackEvents: eventRows, error: tables.find(table => table.error)?.error || '' };
+  }, [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events, rows, importRows, embeddingRows, outboxRows, eventRows]);
+}
+
 export async function getLibrarySnapshot() {
   try {
     const [songsRaw, playlistsRaw, links, jobsRaw, embeddingRows, importJobs, embeddingJobs, syncOutbox, playbackEvents] = await Promise.all([
@@ -827,54 +916,7 @@ export async function getLibrarySnapshot() {
       db.playbackEvents.toArray(),
     ]);
 
-    const playlistByKey = new Map(playlistsRaw.map(pl => [pl.playlistKey, pl]));
-    const embeddingsBySongKey = new Map(embeddingRows.map(embedding => [embedding.songKey, embedding]));
-    const linksBySong = new Map();
-    const countsByPlaylist = new Map();
-    for (const link of links) {
-      if (!linksBySong.has(link.songKey)) linksBySong.set(link.songKey, []);
-      linksBySong.get(link.songKey).push(link.playlistKey);
-      countsByPlaylist.set(link.playlistKey, (countsByPlaylist.get(link.playlistKey) || 0) + 1);
-    }
-
-    const jobsBySong = new Map();
-    const jobFileIds = new Set();
-    for (const job of jobsRaw) {
-      if (job.jobFileId) jobFileIds.add(job.jobFileId);
-      const prev = jobsBySong.get(job.songKey);
-      if (!prev || String(job.updatedAt || '') > String(prev.updatedAt || '')) {
-        jobsBySong.set(job.songKey, job);
-      }
-    }
-
-    const songs = songsRaw.map(rawSong => {
-      const song = withoutLegacyAudioState(rawSong);
-      const playlistKeys = linksBySong.get(song.songKey) || [];
-      const playlistNames = playlistKeys.map(key => playlistByKey.get(key)?.name).filter(Boolean);
-      const embedding = embeddingsBySongKey.get(song.songKey);
-      const hasJobFileAsDriveFile = Boolean(song.driveFileId && jobFileIds.has(song.driveFileId));
-      return {
-        ...song,
-        driveFileId: hasJobFileAsDriveFile ? null : song.driveFileId,
-        playlistKeys,
-        playlists: playlistNames,
-        playlistName: playlistNames[0] || '',
-        downloadJob: jobsBySong.get(song.songKey) || null,
-        ...(embedding?.vector?.length ? {
-          vector: embedding.vector,
-          embeddingProvider: embedding.provider || '',
-          embeddingModel: embedding.model || (embedding.vectorType === 'learned-audio' ? 'unknown-audio-model' : 'metadata-ngram-v1'),
-          embeddingModelVersion: embedding.modelVersion || '1.0.0',
-          embeddingDimensions: embedding.dimensions || embedding.vector.length,
-          vectorType: embedding.vectorType || 'metadata',
-          embeddingUpdatedAt: embedding.updatedAt || '',
-        } : {}),
-      };
-    }).sort((a, b) => (a.track || '').localeCompare(b.track || ''));
-
-    const playlists = playlistsRaw
-      .map(pl => ({ ...pl, count: countsByPlaylist.get(pl.playlistKey) || 0 }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const { songs, playlists } = buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows);
 
     return {
       songs,

@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { PlaybackController, QUEUE_STORAGE_KEY } from '../services/PlaybackController.js';
 import { resolvePlaybackUrl } from '../services/playbackSource.js';
 import { shouldIgnoreGlobalPlaybackShortcut } from '../services/playbackShortcuts.js';
@@ -26,7 +26,7 @@ export function useAudioPlayer() {
   useEffect(() => {
     controller.activate();
     const onVisibility = () => controller.visibilityChanged(document.hidden);
-    const onPageHide = () => controller.persist();
+    const onPageHide = () => controller.persist({ flush: true });
     const timer = window.setInterval(controller.checkSleep, 1000);
     const unsubStorage = subscribeStorageKey(QUEUE_STORAGE_KEY, () => controller.syncFromStorage());
     const unsubTab = subscribeTabMessages(msg => {
@@ -48,18 +48,19 @@ export function useAudioPlayer() {
     const onKeyDown = event => {
       if (shouldIgnoreGlobalPlaybackShortcut(event)) return;
       const key = event.key === ' ' || event.code === 'Space' ? ' ' : event.key;
+      const { progress, duration } = controller.progressStore.getSnapshot();
       const action = {
         ' ': controller.togglePlay, MediaPlayPause: controller.togglePlay, MediaStop: controller.stop,
         MediaTrackNext: () => controller.playNext({ reason: 'user-next' }), MediaTrackPrevious: controller.playPrev,
-        ArrowRight: () => controller.seek(state.progress + 5 / (state.duration || 1) * 100),
-        ArrowLeft: () => controller.seek(state.progress - 5 / (state.duration || 1) * 100),
+        ArrowRight: () => controller.seek(progress + 5 / (duration || 1) * 100),
+        ArrowLeft: () => controller.seek(progress - 5 / (duration || 1) * 100),
         m: controller.toggleMute,
       }[key];
       if (action) { event.preventDefault(); action(); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controller, state.duration, state.progress]);
+  }, [controller]);
 
   const hasSong = Boolean(state.currentSong);
   const songTitle = state.currentSong?.track || '';
@@ -87,8 +88,14 @@ export function useAudioPlayer() {
   }, [hasSong, songTitle, songArtist, songAlbum, songCover]);
 
   useEffect(() => {
-    syncMediaSessionState(navigator.mediaSession, state);
-  }, [state]);
+    const session = navigator.mediaSession;
+    if (!session) return undefined;
+    const report = () => {
+      syncMediaSessionState(session, { ...state, ...controller.progressStore.getSnapshot() });
+    };
+    report();
+    return controller.progressStore.subscribe(report);
+  }, [controller, state]);
 
-  return { ...state, audioRef: controller.audioRef, ...Object.fromEntries(ACTIONS.map(name => [name, controller[name]])) };
+  return useMemo(() => ({ ...state, progressStore: controller.progressStore, getPlaybackSnapshot: controller.getSnapshot, audioRef: controller.audioRef, ...Object.fromEntries(ACTIONS.map(name => [name, controller[name]])) }), [controller, state]);
 }

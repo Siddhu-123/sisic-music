@@ -1,4 +1,5 @@
 import { Suspense } from 'react';
+import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
 import { createPortal } from 'react-dom';
 import { useHashRoute } from '../hooks/useHashRoute.js';
 import { songActions } from './songActions.js';
@@ -33,6 +34,7 @@ export function PlayerBar({
   onMoreLikeThis,
   onSearchLibrary,
 }) {
+  const { progress, duration } = usePlaybackProgress(player);
   const { route, openPanel, closePanel } = useHashRoute();
   const isExpanded = route.panel === 'expanded';
   const setIsExpanded = value => value ? openPanel('expanded') : closePanel('expanded');
@@ -43,8 +45,6 @@ export function PlayerBar({
   const {
     currentSong,
     isPlaying,
-    progress,
-    duration,
     volume,
     shuffleMode,
     togglePlay,
