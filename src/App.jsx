@@ -178,6 +178,8 @@ function youtubeFeedbackCandidate(song) {
   };
 }
 
+const CATALOGUE_CHUNK_SIZE = 150;
+
 function scheduleIdleWork(callback, timeout = 1200) {
   if (typeof window.requestIdleCallback === 'function') {
     const id = window.requestIdleCallback(callback, { timeout });
@@ -535,16 +537,25 @@ function App() {
         const data = await response.json();
         if (cancelled) return;
         const bySongKey = new Map();
-        data.forEach((raw, index) => {
-          const song = asSongRecord({
-            _catalogueId: index,
-            artist: raw.artistName || raw.artist,
-            track: raw.trackName || raw.track,
-            album: raw.album || '',
-            isCatalogueOnly: true,
-          });
-          if (!bySongKey.has(song.songKey)) bySongKey.set(song.songKey, song);
-        });
+        // Map rows in small slices and yield between them so no single task blocks input or paint.
+        for (let start = 0; start < data.length; start += CATALOGUE_CHUNK_SIZE) {
+          if (start > 0) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (cancelled) return;
+          }
+          const end = Math.min(start + CATALOGUE_CHUNK_SIZE, data.length);
+          for (let index = start; index < end; index += 1) {
+            const raw = data[index];
+            const song = asSongRecord({
+              _catalogueId: index,
+              artist: raw.artistName || raw.artist,
+              track: raw.trackName || raw.track,
+              album: raw.album || '',
+              isCatalogueOnly: true,
+            });
+            if (!bySongKey.has(song.songKey)) bySongKey.set(song.songKey, song);
+          }
+        }
         setCatalogue([...bySongKey.values()]);
       } catch (error) {
         if (!cancelled) console.error('Failed to load search catalogue:', error);

@@ -811,45 +811,50 @@ export function rankContextualSongs(songs = [], options = {}) {
   const selected = [];
   if (limit === 0 || scored.length === 0) return selected;
 
-  // Sorting descending by base score lets the greedy artist-diversity pass break early
-  // once item.score falls below bestAdjustedScore (since artistPenalty >= 0).
-  const remaining = scored.slice().sort((a, b) => (
-    (b.score - a.score)
-    || String(a.song.track || '').localeCompare(String(b.song.track || ''))
-  ));
   const artistCounts = new Map();
-  const taken = new Uint8Array(remaining.length);
-  const targetCount = Math.min(limit, remaining.length);
-  let scanStart = 0;
+  // The artist penalty is the same for every song of one artist at any step, so only each
+  // artist's best remaining song can win: keep one sorted queue per artist and compare the heads.
+  const queues = new Map();
+  scored.forEach((item, index) => {
+    item.index = index;
+    if (!queues.has(item.artist)) queues.set(item.artist, []);
+    queues.get(item.artist).push(item);
+  });
+  const trackOf = item => String(item.song.track || '');
+  for (const queue of queues.values()) {
+    queue.sort((a, b) => b.score - a.score
+      || trackOf(a).localeCompare(trackOf(b))
+      || a.index - b.index);
+    queue.position = 0;
+  }
+  const penaltyFor = artist => (artist ? Math.min(0.2, (artistCounts.get(artist) || 0) * 0.11) : 0);
+  const heads = [...queues.values()];
 
-  while (selected.length < targetCount) {
-    while (scanStart < remaining.length && taken[scanStart]) scanStart++;
-    if (scanStart >= remaining.length) break;
-
-    let bestIndex = -1;
+  while (selected.length < limit) {
+    let best = null;
     let bestAdjustedScore = -Infinity;
-    for (let index = scanStart; index < remaining.length; index++) {
-      if (taken[index]) continue;
-      const item = remaining[index];
-      if (bestIndex >= 0 && item.score < bestAdjustedScore - 1e-9) break;
-      const artistPenalty = item.artist ? Math.min(0.2, (artistCounts.get(item.artist) || 0) * 0.11) : 0;
-      const adjustedScore = item.score - artistPenalty;
+    let bestQueue = null;
+    for (const queue of heads) {
+      if (queue.position >= queue.length) continue;
+      const item = queue[queue.position];
+      const adjustedScore = item.score - penaltyFor(item.artist);
       if (
-        bestIndex < 0
-        || adjustedScore > bestAdjustedScore + 1e-9
-        || (Math.abs(adjustedScore - bestAdjustedScore) <= 1e-9 && (
-          item.score > remaining[bestIndex].score + 1e-9
-          || (Math.abs(item.score - remaining[bestIndex].score) <= 1e-9
-            && String(item.song.track || '').localeCompare(String(remaining[bestIndex].song.track || '')) < 0)
+        !best
+        || adjustedScore > bestAdjustedScore
+        || (Math.abs(adjustedScore - bestAdjustedScore) < 1e-9 && (
+          item.score === best.score
+            ? (String(item.song.track || '').localeCompare(String(best.song.track || '')) < 0
+              || (String(item.song.track || '') === String(best.song.track || '') && item.index < best.index))
+            : false
         ))
       ) {
-        bestIndex = index;
+        best = item;
         bestAdjustedScore = adjustedScore;
+        bestQueue = queue;
       }
     }
-    if (bestIndex < 0) break;
-    taken[bestIndex] = 1;
-    const best = remaining[bestIndex];
+    if (!best) break;
+    bestQueue.position += 1;
     artistCounts.set(best.artist, (artistCounts.get(best.artist) || 0) + 1);
     selected.push({
       ...best.song,
