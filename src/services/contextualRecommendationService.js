@@ -20,6 +20,7 @@ import {
   predictSkip,
   transitionPenalty,
 } from './behaviourLearning.js';
+import { buildListeningMemory, isCoolingDown, memoryPenalty, recentlyStartedKeys } from './listeningMemory.js';
 import { GEMMA2_MODEL } from './gemmaVectors.js';
 import {
   DEFAULT_FULL_SCAN_THRESHOLD,
@@ -46,6 +47,7 @@ export function currentSessionEvents(events = [], gapMs = PLAYBACK_SESSION_GAP_M
 export const PLAYBACK_START_EVENT_TYPES = Object.freeze(['playback-start', 'playback-resume']);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const APP_PICKERS = ['autoplay', 'dj', 'radio'];
 // How quickly "what you were just listening to" fades into long-term taste.
 const SEQUENCE_HALF_LIFE_MS = 6 * 60 * 60 * 1000;
 // Time-of-day prior strength (kappa_ctx = 6 sessions) so sparse buckets shrink safely to longTerm.
@@ -148,9 +150,12 @@ function addEventToTrack(track, event) {
 
   if (PLAYBACK_START_EVENT_TYPES.includes(eventType)) {
     track.starts += 1;
-    track.positiveWeight += eventType === 'playback-resume' ? 0.32 : 0.38;
+    // A start the app chose (Up Next, DJ, radio) says nothing about taste; only the user's own starts count.
+    if (!APP_PICKERS.includes(event.pickedBy)) track.positiveWeight += eventType === 'playback-resume' ? 0.32 : 0.38;
   }
-  if (eventType === 'playback-complete' || eventType === 'playback-replay') {
+  // The DJ logs dj-transition, not playback-complete, when it crossfades out of a song near its end.
+  const djCompletion = eventType === 'dj-transition' && completionRatio(event) >= 0.8;
+  if (eventType === 'playback-complete' || eventType === 'playback-replay' || djCompletion) {
     track.completeCount += 1;
     track.positiveWeight += eventType === 'playback-replay' ? 1.2 : 1;
   } else if (eventType === 'playback-pause') {
@@ -486,12 +491,6 @@ function recencyPenalty(lastPlayedAt, now) {
   return Math.max(0, 0.26 * (1 - Math.min(1, ageDays / 14)));
 }
 
-function skipPenalty(lastSkippedAt, now) {
-  if (!lastSkippedAt) return 0;
-  const ageDays = Math.max(0, (now - lastSkippedAt) / DAY_MS);
-  return Math.max(0, 0.3 * (1 - Math.min(1, ageDays / 7)));
-}
-
 function lookup(mapOrObject, key) {
   return mapOrObject instanceof Map ? mapOrObject.get(key) : mapOrObject?.[key];
 }
@@ -619,7 +618,7 @@ export function extractContextualCandidateFeatures(song, ctx = {}) {
   const discovery = plays === 0 ? (ctx.profile?.hasSignal ? 0.7 : 1.0) : 0;
   const now = ctx.now ?? Date.now();
   const recentPenalty = recencyPenalty(lookup(ctx.profile?.lastPlayedAtByKey, key), now)
-    + skipPenalty(lookup(ctx.profile?.lastSkippedAtByKey, key), now);
+    + (ctx.memory ? memoryPenalty(ctx.memory, key) : 0);
   const steerScore = ctx.sessionSteer?.score?.(vector) || 0;
   const skipRisk = ctx.computeSkipRisk
     ? predictSkip({
@@ -712,6 +711,10 @@ export function rankContextualSongs(songs = [], options = {}) {
   const contextBlendWeight = contextEntry?.vector
     ? (contextEntry.sessions / (contextEntry.sessions + CONTEXT_PRIOR_SESSIONS))
     : 0;
+  // Short-term memory of what the user rejected recently (replaces the flat 7-day skip penalty).
+  const memory = options.listeningMemory
+    || (profile?.sessions?.length ? buildListeningMemory(profile.sessions.flatMap(session => session.events || []), { now }) : null);
+  const appPick = options.appPick !== false;
   // Stale sessions hand their weight back to long-term taste instead of
   // steering today's picks with what was played weeks ago.
   const sequenceWeight = Number.isFinite(profile?.sequenceWeight) ? Math.min(1, Math.max(0, profile.sequenceWeight)) : 1;
@@ -779,6 +782,7 @@ export function rankContextualSongs(songs = [], options = {}) {
     sessionSteer: options.sessionSteer,
     computeSkipRisk,
     preparedInterests,
+    memory,
   };
 
   const scored = candidatePool
@@ -799,7 +803,9 @@ export function rankContextualSongs(songs = [], options = {}) {
         plays: extracted.plays,
       };
     })
-    .filter(item => item.key && !excluded.has(item.key));
+    .filter(item => item.key && !excluded.has(item.key)
+      // A cooldown only ever stops app picks; it expires on its own after six hours.
+      && !(appPick && memory && isCoolingDown(memory, item.key, now)));
 
   const limit = Math.floor(Math.max(0, finiteNumber(options.limit, scored.length)));
   const selected = [];
@@ -954,6 +960,7 @@ export function validateAndNormalizeVector(vector, expectedDimensions = EMBEDDIN
  * to contextual playback signals when absent or incompatible.
  */
 export const STAGE3_768D_ENABLED = false;
+const UP_NEXT_POOL_SIZE = 300;
 
 export async function buildUpNextRecommendations({
   currentSong,
@@ -976,7 +983,10 @@ export async function buildUpNextRecommendations({
   stage3TopK = 200,
   collabGraph = null,
   collabWeight = 0,
+  listeningMemory: memoryOption,
+  now: nowOption,
 } = {}) {
+  const now = timestampValue(nowOption, Date.now());
   // An empty map means "no Gemma vectors yet": keep the old MusiCNN/metadata path untouched.
   const gemmaVectors = !metadataOnly && gemmaVectorsOption?.size ? gemmaVectorsOption : null;
   if (!currentSong || !Array.isArray(librarySongs) || librarySongs.length === 0) return [];
@@ -984,8 +994,11 @@ export async function buildUpNextRecommendations({
   if (!currentKey) return [];
 
   // 1. Build exclusion sets: current track, recent history, manual queue
-  const recentKeys = new Set(recentlyPlayedKeys);
+  // Songs started in the last three hours come from the event log, so a reload does not forget them.
+  const recentKeys = recentlyStartedKeys(playbackEvents, { now });
+  for (const key of recentlyPlayedKeys || []) recentKeys.add(key);
   recentKeys.add(currentKey);
+  const memory = memoryOption || buildListeningMemory(playbackEvents, { now });
   const manualKeys = new Set((manualQueue || []).map(s => s?.songKey || getSongKey(s)).filter(Boolean));
 
   const hasDriveFiles = librarySongs.some(s => s?.driveFileId);
@@ -1076,7 +1089,7 @@ export async function buildUpNextRecommendations({
     targetDimensions: currentMeta?.dimensions || gemmaDimensions || EMBEDDING_DIMENSIONS,
     gemmaVectors,
     likedSongKeys,
-    now: Date.now(),
+    now,
   });
   const transStats = playbackEvents.length ? pairTransitionStats(playbackEvents) : null;
   const activeCollabWeight = Number(collabWeight || 0) || 0;
@@ -1086,7 +1099,8 @@ export async function buildUpNextRecommendations({
     ? [currentKey, ...sessionAnchors.filter(key => key !== currentKey)]
     : [];
 
-  // 4. Stage-1 candidate generation at large catalog scales (>= 8K); full scan below.
+  // 4. Stage-1 candidate generation at large catalog scales (>= 8K); full scan below,
+  // then cheap contextual shortlist so async embedding fetches stay bounded to UP_NEXT_POOL_SIZE.
   const hasEmbedding = Boolean(currentVector && currentMeta);
   let activeCandidates = candidates;
   if (candidates.length >= fullScanBelow) {
@@ -1121,8 +1135,26 @@ export async function buildUpNextRecommendations({
     }
   }
 
+  const candidateByKey = new Map(activeCandidates.map(song => [song.songKey || getSongKey(song), song]));
+  const rankedContextual = rankContextualSongs(activeCandidates, {
+    profile,
+    likedSongKeys,
+    excludeSongKeys: Array.from(recentKeys),
+    limit: UP_NEXT_POOL_SIZE,
+    gemmaVectors,
+    sessionSteer: activeSteer,
+    rankerWeights,
+    fullScanBelow: Infinity,
+    listeningMemory: memory,
+    appPick: true,
+    now,
+    ...(useCollab ? { collabGraph, collabWeight: activeCollabWeight, collabAnchorKeys } : {}),
+  });
+  if (rankedContextual.length === 0) return [];
+  const shortlist = rankedContextual.map(item => candidateByKey.get(item.songKey || getSongKey(item)) || item);
+
   const scored = [];
-  for (const candidate of activeCandidates) {
+  for (const candidate of shortlist) {
     const candKey = candidate.songKey || getSongKey(candidate);
     let candMeta = null;
     let candVector = null;
@@ -1195,21 +1227,7 @@ export async function buildUpNextRecommendations({
     });
   }
 
-  // Rank with contextual signals (LogSumExp interests, context shrinkage, play/skip signals, diversity)
-  const rankedContextual = rankContextualSongs(
-    scored.map(s => s.candidate),
-    {
-      profile,
-      likedSongKeys,
-      excludeSongKeys: Array.from(recentKeys),
-      limit: Math.min(scored.length, Math.max(limit * 10, 200)),
-      gemmaVectors,
-      sessionSteer: null,
-      rankerWeights,
-      fullScanBelow: Infinity,
-      ...(useCollab ? { collabGraph, collabWeight: activeCollabWeight, collabAnchorKeys } : {}),
-    }
-  );
+
   const contextualScoreByKey = new Map(rankedContextual.map((item, idx) => [
     item.songKey || getSongKey(item),
     item.recommendationScore ?? (1 - idx / Math.max(1, rankedContextual.length)),

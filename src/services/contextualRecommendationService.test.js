@@ -718,3 +718,26 @@ test('computeUpNextRecommendationsAsync routes large catalogs to worker and pres
   assert.deepEqual(workerMsgs, ['up-next']);
   assert.equal(recs[0].songKey, 'w-319');
 });
+
+test('Up Next scores the whole library cheaply and only fetches embeddings for the top 300 (4,100 songs under 200 ms)', async () => {
+  const library = Array.from({ length: 4100 }, (_, index) => ({
+    songKey: `bench-${index}`, artist: `Artist ${index % 400}`, track: `Track ${index}`, driveFileId: `drive-${index}`, playCount: index % 7,
+  }));
+  let embeddingLookups = 0;
+  const run = () => buildUpNextRecommendations({
+    currentSong: library[0],
+    librarySongs: library,
+    limit: 6,
+    now: baseTime,
+    getEmbedding: async () => { embeddingLookups += 1; return null; },
+  });
+  await run(); // warm up the JIT
+  embeddingLookups = 0;
+  const started = performance.now();
+  const recs = await run();
+  const elapsed = performance.now() - started;
+  console.log(`Up Next benchmark: ${elapsed.toFixed(1)} ms for ${library.length} songs`);
+  assert.equal(recs.length, 6);
+  assert.ok(embeddingLookups <= 300, `${embeddingLookups} embedding lookups`);
+  assert.ok(elapsed < 200, `took ${elapsed.toFixed(1)} ms`);
+});

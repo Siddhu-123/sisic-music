@@ -25,6 +25,8 @@ function eventPosition(event) {
   return Number.isFinite(position) ? Math.max(0, position) : 0;
 }
 
+const APP_PICKERS = new Set(['autoplay', 'dj', 'radio']);
+
 export function outcomeWeight(event = {}) {
   switch (event.eventType) {
     case 'unexpected-playback-skip':
@@ -36,16 +38,25 @@ export function outcomeWeight(event = {}) {
     case 'user-skip': {
       const position = eventPosition(event);
       const duration = Number(event.durationSeconds);
-      if (position < 10) return WEIGHTS.earlySkip;
-      if (Number.isFinite(duration) && duration > 0 && position / duration >= 0.8) return WEIGHTS.nearCompleteSkip;
-      if (position <= 60) return WEIGHTS.skip;
-      return WEIGHTS.lateSkip;
+      let weight;
+      if (position < 10) weight = WEIGHTS.earlySkip;
+      else if (Number.isFinite(duration) && duration > 0 && position / duration >= 0.8) weight = WEIGHTS.nearCompleteSkip;
+      else if (position <= 60) weight = WEIGHTS.skip;
+      else weight = WEIGHTS.lateSkip;
+      // Skipping something the app chose is a rejected suggestion, so it counts for more.
+      return APP_PICKERS.has(event.pickedBy) ? weight * 1.25 : weight;
     }
     case 'playback-complete': return WEIGHTS.complete;
+    // The DJ crossfades out of a song near its end without logging playback-complete.
+    case 'dj-transition': {
+      const duration = Number(event.durationSeconds);
+      return Number.isFinite(duration) && duration > 0 && eventPosition(event) / duration >= 0.8 ? WEIGHTS.complete : 0;
+    }
     case 'playback-replay': return WEIGHTS.replay;
     case 'song-like': return WEIGHTS.like;
     case 'song-unlike': return WEIGHTS.unlike;
-    case 'playback-start': return event.sourceType === 'search' ? WEIGHTS.searchPlay : 0;
+    // Events inherit the queue's source type, so only a song the user chose themselves is evidence of liking it.
+    case 'playback-start': return event.pickedBy === 'user' ? WEIGHTS.searchPlay : 0;
     default: return 0;
   }
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { cacheDjTransitionScores, getDjTransitionScores } from '../db.js';
 import { getSongKey } from '../songIdentity.js';
 import { commentaryFor } from '../services/djCommentary.js';
+import { blockedForAppPick, buildListeningMemory } from '../services/listeningMemory.js';
 import {
   factsFor,
   nextFromSet,
@@ -18,6 +19,9 @@ import {
   rankDjCandidates,
   scoreDjTransition,
 } from '../services/djModeService.js';
+
+// Below this penalty a song planned into a set is still acceptable (cooldown always blocks).
+const SET_MAX_PENALTY = 0.35;
 
 export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, rankerWeights = null) {
   const observations = useMemo(() => buildSkipObservations(playbackEvents), [playbackEvents]);
@@ -54,8 +58,11 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         if (cancelled) return;
         const transitionAtSeconds = chooseDjTransitionTime(effectivePrediction, p.duration, fadeSeconds, p.djHistory);
         const rankPosition = Number.isFinite(transitionAtSeconds) ? transitionAtSeconds : positionSeconds;
+        const memoryNow = Date.now();
+        const listeningMemory = buildListeningMemory(state.playbackEvents, { now: memoryNow });
         const ranked = rankDjCandidates({ source, songs: state.songs, playbackEvents: state.playbackEvents, positionSeconds: rankPosition,
-          likedSongKeys: state.likedSongKeys, history: p.djHistory, transitionScores: new Map(cached.map(score => [score.cacheKey, score])), rankerWeights: state.rankerWeights });
+          likedSongKeys: state.likedSongKeys, history: p.djHistory, transitionScores: new Map(cached.map(score => [score.cacheKey, score])),
+          rankerWeights: state.rankerWeights, listeningMemory, now: memoryNow });
 
         const findSong = key => state.songs.find(s => (s.songKey || getSongKey(s)) === key);
         if (playedRef.current.at(-1)?.key !== p.currentSongKey) playedRef.current = [...playedRef.current, { key: p.currentSongKey, artist: source.artist }].slice(-4);
@@ -69,7 +76,10 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
           candidate = findSong(manualNext.songKey || getSongKey(manualNext)) || manualNext;
         }
 
+        // A planned set may have been built before the user rejected one of its songs.
+        const usableInSet = key => !blockedForAppPick(listeningMemory, key, { now: memoryNow, maxPenalty: SET_MAX_PENALTY });
         let nextKey = !candidate ? nextFromSet(djSetRef.current, p.currentSongKey) : null;
+        if (nextKey && !usableInSet(nextKey)) { djSetRef.current = null; nextKey = null; }
         if (nextKey) {
           const song = findSong(nextKey);
           if (song && song.driveFileId) {
@@ -84,7 +94,8 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
           if (newSet?.keys?.length) {
             djSetRef.current = newSet;
             const firstKey = nextFromSet(newSet, p.currentSongKey);
-            if (firstKey) {
+            if (firstKey && !usableInSet(firstKey)) djSetRef.current = null;
+            else if (firstKey) {
               const song = findSong(firstKey);
               if (song && song.driveFileId) {
                 candidate = song;

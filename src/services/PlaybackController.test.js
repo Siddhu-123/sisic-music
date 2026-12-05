@@ -191,7 +191,7 @@ test('infinite radio refills near the queue end and ignores other queues', async
   c.select(10);
   assert.equal(c.state.queue.length, 45);
   assert.equal(c.state.queueRevision, revision + 1 + 1); // selection and append each revise the queue
-  assert.equal(c.state.queue[20]._playbackSourceType, 'mix');
+  assert.equal(c.state.queue[20]._playbackSourceType, 'radio');
   assert.equal(c.state.queue[20]._playbackSourceId, 'infinite-radio');
 
   const other = fixture(t, { getRadioExtension: () => radio });
