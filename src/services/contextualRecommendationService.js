@@ -6,7 +6,7 @@ import {
 } from './tasteEmbeddingService.js';
 import { buildInterests, interestAffinity } from './tasteInterests.js';
 import { createSessionSteer, outcomeWeight } from './behaviourLearning.js';
-import { buildListeningMemory, isCoolingDown, memoryPenalty, recentlyStartedKeys } from './listeningMemory.js';
+import { buildListeningMemory, isCompletion, isCoolingDown, memoryPenalty, recentlyStartedKeys } from './listeningMemory.js';
 
 export const PLAYBACK_SESSION_GAP_MS = 20 * 60 * 1000;
 export function currentSessionEvents(events = [], gapMs = PLAYBACK_SESSION_GAP_MS) {
@@ -658,6 +658,34 @@ export function validateAndNormalizeVector(vector, expectedDimensions = EMBEDDIN
   return Array.from(normalized);
 }
 
+/** One-line, honest reasons an app pick was chosen. Purely descriptive: never changes a score. */
+export function explainPick({ song, currentSong = null, similarityScore, hasEmbedding = false, events = [], likedSongKeys = [], now = Date.now(), transitionOk = false } = {}) {
+  const key = song?.songKey;
+  const reasons = [];
+  if (!key) return reasons;
+  if (hasEmbedding && Number.isFinite(similarityScore) && similarityScore >= 0.5 && currentSong?.track) {
+    reasons.push(`similar to ${currentSong.track}`);
+  } else if (transitionOk && currentSong?.track) {
+    reasons.push(`mixes smoothly from ${currentSong.track}`);
+  }
+  const bucket = getPlaybackContext(now).timeBucket;
+  let starts = 0;
+  let inBucket = 0;
+  for (const event of events) {
+    if (event?.songKey !== key) continue;
+    if (event.eventType === 'playback-start') starts += 1;
+    if (isCompletion(event)) {
+      const at = timestampValue(event.createdAt, null);
+      if (at !== null && getPlaybackContext(at).timeBucket === bucket) inBucket += 1;
+    }
+  }
+  if (inBucket >= 1) reasons.push(`fits your ${bucket} taste`);
+  if (starts === 0 && !(Number(song.playCount) > 0)) reasons.push('new to you');
+  if (new Set(likedSongKeys).has(key)) reasons.push('a song you liked');
+  if (!reasons.length) reasons.push('fits your recent listening');
+  return reasons;
+}
+
 /**
  * Builds Up Next recommendations using taste embeddings (metadata or learned audio) when available,
  * with strict space separation (never mixing metadata and audio vectors) and honest fallback
@@ -900,6 +928,7 @@ export async function buildUpNextRecommendations({
       similarityScore: item.similarityScore,
       isFallback: item.isFallback,
       recommendationScore: item.score,
+      reasons: explainPick({ song: item.song, currentSong, similarityScore: item.similarityScore, hasEmbedding: item.hasEmbedding, events: playbackEvents, likedSongKeys, now }),
     });
   }
 
@@ -918,6 +947,7 @@ export async function buildUpNextRecommendations({
           similarityScore: item.similarityScore,
           isFallback: item.isFallback,
           recommendationScore: item.score,
+          reasons: explainPick({ song: item.song, currentSong, similarityScore: item.similarityScore, hasEmbedding: item.hasEmbedding, events: playbackEvents, likedSongKeys, now }),
         });
       }
     }

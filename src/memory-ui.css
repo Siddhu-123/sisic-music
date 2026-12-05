@@ -1,0 +1,32 @@
+/* Listening-memory surfaces: queue provenance, taste-profile memory, song-info resting note. */
+.queue-why { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 2px; }
+.pick-chip {
+  flex: none; padding: 1px 7px; border-radius: 999px; font-size: 0.68rem; line-height: 1.5;
+  color: var(--text-muted); background: var(--bg-card-hover); border: 1px solid var(--border);
+}
+.pick-chip--user { color: var(--green); background: var(--accent-tint); border-color: var(--accent-border); }
+.queue-why__text { font-size: 0.72rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.memory-section { margin: 16px 0; }
+.memory-groups { display: grid; gap: 14px; margin-top: 10px; }
+.memory-group h4 { margin: 0 0 6px; font-size: 0.8rem; color: var(--text-muted); font-weight: 600; }
+.memory-row {
+  display: flex; align-items: center; gap: 10px; padding: 6px 10px; margin-bottom: 4px;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.memory-row__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 0.85rem; }
+.memory-row__title small { margin-left: 8px; color: var(--text-muted); font-size: 0.72rem; }
+.memory-row__meta { flex: none; font-size: 0.72rem; color: var(--text-muted); max-width: 55%; text-align: right; }
+.memory-bar { flex: none; width: 90px; height: 6px; border-radius: 3px; background: var(--bg-card-hover); overflow: hidden; }
+.memory-bar__fill { display: block; height: 100%; background: var(--green); }
+
+.how-picks { margin-top: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); padding: 8px 12px; }
+.how-picks summary { cursor: pointer; font-weight: 600; font-size: 0.85rem; color: var(--text); }
+.how-picks dl { margin: 8px 0 0; display: grid; gap: 6px; }
+.how-picks__row { display: grid; grid-template-columns: 11rem 1fr; gap: 10px; font-size: 0.78rem; }
+.how-picks dt { color: var(--text-muted); }
+.how-picks dd { margin: 0; color: var(--text); }
+.how-picks dd small { display: block; color: var(--text-muted); font-size: 0.7rem; }
+@media (max-width: 520px) { .how-picks__row { grid-template-columns: 1fr; gap: 0; } }
+
+.song-resting-note { color: var(--text-muted); font-size: 0.75rem; font-style: italic; }

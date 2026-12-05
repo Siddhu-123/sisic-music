@@ -4,11 +4,19 @@ import { Play, SkipForward, Download, ListMusic, Plus, Trash2, RefreshCw, X, Cop
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { statusDetails } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
+import { clockLabel } from '../services/memoryView.js';
+import '../memory-ui.css';
 
-export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onInfo, onToggleLike, isLiked, onMoreLikeThis, onGoToArtist, onGoToAlbum, onGoToGenre, isDownloading = false }) {
+export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onInfo, onToggleLike, isLiked, onMoreLikeThis, onGoToArtist, onGoToAlbum, onGoToGenre, isDownloading = false, listeningMemory = null }) {
   const dialogRef = useDialogFocus(true, onClose);
   const status = statusDetails(song);
   const actions = songActions(song, { onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked);
+  const resting = (() => {
+    const entry = listeningMemory?.memory?.get?.(song.songKey);
+    if (!entry?.cooldownUntil || entry.cooldownUntil <= listeningMemory.now) return null;
+    const skips = entry.reasons?.find(text => /skip/i.test(text));
+    return `Resting from autoplay until ${clockLabel(entry.cooldownUntil)}${skips ? ` — ${skips}` : ''}. Tapping it still plays.`;
+  })();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(() => ({
@@ -60,6 +68,7 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
             <strong>{status.label}</strong>
             <span>{song.filename || song.driveFileId || 'No Drive file linked yet'}</span>
             <span>{song.album ? <a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a> : 'Album not available'}</span>
+            {resting && <span className="song-resting-note">{resting}</span>}
           </div>
         </div>
 

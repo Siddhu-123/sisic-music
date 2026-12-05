@@ -8,6 +8,17 @@ export const COOLDOWN_SKIPS = 2;
 export const FORGIVENESS = 0.25;
 export const APP_PICKERS = Object.freeze(['autoplay', 'dj', 'radio']);
 export const MAX_PENALTY = 0.6;
+export const PENALTY_SCALE = 1.5;
+export const APP_SKIP_MULTIPLIER = 1.25;
+export const EARLY_APP_SKIP_SECONDS = 60;
+export const FADING_PENALTY_MIN = 0.05;
+// A play counts as a real listen after this many seconds, or this fraction of the song, whichever comes first.
+export const REAL_LISTEN_SECONDS = 30;
+export const REAL_LISTEN_FRACTION = 0.5;
+// [skip position below this many seconds, weight]; later skips weigh LATE_SKIP_WEIGHT, and 0 once 80% of the song played.
+export const SKIP_WEIGHT_TIERS = Object.freeze([[10, 1.0], [30, 0.8], [60, 0.6]]);
+export const LATE_SKIP_WEIGHT = 0.25;
+export const NEAR_COMPLETE_RATIO = 0.8;
 
 const asTime = value => {
   const time = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : Date.parse(value);
@@ -46,15 +57,13 @@ export function isCompletion(event) {
 export function skipWeight(event) {
   const seconds = position(event);
   const total = duration(event);
-  if (seconds < 10) return 1.0;
-  if (seconds < 30) return 0.8;
-  if (seconds < 60) return 0.6;
-  if (total > 0 && seconds / total >= 0.8) return 0;
-  return 0.25;
+  for (const [below, weight] of SKIP_WEIGHT_TIERS) if (seconds < below) return weight;
+  if (total > 0 && seconds / total >= NEAR_COMPLETE_RATIO) return 0;
+  return LATE_SKIP_WEIGHT;
 }
 
 export function penaltyFromScore(skipScore) {
-  return MAX_PENALTY * (1 - Math.exp(-Math.max(0, skipScore) / 1.5));
+  return MAX_PENALTY * (1 - Math.exp(-Math.max(0, skipScore) / PENALTY_SCALE));
 }
 
 function clock(time) {
@@ -107,12 +116,12 @@ export function buildListeningMemory(events = [], { now = Date.now() } = {}) {
     } else if (type === 'user-skip') {
       decayTo(entry, time);
       const appPick = isAppPick(resolvePicker(event) || lastStartPicker.get(key));
-      const weight = skipWeight(event) * (appPick ? 1.25 : 1);
+      const weight = skipWeight(event) * (appPick ? APP_SKIP_MULTIPLIER : 1);
       entry.skipScore += weight;
       entry.lastSkipAt = time;
       entry._skipCount += 1;
       entry._skipSeconds += position(event);
-      if (appPick && position(event) < 60) entry._earlyAppSkips.push({ time, seq });
+      if (appPick && position(event) < EARLY_APP_SKIP_SECONDS) entry._earlyAppSkips.push({ time, seq });
     } else if (isCompletion(event)) {
       decayTo(entry, time);
       entry.skipScore *= FORGIVENESS;
@@ -137,7 +146,7 @@ export function buildListeningMemory(events = [], { now = Date.now() } = {}) {
       if (until > current && !forgiven) entry.cooldownUntil = until;
     }
     entry.rejectedRecently = Boolean(entry.cooldownUntil) || entry.penalty >= 0.15;
-    if (entry.penalty >= 0.05 && entry._skipCount) {
+    if (entry.penalty >= FADING_PENALTY_MIN && entry._skipCount) {
       const hoursAgo = entry.lastSkipAt === null ? Infinity : (current - entry.lastSkipAt) / HOUR_MS;
       const when = hoursAgo < 6 ? 'tonight' : hoursAgo < 24 ? 'today' : 'recently';
       entry.reasons.push(`skipped ${entry._skipCount}× ${when} (avg ${Math.round(entry._skipSeconds / entry._skipCount)} s)`);
