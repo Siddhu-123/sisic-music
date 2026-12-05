@@ -328,66 +328,6 @@ export function TasteProfileModal({
           </div>
         </div>
 
-        <section className="memory-section" aria-label="Listening memory">
-          <div className="affinities-header">
-            <div className="affinities-title-row">
-              <Clock size={18} className="affinities-icon" />
-              <div>
-                <h3 className="section-heading">Listening memory</h3>
-                <span className="section-subtitle">What autoplay is resting and why. Songs you tap always play.</span>
-              </div>
-            </div>
-          </div>
-          {memorySections && (
-            <div className="memory-groups">
-              <div className="memory-group">
-                <h4>Cooling down</h4>
-                {memorySections.cooling.length === 0 && <span className="empty-subtext">Nothing is resting.</span>}
-                {memorySections.cooling.map(item => (
-                  <div key={item.song.songKey} className="memory-row">
-                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
-                    <span className="memory-row__meta">until {item.untilLabel}{item.reason ? ` · ${item.reason}` : ''}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="memory-group">
-                <h4>Fading skip penalty</h4>
-                {memorySections.fading.length === 0 && <span className="empty-subtext">No recent skips are counting against songs.</span>}
-                {memorySections.fading.slice(0, 8).map(item => (
-                  <div key={item.song.songKey} className="memory-row">
-                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
-                    <span className="memory-bar" role="img" aria-label={`Penalty ${Math.round(item.penalty * 100)} percent`}>
-                      <span className="memory-bar__fill" style={{ width: `${Math.min(100, Math.round(item.share * 100))}%` }} />
-                    </span>
-                    <span className="memory-row__meta">-{Math.round(item.penalty * 100)}%</span>
-                  </div>
-                ))}
-              </div>
-              <div className="memory-group">
-                <h4>Recently forgiven</h4>
-                {memorySections.forgiven.length === 0 && <span className="empty-subtext">No completions or picks of yours in the last day.</span>}
-                {memorySections.forgiven.slice(0, 8).map(item => (
-                  <div key={item.song.songKey} className="memory-row">
-                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
-                    <span className="memory-row__meta">{item.kind}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          <details className="how-picks" open>
-            <summary>How picks are made</summary>
-            <dl>
-              {numbers.map(row => (
-                <div key={row.label} className="how-picks__row">
-                  <dt>{row.label}</dt>
-                  <dd><strong>{row.value}</strong><small>{row.note}</small></dd>
-                </div>
-              ))}
-            </dl>
-          </details>
-        </section>
-
         <section className="top-artists-section" aria-label="Top artist affinities">
           <div className="affinities-header">
             <div className="affinities-title-row">
@@ -553,6 +493,66 @@ export function TasteProfileModal({
               </ul>
             </div>
           </div>
+        </section>
+
+        <section className="memory-section" aria-label="Listening memory">
+          <div className="affinities-header">
+            <div className="affinities-title-row">
+              <Clock size={18} className="affinities-icon" />
+              <div>
+                <h3 className="section-heading">Listening memory</h3>
+                <span className="section-subtitle">What autoplay is resting and why. Songs you tap always play.</span>
+              </div>
+            </div>
+          </div>
+          {memorySections && (
+            <div className="memory-groups">
+              <div className="memory-group">
+                <h4>Cooling down</h4>
+                {memorySections.cooling.length === 0 && <span className="empty-subtext">Nothing is resting.</span>}
+                {memorySections.cooling.map(item => (
+                  <div key={item.song.songKey} className="memory-row">
+                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
+                    <span className="memory-row__meta">until {item.untilLabel}{item.reason ? ` · ${item.reason}` : ''}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="memory-group">
+                <h4>Fading skip penalty</h4>
+                {memorySections.fading.length === 0 && <span className="empty-subtext">No recent skips are counting against songs.</span>}
+                {memorySections.fading.slice(0, 8).map(item => (
+                  <div key={item.song.songKey} className="memory-row">
+                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
+                    <span className="memory-bar" role="img" aria-label={`Penalty ${Math.round(item.penalty * 100)} percent`}>
+                      <span className="memory-bar__fill" style={{ width: `${Math.min(100, Math.round(item.share * 100))}%` }} />
+                    </span>
+                    <span className="memory-row__meta">-{Math.round(item.penalty * 100)}%</span>
+                  </div>
+                ))}
+              </div>
+              <div className="memory-group">
+                <h4>Recently forgiven</h4>
+                {memorySections.forgiven.length === 0 && <span className="empty-subtext">No completions or picks of yours in the last day.</span>}
+                {memorySections.forgiven.slice(0, 8).map(item => (
+                  <div key={item.song.songKey} className="memory-row">
+                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
+                    <span className="memory-row__meta">{item.kind}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <details className="how-picks">
+            <summary>How picks are made</summary>
+            <dl>
+              {numbers.map(row => (
+                <div key={row.label} className="how-picks__row">
+                  <dt>{row.label}</dt>
+                  <dd><strong>{row.value}</strong><small>{row.note}</small></dd>
+                </div>
+              ))}
+            </dl>
+          </details>
         </section>
 
         <section className="passport-panel" aria-label="Taste passport">

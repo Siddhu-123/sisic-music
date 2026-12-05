@@ -79,7 +79,6 @@ export function PlayerBar({
                 <span className="player-artist">{currentSong.artist}</span>
               </span>
             </button>
-            <button className="icon-btn player-actions-btn" aria-label="Song actions" onClick={() => openPanel('actions')}>•••</button>
             <button className="icon-btn player-info-btn" onClick={event => { event.stopPropagation(); onOpenSongInfo?.(currentSong); }} aria-label="Song info" title="Song info">
               <Info size={16} />
             </button>

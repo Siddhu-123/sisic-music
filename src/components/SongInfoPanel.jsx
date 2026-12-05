@@ -1,4 +1,4 @@
-import { songActions, songLinkProps } from './songActions.js';
+import { songLinkProps } from './songActions.js';
 import { useState } from 'react';
 import { Play, SkipForward, Download, ListMusic, Plus, Trash2, RefreshCw, X, Copy, FolderOpen } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
@@ -7,10 +7,9 @@ import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { clockLabel } from '../services/memoryView.js';
 import '../memory-ui.css';
 
-export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onInfo, onToggleLike, isLiked, onMoreLikeThis, onGoToArtist, onGoToAlbum, onGoToGenre, isDownloading = false, listeningMemory = null }) {
+export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, isDownloading = false, listeningMemory = null }) {
   const dialogRef = useDialogFocus(true, onClose);
   const status = statusDetails(song);
-  const actions = songActions(song, { onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked);
   const resting = (() => {
     const entry = listeningMemory?.memory?.get?.(song.songKey);
     if (!entry?.cooldownUntil || entry.cooldownUntil <= listeningMemory.now) return null;
@@ -73,7 +72,10 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
         </div>
 
         <div className="song-info-panel__actions">
-          {actions.map(action => <button key={action.slot} className="panel-action-btn" disabled={action.disabled} onClick={() => action.action(song)}>{action.label}</button>)}
+          <button className="panel-action-btn panel-action-btn--primary" onClick={() => onPlay?.(song)}><Play size={16} /> Play</button>
+          <button className="panel-action-btn" onClick={() => onPlayNext?.(song)}><SkipForward size={16} /> Play next</button>
+          <button className="panel-action-btn" onClick={() => onAddToQueue?.(song)}><ListMusic size={16} /> Queue</button>
+          <button className="panel-action-btn" onClick={() => onAddToPlaylist?.(song)}><Plus size={16} /> Playlist</button>
           <button className="panel-action-btn" onClick={() => onPrepare?.(song)} disabled={isDownloading}><Download size={16} /> Prepare on Drive</button>
           <button className="panel-action-btn" onClick={() => onReview?.(song)}><RefreshCw size={16} /> Suggest source</button>
           {onMarkDuplicate && <button className="panel-action-btn panel-action-btn--danger" onClick={() => onMarkDuplicate(song)}><Copy size={16} /> Mark duplicate</button>}

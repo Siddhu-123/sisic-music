@@ -2582,7 +2582,6 @@ function App() {
             <Sliders size={19} />
             <span className="sidebar__rail-label">Equalizer</span>
           </button>
-          <button className="sidebar__nav-item" onClick={() => setShowStoragePanel(true)}><BarChart3 size={20} />Storage</button>
         </nav>
 
         <button

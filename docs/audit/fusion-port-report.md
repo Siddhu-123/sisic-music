@@ -74,3 +74,32 @@
 - **Failed network requests (`requestfailed`):** `0`
 - **Console errors (`console.error`):** `2`
   - `2× Failed to load resource: the server responded with a status of 403 ()` — same external iTunes Search API artwork lookups (`https://itunes.apple.com/search?term=...`), not local app errors.
+
+
+---
+
+## Fix round
+
+**Date:** 2026-12-05  
+**Verification:** BEFORE (`fusion-base` @ `6adb4dd`, `127.0.0.1:5192`) vs AFTER (`integrate/fusion-recs`, `127.0.0.1:5193`) via shared test Brave over CDP (`http://127.0.0.1:9333`, tabs only, authenticated via `#test-token=...`).  
+**Screenshots:** `/private/tmp/claude-501/s/027077888972/scratchpad/fusion-port/fix-<view>-before.png` and `-after.png` (`home`, `expanded-player`, `taste-profile`, `song-info`, `mobile-home`).
+
+### Changes made
+
+1. **Sidebar rail (`src/App.jsx`):** Removed the unstyled `Storage` button from `<nav className="sidebar__nav">` (storage remains accessible via the footer `SYNCED` counter button). Desktop rail matches BEFORE identically (`9` nav buttons, `scrollHeight: 757px` in `650px` rail, `Import music` bottom `629px`, theme toggle visible at `671px`).
+2. **Taste Profile (`src/components/TasteProfileModal.jsx`, `src/memory-ui.css`):** Moved `<section className="memory-section">` below `Your Taste Vector` (above `Taste Passport`), removed the `open` attribute from `<details className="how-picks">` so it starts collapsed, and tightened `.memory-section` into a compact multi-column card (`169px` tall). Above-the-fold layout (`Top Artist Affinities`, `Your Sounds`, `Your Taste Vector`) matches BEFORE at identical vertical coordinates (`top: 259px`, `466px`, `551px`).
+3. **Expanded Player (`src/components/ExpandedPlayer.jsx`):** Restored BEFORE's 7 icon buttons in 2 rows (`Add to playlist`, `Add to queue`, `Prepare on Drive`, `Play next`, `Info`, `Review`, `Delete`), removed the extra `Play` pill and un-iconed action list while keeping clickable artist/album/genre text links, and restored empty lyrics copy to `"No lyrics available for this track."`. `FROM YOUR CRATE` / `View queue →` is back in view at `top: 715px` (identical to BEFORE).
+4. **Mobile PlayerBar (`src/components/PlayerBar.jsx`, `src/navigation.css`):** Removed the `•••` `.player-actions-btn` button and its CSS rule (actions stay reachable via long-press / song info; `?panel=actions` hash route portal preserved). Mobile `375×812` player bar matches BEFORE cleanly with `0` horizontal overflow.
+5. **Song Info (`src/components/SongInfoPanel.jsx`):** Restored BEFORE's 8 icon-equipped action buttons with `panel-action-btn--primary` on `Play` and removed the self-referential `Song info` button, while retaining the resting memory note and clickable artist/album/genre metadata links.
+
+### Fix round visual comparison
+
+| view | BEFORE vs AFTER | key metrics |
+| --- | --- | --- |
+| `home` (1280×800) | **matches** | `navCount: 9/9`, `scrollH: 757/757`, `importBottom: 629/629`, `themeVisible: true/true` |
+| `expanded-player` (1280×800) | **matches** *(+ clickable metadata links)* | `7/7` icon buttons in `2/2` rows, `crateTop: 715/715`, lyrics empty text matches |
+| `taste-profile` (1280×800) | **matches above fold** *(+ compact Listening Memory below Taste Vector)* | `Top Artist Affinities` (`259px`), `Your Sounds` (`466px`), `Your Taste Vector` (`551px`) match; `how-picks` collapsed (`open: false`) |
+| `song-info` (1280×800) | **matches** *(+ metadata links & resting note)* | `8/8` icon buttons, `Play` primary (`true/true`), `hasSelfSongInfo: false/false` |
+| `mobile-home` (375×812) | **matches** | `hasActionsEllipsisBtn: false/false`, `overflowX: false/false` |
+
+**Console / page errors:** `0` uncaught `pageerror` and `0` `requestfailed` on both BEFORE and AFTER (`2×` external iTunes `403` artwork rate-limit console errors on each side, unchanged).

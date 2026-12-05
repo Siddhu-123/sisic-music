@@ -7,21 +7,33 @@
 .pick-chip--user { color: var(--green); background: var(--accent-tint); border-color: var(--accent-border); }
 .queue-why__text { font-size: 0.72rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.memory-section { margin: 16px 0; }
-.memory-groups { display: grid; gap: 14px; margin-top: 10px; }
-.memory-group h4 { margin: 0 0 6px; font-size: 0.8rem; color: var(--text-muted); font-weight: 600; }
+.memory-section {
+  margin: 18px 0 0;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-raised, var(--bg-card));
+}
+.memory-section .affinities-header { margin-bottom: 10px; }
+.memory-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+  margin-top: 6px;
+}
+.memory-group h4 { margin: 0 0 4px; font-size: 0.76rem; color: var(--text-muted); font-weight: 600; }
 .memory-row {
-  display: flex; align-items: center; gap: 10px; padding: 6px 10px; margin-bottom: 4px;
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px; margin-bottom: 4px;
   background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
 }
-.memory-row__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 0.85rem; }
+.memory-row__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 0.82rem; }
 .memory-row__title small { margin-left: 8px; color: var(--text-muted); font-size: 0.72rem; }
 .memory-row__meta { flex: none; font-size: 0.72rem; color: var(--text-muted); max-width: 55%; text-align: right; }
 .memory-bar { flex: none; width: 90px; height: 6px; border-radius: 3px; background: var(--bg-card-hover); overflow: hidden; }
 .memory-bar__fill { display: block; height: 100%; background: var(--green); }
 
-.how-picks { margin-top: 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); padding: 8px 12px; }
-.how-picks summary { cursor: pointer; font-weight: 600; font-size: 0.85rem; color: var(--text); }
+.how-picks { margin-top: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-card); padding: 6px 10px; }
+.how-picks summary { cursor: pointer; font-weight: 600; font-size: 0.8rem; color: var(--text); }
 .how-picks dl { margin: 8px 0 0; display: grid; gap: 6px; }
 .how-picks__row { display: grid; grid-template-columns: 11rem 1fr; gap: 10px; font-size: 0.78rem; }
 .how-picks dt { color: var(--text-muted); }

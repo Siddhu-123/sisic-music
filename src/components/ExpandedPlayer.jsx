@@ -1,5 +1,5 @@
 import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
-import { songActions, songLinkProps } from './songActions.js';
+import { songLinkProps } from './songActions.js';
 import { ProgressSlider } from './ProgressSlider.jsx';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -11,9 +11,6 @@ import { useDialogFocus } from '../hooks/useDialogFocus.js';
 
 export function ExpandedPlayer({
   player,
-  onPlay,
-  onToggleLike,
-  isLiked,
   onGoToArtist,
   onGoToAlbum,
   onGoToGenre,
@@ -78,7 +75,6 @@ export function ExpandedPlayer({
 
   if (!currentSong) return null;
 
-  const actions = songActions(currentSong, { onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo: onOpenSongInfo, onGoToArtist, onGoToAlbum }, isLiked);
   const crateSongs = (queue || []).filter((song, index) => index !== queueIndex).slice(0, 10);
 
   return createPortal(
@@ -245,8 +241,11 @@ export function ExpandedPlayer({
               </div>
 
               <div className="expanded-player__actions" role="group" aria-label="Song actions">
-                {actions.map(action => <button key={action.slot} className="panel-action-btn" disabled={action.disabled} onClick={() => action.action(currentSong)}>{action.label}</button>)}
+                <button className="panel-action-btn" onClick={() => onAddToPlaylist?.(currentSong)}><Plus size={15} /> Add to playlist</button>
+                <button className="panel-action-btn" onClick={() => onAddToQueue?.(currentSong)}><ListMusic size={15} /> Add to queue</button>
                 <button className="panel-action-btn" onClick={() => onPrepare?.(currentSong)}><Download size={15} /> Prepare on Drive</button>
+                <button className="panel-action-btn" onClick={() => onPlayNext?.(currentSong)}><SkipForward size={15} /> Play next</button>
+                <button className="panel-action-btn" onClick={() => onOpenSongInfo?.(currentSong)}><Info size={15} /> Info</button>
                 <button className="panel-action-btn" onClick={() => onReview?.(currentSong)}><RefreshCw size={15} /> Review</button>
                 <button className="panel-action-btn panel-action-btn--danger" onClick={() => onDelete?.(currentSong)}><Trash2 size={15} /> Delete</button>
               </div>
@@ -266,7 +265,7 @@ export function ExpandedPlayer({
                   )}
                 </div>
                 <div className="expanded-lyrics-box" tabIndex={currentSong.lyrics ? 0 : undefined} aria-label="Lyrics">
-                  <p>{currentSong.lyrics || 'Lyrics are not available yet'}</p>
+                  <p>{currentSong.lyrics || 'No lyrics available for this track.'}</p>
                 </div>
               </section>
 
