@@ -154,6 +154,16 @@ export function filterExploreSongs(songs = [], { genre = '', mood = '', availabi
   });
 }
 
+export const EXPLORE_PAGE_SIZE = 48;
+
+// Returns the first `limit` songs plus the numbers a label needs, so "Showing X of Y" always matches the list.
+export function pageExploreSongs(songs = [], limit = EXPLORE_PAGE_SIZE) {
+  const list = Array.isArray(songs) ? songs : [];
+  const size = Math.max(0, Math.floor(Number(limit)) || 0);
+  const items = list.slice(0, size);
+  return { items, total: list.length, shown: items.length, hasMore: items.length < list.length };
+}
+
 export function getExploreFacets(songs = [], type = 'genre', limit = 8) {
   let perSongs = facetCache.get(songs);
   if (!perSongs) { perSongs = new Map(); facetCache.set(songs, perSongs); }

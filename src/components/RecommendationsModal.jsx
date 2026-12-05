@@ -14,7 +14,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
     let cancelled = false;
     if (!seedKey) return () => { cancelled = true; };
     const songsByKey = new Map(librarySongs.map(song => [song.songKey || getSongKey(song), song]));
-    loadPreferredSongVectors().then(({ rows }) => {
+    loadPreferredSongVectors(seedKey).then(({ rows }) => {
       if (cancelled) return;
       if (!rows.some(row => row.songKey === seedKey)) { setGemmaLookup({ seedKey, recommendations: null }); return; }
       // Filter to library songs before taking the top 12 so the list is not short.
@@ -31,6 +31,8 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
   }, [targetSong, librarySongs]);
   const lookupSettled = gemmaLookup.seedKey === seedKey;
   const recommendations = (lookupSettled && gemmaLookup.recommendations) || fallbackRecommendations;
+  // Until the vector lookup settles, an empty fallback means "still looking", not "nothing found".
+  const lookingUp = !lookupSettled && recommendations.length === 0;
   const impressionKeys = recommendations.slice(0, 50).map(song => song.songKey || getSongKey(song)).join(',');
   const lastImpressionRef = useRef('');
   useEffect(() => {
@@ -71,11 +73,17 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
 
         <div className="recommendations-list">
           {recommendations.length === 0 ? (
-            <div className="empty-state">No recommendations found in your library yet.</div>
+            lookingUp
+              ? <div className="empty-state" role="status">Finding similar songs…</div>
+              : <div className="empty-state">No recommendations found in your library yet.</div>
           ) : (
             recommendations.map((song) => {
               // Cosine similarity mapped directly; (s + 1) / 2 showed unrelated songs as a 50%+ match.
-              const matchPct = Math.round(Math.max(0, Math.min(1, song.similarityScore)) * 100);
+              // Missing score shows a dash, never a fake 0%. It is a similarity score, not a calibrated match rate.
+              const score = Number(song.similarityScore);
+              const similarLabel = song.similarityScore == null || !Number.isFinite(score)
+                ? '—'
+                : `${Math.round(Math.max(0, Math.min(1, score)) * 100)}% similar`;
               return (
                 <div key={song.songKey} className="recommendation-card">
                   <div className="recommendation-info">
@@ -83,7 +91,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
                     <div className="recommendation-artist">{song.artist}</div>
                   </div>
                   <div className="recommendation-meta">
-                    <span className="similarity-badge">{matchPct}% match</span>
+                    <span className="similarity-badge" title="Cosine similarity to the selected song, scaled to 0–100%. Not a calibrated match rate.">{similarLabel}</span>
                     <div className="recommendation-actions">
                       <button
                         type="button"

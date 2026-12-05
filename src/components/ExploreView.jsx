@@ -2,15 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Compass, Music2, Search, Sparkles } from 'lucide-react';
 import { AsyncArtworkImage } from './Components.jsx';
 import {
+  EXPLORE_PAGE_SIZE,
   buildExploreMixes,
   filterExploreSongs,
   getExploreFacets,
+  pageExploreSongs,
   rankedExploreSearch,
 } from '../services/exploreService.js';
 import { buildLongMix } from '../services/mixEngine.js';
 import { startRadio } from '../services/infiniteRadio.js';
 import { computeDevilMix } from '../services/devilMixClient.js';
-import { afterPaint, cachedSignature, createLastResultCache } from '../services/exploreCache.js';
+import { afterPaint, cachedSignature, createLastResultCache, songRankingSignature } from '../services/exploreCache.js';
 
 const EMPTY_LIST = [];
 const shellCache = new WeakMap();
@@ -64,6 +66,8 @@ export function ExploreView({
   const [genre, setGenre] = useState('');
   const [mood, setMood] = useState('');
   const [availability, setAvailability] = useState('all');
+  // How many result rows are shown; tied to the filter key so any new search or filter starts at one page again.
+  const [pageState, setPageState] = useState({ key: '', limit: EXPLORE_PAGE_SIZE });
   const [activeMixId, setActiveMixId] = useState('');
   const [devilMixBusy, setDevilMixBusy] = useState(false);
   const devilMixBusyRef = useRef(false);
@@ -89,28 +93,8 @@ export function ExploreView({
     const last = outcomes.reduce((latest, event) => (String(event.createdAt || '') > latest ? String(event.createdAt) : latest), '');
     return `${outcomes.length}:${last}`;
   }, [playbackEvents]);
-  // Same for songs: the live query re-reads them on any write; the signature ignores unrelated fields.
-  const songSignature = cachedSignature(librarySongs, songs => {
-    let hash = 0x811c9dc5;
-    const list = songs || [];
-    const mixStr = value => {
-      for (let i = 0; i < value.length; i += 1) {
-        hash ^= value.charCodeAt(i);
-        hash = Math.imul(hash, 0x01000193);
-      }
-      hash ^= 0xff;
-      hash = Math.imul(hash, 0x01000193);
-    };
-    for (let i = 0; i < list.length; i += 1) {
-      const song = list[i];
-      mixStr(String(song.songKey || ''));
-      mixStr(String(song.driveFileId || ''));
-      mixStr(String(song.genre || ''));
-      mixStr(String(song.year || ''));
-      mixStr(String(song.durationSeconds || ''));
-    }
-    return `${list.length}:${hash >>> 0}`;
-  });
+  // Same for songs: every record field can feed ranking or labels, so the signature covers all of them.
+  const songSignature = cachedSignature(librarySongs, songRankingSignature);
   const likedSignature = useMemo(() => (likedSongKeys || []).join('\u0002'), [likedSongKeys]);
   const gemmaForMixes = gemmaVectors?.size ? gemmaVectors : undefined;
   const mixKey = [songSignature, outcomeSignature, likedSignature, gemmaForMixes];
@@ -135,6 +119,9 @@ export function ExploreView({
     () => (isFiltering ? filterExploreSongs(rankedSongs, { genre, mood, availability }) : EMPTY_LIST),
     [availability, genre, mood, rankedSongs, isFiltering],
   );
+  const resultFilterKey = [query, genre, mood, availability].join('\u0001');
+  const resultLimit = pageState.key === resultFilterKey ? pageState.limit : EXPLORE_PAGE_SIZE;
+  const resultPage = pageExploreSongs(filteredSongs, resultLimit);
   const impression = activeMix
     ? { surface: 'explore-mix', keys: activeMix.songs.slice(0, 50).map(song => song.songKey), sourceId: activeMix.id }
     : (!isFiltering && taste) ? { surface: 'explore-mixes', keys: taste.mixes.flatMap(mix => mix.songs).slice(0, 50).map(song => song.songKey), sourceId: '' } : null;
@@ -257,14 +244,25 @@ export function ExploreView({
           <div className="explore-section__heading">
             <div>
               <h2>{activeMix?.title || 'Explore results'}</h2>
-              <p>{activeMix?.subtitle || `${filteredSongs.length} matching ${filteredSongs.length === 1 ? 'song' : 'songs'}`}</p>
+              <p>{activeMix?.subtitle || (resultPage.hasMore
+                ? `Showing ${resultPage.shown} of ${resultPage.total} matching songs in your library`
+                : `${resultPage.total} matching ${resultPage.total === 1 ? 'song' : 'songs'} in your library`)}</p>
             </div>
             {activeMix && <button className="explore-clear" type="button" onClick={() => setActiveMixId('')}>Clear mix</button>}
           </div>
           {activeMix ? (
             <div className="content-rail">{activeMix.songs.map(song => renderSong(song, activeMix.songs, { sourceType: 'mix', sourceId: activeMix.id }))}</div>
-          ) : filteredSongs.length ? (
-            <div className="songs-grid explore-results-grid">{filteredSongs.slice(0, 48).map(song => renderSong(song, query.trim() ? null : filteredSongs, { isSearch: Boolean(query.trim()), searchText: query }))}</div>
+          ) : resultPage.items.length ? (
+            <>
+              <div className="songs-grid explore-results-grid">{resultPage.items.map(song => renderSong(song, query.trim() ? null : filteredSongs, { isSearch: Boolean(query.trim()), searchText: query }))}</div>
+              {resultPage.hasMore && (
+                <div className="explore-filter-row">
+                  <button type="button" className="explore-chip" onClick={() => setPageState({ key: resultFilterKey, limit: resultLimit + EXPLORE_PAGE_SIZE })}>
+                    Show more ({resultPage.total - resultPage.shown} left)
+                  </button>
+                </div>
+              )}
+            </>
           ) : (
             <div className="empty-state explore-empty"><Music2 size={40} color="var(--text-muted)" /><h3>No matches</h3><p>Try clearing a mood, genre, or library filter.</p></div>
           )}

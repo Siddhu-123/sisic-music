@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildArtistMix, buildDailyMixes, buildDecadeMix, buildDevilMix, buildGenreMix, buildLongMix,
-  buildMoodMix, buildNicheMix, buildTextMix, createInfiniteMix,
+  buildMoodMix, buildNicheMix, buildTextMix, createInfiniteMix, flowItem,
 } from './mixEngine.js';
 import { transitionCost } from './flowPath.js';
 
@@ -97,4 +97,27 @@ test('long mix respects durationSeconds and small-library radio keeps going', ()
   const radio = createInfiniteMix({ songs, gemmaVectors, events: [] }, { rng: () => 0.5 });
   const picks = Array.from({ length: 25 }, () => radio.next());
   assert.ok(picks.every(Boolean), 'radio stalled on a 10-song library');
+});
+
+test('long mix never exceeds its stated budget and skips tracks of unknown length', () => {
+  const unitVec = i => Array.from({ length: 8 }, (_, d) => (d === i % 8 ? 1 : 0.1));
+  const lengths = [600, 0, 900, undefined, 1200, 500, 700, null, 800, 400];
+  const songs = lengths.map((durationSeconds, i) => ({ songKey: `b${i}`, artist: `A${i}`, track: `T${i}`, ...(durationSeconds === undefined ? {} : { durationSeconds }) }));
+  const gemmaVectors = new Map(songs.map((song, i) => [song.songKey, { vector: unitVec(i) }]));
+  const budgetMinutes = 30;
+  const long = buildLongMix({ songs, gemmaVectors, events: [] }, { minutes: budgetMinutes });
+  const total = long.reduce((sum, song) => sum + (Number(song.durationSeconds) || 0), 0);
+  assert.ok(long.length > 0, 'expected some tracks inside the budget');
+  assert.ok(long.every(song => Number(song.durationSeconds) > 0), 'unknown-length tracks must be skipped');
+  assert.ok(total <= budgetMinutes * 60, `mix ran ${total}s over a ${budgetMinutes * 60}s budget`);
+});
+
+test('flow items keep missing energy as null instead of 0', () => {
+  const vectors = new Map([['e1', { vector: [1, 0] }], ['e2', { vector: [0, 1] }]]);
+  const ctx = { songs: [], gemmaVectors: vectors };
+  assert.equal(flowItem(ctx, { songKey: 'e1', energy: null }).energy, null);
+  assert.equal(flowItem(ctx, { songKey: 'e1' }).energy, null);
+  assert.equal(flowItem(ctx, { songKey: 'e1', energy: '' }).energy, null);
+  assert.equal(flowItem(ctx, { songKey: 'e1', energy: 0 }).energy, 0);
+  assert.equal(flowItem(ctx, { songKey: 'e1', energy: 0.7 }).energy, 0.7);
 });

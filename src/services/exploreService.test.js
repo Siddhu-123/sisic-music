@@ -7,6 +7,7 @@ import {
   filterExploreSongs,
   getSongGenres,
   getSongMoods,
+  pageExploreSongs,
   rankedExploreSearch,
 } from './exploreService.js';
 
@@ -74,4 +75,19 @@ test('Explore adds Gemma-powered artist, decade, genre, mood, daily and niche mi
   assert.ok(result.mixes.some(mix => mix.id === 'niche'));
   assert.ok(result.mixes.some(mix => mix.id.startsWith('daily-')));
   assert.ok(result.mixes.some(mix => mix.id.startsWith('artist-')));
+});
+
+test('pageExploreSongs reports the total, the shown count and whether more remain', () => {
+  const songs = Array.from({ length: 120 }, (_, i) => ({ songKey: `p${i}` }));
+  const first = pageExploreSongs(songs, 48);
+  assert.equal(first.items.length, 48);
+  assert.equal(first.shown, 48);
+  assert.equal(first.total, 120);
+  assert.equal(first.hasMore, true);
+  const last = pageExploreSongs(songs, 144);
+  assert.equal(last.shown, 120);
+  assert.equal(last.total, 120);
+  assert.equal(last.hasMore, false);
+  assert.deepEqual(pageExploreSongs([], 48), { items: [], total: 0, shown: 0, hasMore: false });
+  assert.equal(pageExploreSongs(songs, Number.NaN).shown, 0, 'a bad limit shows nothing rather than everything');
 });

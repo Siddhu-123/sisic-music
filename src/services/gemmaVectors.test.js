@@ -547,3 +547,21 @@ test('Drive sync loads one compact fusion pack, skips unchanged downloads, and r
   await assert.rejects(sync('alpha', 'beta'), /not a fusion-v4 256D vector pack/);
   assert.deepEqual(written.get(RECS_V4_MODEL).map(item => item.songKey), ['beta']);
 });
+
+test('without a seed the loader can return a model that lacks the selected song', async t => {
+  // Regression guard for the modal: it must pass the seed key, or this loader picks the first non-empty model.
+  const row = (songKey, embeddingModel) => ({ songKey, embeddingModel });
+  const rowsByModel = new Map([
+    [RECS_V4_MODEL, [row('other', RECS_V4_MODEL)]],
+    [GEMMA2_MODEL, [row('raw', GEMMA2_MODEL)]],
+  ]);
+  t.mock.method(db.songVectors, 'where', () => ({
+    equals: model => ({
+      count: async () => rowsByModel.get(model)?.length || 0,
+      toArray: async () => rowsByModel.get(model) || [],
+    }),
+  }));
+  t.mock.method(db.songVectors, 'get', async ([songKey, model]) => rowsByModel.get(model)?.find(item => item.songKey === songKey));
+  assert.equal((await loadPreferredSongVectors()).rows.some(item => item.songKey === 'raw'), false);
+  assert.equal((await loadPreferredSongVectors('raw')).model, GEMMA2_MODEL);
+});
