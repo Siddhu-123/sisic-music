@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Sliders, X, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { EQ_FREQUENCIES, EQ_PRESETS } from '../services/audioGraph.js';
 import {
@@ -10,6 +10,7 @@ import {
   headroomDb,
 } from '../services/eqMath.js';
 import {
+  EQ_USER_PRESETS_KEY,
   MAX_PRESET_NAME,
   loadUserPresets,
   persistUserPresets,
@@ -18,6 +19,7 @@ import {
   upsertUserPreset,
 } from '../services/eqUserPresets.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { broadcastTabMessage, subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.js';
 
 // The curve is drawn over +-15 dB so a +12 dB slider never touches the frame.
 const CURVE_RANGE_DB = 15;
@@ -74,20 +76,39 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
   const bandDb = useMemo(() => eqResponseDb(gains, EQ_FREQUENCIES), [gains]);
   const cutDb = useMemo(() => headroomDb(gains), [gains]);
 
+  useEffect(() => {
+    const refreshPresets = () => setUserPresets(loadUserPresets(safeStorage()));
+    const unsubStorage = subscribeStorageKey(EQ_USER_PRESETS_KEY, refreshPresets);
+    const unsubTab = subscribeTabMessages(msg => {
+      if (msg.type === 'eq-presets-updated') refreshPresets();
+    });
+    return () => {
+      unsubStorage();
+      unsubTab();
+    };
+  }, []);
+
   if (!isOpen) return null;
 
   const updatePresets = next => {
     setUserPresets(next);
     persistUserPresets(safeStorage(), next);
+    broadcastTabMessage('eq-presets-updated');
   };
   const savePreset = event => {
     event.preventDefault();
-    const result = upsertUserPreset(userPresets, presetName, gains);
+    const latest = loadUserPresets(safeStorage());
+    const result = upsertUserPreset(latest, presetName, gains);
     if (result.error) { setMessage(result.error); return; }
     updatePresets(result.presets);
     setSaving(false);
     setPresetName('');
     setMessage(`Saved "${result.saved.name}".`);
+  };
+  const deletePreset = name => {
+    const latest = loadUserPresets(safeStorage());
+    updatePresets(removeUserPreset(latest, name));
+    setMessage(`Deleted "${name}".`);
   };
 
   return (
@@ -156,7 +177,7 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
                     type="button"
                     className="preset-button__delete"
                     aria-label={`Delete preset ${preset.name}`}
-                    onClick={() => { updatePresets(removeUserPreset(userPresets, preset.name)); setMessage(`Deleted "${preset.name}".`); }}
+                    onClick={() => deletePreset(preset.name)}
                   >
                     <Trash2 size={12} />
                   </button>

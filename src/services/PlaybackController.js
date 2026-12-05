@@ -5,6 +5,7 @@ import { createFollowLoop } from './followLoop.js';
 import { rememberDjTransition } from './djModeService.js';
 import { dedupeQueue, insertAfter, insertAtEnd, queueItemKey, reorderQueue, restoreQueueState, serializeQueueState } from '../queueManager.js';
 import { createDjVoice } from './djVoice.js';
+import { broadcastTabMessage } from './tabSync.js';
 
 export const QUEUE_STORAGE_KEY = 'sisic:queue-state:v1';
 const keyOf = queueItemKey;
@@ -167,7 +168,7 @@ export class PlaybackController {
     if (this.state.eqPreset === 'custom') this.state.eqGains.forEach((gain, i) => audio.setBandGain(i, gain));
     else audio.applyPreset(this.state.eqPreset);
   }
-  persist = () => {
+  persist = ({ broadcast = true } = {}) => {
     try {
       const { playbackEvent, playbackEventQueue, ...persistedState } = this.state;
       this.storage?.setItem(QUEUE_STORAGE_KEY, serializeQueueState({
@@ -175,7 +176,87 @@ export class PlaybackController {
         positionSeconds: this.loading ? this.state.resumePosition : this.audio?.currentTime || this.state.resumePosition,
         isPlaying: this.desiredPlaying,
       }));
+      if (broadcast) broadcastTabMessage('queue-state-updated', { queueRevision: this.state.queueRevision });
     } catch { /* full or disabled storage must never interrupt playback */ }
+  };
+  syncFromStorage = () => {
+    let saved;
+    try { saved = restoreQueueState(this.storage?.getItem(QUEUE_STORAGE_KEY)); } catch { return false; }
+    if (!saved) return false;
+    if (!this.desiredPlaying && !this.state.isPlaying && !this.loading && !this.transitioning) {
+      const queue = saved.queue || [];
+      const queueIndex = Math.max(0, Math.min(queue.length - 1, saved.queueIndex || 0));
+      const nextKey = keyOf(queue[queueIndex]) || null;
+      const staleSource = Boolean(this.loadedSong) && keyOf(this.loadedSong) !== nextKey;
+      if (staleSource) {
+        // The loaded audio belongs to a track this tab no longer shows; drop it so Play loads the synced track.
+        this.invalidateSelection(); this.cancelPreload(); this.loadedSong = null;
+      }
+      this.originalQueue = saved.originalQueue || [];
+      this.update({
+        ...(staleSource ? { progress: 0, duration: 0, buffered: 0, resumePosition: 0, error: '' } : {}),
+        queue,
+        manualQueue: saved.manualQueue || [],
+        queueIndex,
+        shuffleMode: saved.shuffleMode || 'off',
+        repeatMode: saved.repeatMode || 'off',
+        eqPreset: saved.eqPreset || 'flat',
+        eqGains: saved.eqGains || [...EQ_PRESETS.flat.gains],
+        eqEnabled: saved.eqEnabled !== false,
+        crossfadeSeconds: saved.crossfadeSeconds || 0,
+        djModeEnabled: Boolean(saved.djModeEnabled),
+        djVoiceEnabled: Boolean(saved.djVoiceEnabled),
+        volume: saved.volume ?? 1,
+        muted: Boolean(saved.muted),
+        currentSong: queue[queueIndex] || null,
+        currentSongKey: nextKey,
+        queueRevision: this.state.queueRevision + 1,
+      });
+      if (this.audio) this.applySettings(this.audio);
+      return true;
+    }
+    this.update({
+      manualQueue: saved.manualQueue || [],
+      eqPreset: saved.eqPreset || this.state.eqPreset,
+      eqGains: saved.eqGains || this.state.eqGains,
+      eqEnabled: saved.eqEnabled !== false,
+    });
+    if (this.audio) this.applySettings(this.audio);
+    return true;
+  };
+  getQueueSnapshot = () => ({
+    queue: this.state.queue.map(cleanSong),
+    originalQueue: this.originalQueue.map(cleanSong),
+    manualQueue: (this.state.manualQueue || []).map(cleanSong),
+    queueIndex: this.state.queueIndex,
+    sourceType: this.state.sourceType,
+    sourceId: this.state.sourceId,
+    desiredPlaying: this.desiredPlaying,
+  });
+  restoreQueueSnapshot = snapshot => {
+    if (!snapshot || !Array.isArray(snapshot.queue) || !snapshot.queue.length) return false;
+    const queue = snapshot.queue.map(cleanSong);
+    const originalQueue = Array.isArray(snapshot.originalQueue) ? snapshot.originalQueue.map(cleanSong) : [];
+    const manualQueue = Array.isArray(snapshot.manualQueue) ? snapshot.manualQueue.map(cleanSong) : [];
+    const index = Math.max(0, Math.min(queue.length - 1, Number(snapshot.queueIndex) || 0));
+    const currentKey = keyOf(this.state.currentSong);
+    const targetKey = keyOf(queue[index]);
+    this.originalQueue = originalQueue;
+    this.update({
+      queue,
+      manualQueue,
+      queueIndex: index,
+      sourceType: snapshot.sourceType || '',
+      sourceId: snapshot.sourceId || '',
+      queueRevision: this.state.queueRevision + 1,
+    });
+    if (currentKey !== targetKey || !this.loadedSong) {
+      this.select(index, { autoplay: Boolean(snapshot.desiredPlaying) });
+    } else {
+      this.preloadNext();
+      this.persist();
+    }
+    return true;
   };
   event = (eventType, song = this.state.currentSong, detail = {}) => {
     const now = this.now();

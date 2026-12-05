@@ -236,6 +236,7 @@ export function planNextSet(options) {
 
   return {
     keys,
+    sourceKey: startSong.id,
     theme,
     arc,
     plannedAt,
@@ -249,6 +250,9 @@ export function nextFromSet(set, currentKey) {
   if (index >= 0) {
     return index + 1 < set.keys.length ? set.keys[index + 1] : null;
   }
+  // Only the song the set was planned from leads into it. Any other song means the listener left
+  // the set (skipped, picked something else), so replaying its first track would ignore that choice.
+  if (set.sourceKey && currentKey !== set.sourceKey) return null;
   return set.keys[0];
 }
 

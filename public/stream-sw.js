@@ -44,14 +44,32 @@ async function notifyDriveAuthFailure(message, failedVersion = driveTokenVersion
   }));
 }
 
+const OFFLINE_CACHE = 'sisic-offline-fallback-v1';
+
+function offlineFallbackUrl() {
+  return new URL('./offline.html', self.location.href).href;
+}
+
 self.addEventListener('install', event => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil((async () => {
+    try {
+      const cache = await caches.open(OFFLINE_CACHE);
+      await cache.add(offlineFallbackUrl());
+    } catch {
+      // Best-effort offline shell precache.
+    }
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const cacheNames = await caches.keys();
-    await Promise.all(cacheNames.filter(name => name.startsWith('sisic-app-shell-')).map(name => caches.delete(name)));
+    await Promise.all(
+      cacheNames
+        .filter(name => name.startsWith('sisic-app-shell-') || (name.startsWith('sisic-offline-fallback-') && name !== OFFLINE_CACHE))
+        .map(name => caches.delete(name)),
+    );
     fileMetadataCache.clear();
     await self.clients.claim();
   })());
@@ -106,10 +124,26 @@ self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
   const streamBase = new URL('./stream/', self.location.href).pathname;
-  if (!url.pathname.startsWith(streamBase)) return;
-  const fileId = streamFileId(url);
-  if (fileId) {
-    event.respondWith(streamDriveFile(fileId, event.request));
+  if (url.pathname.startsWith(streamBase)) {
+    const fileId = streamFileId(url);
+    if (fileId) {
+      event.respondWith(streamDriveFile(fileId, event.request));
+    }
+    return;
+  }
+  if (event.request.mode === 'navigate') {
+    event.respondWith((async () => {
+      try {
+        return await fetch(event.request);
+      } catch {
+        const cached = await caches.match(offlineFallbackUrl());
+        if (cached) return cached;
+        return new Response(
+          '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline · Sisic Music</title><body style="font-family:sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center"><div><h1>You are offline</h1><p>Reconnect to the network and reload Sisic Music.</p></div></body></html>',
+          { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } },
+        );
+      }
+    })());
   }
 });
 

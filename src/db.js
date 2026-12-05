@@ -2,6 +2,7 @@ import Dexie from 'dexie';
 import { asSongRecord, getPlaylistKey, getSongKey } from './songIdentity.js';
 import { parseDurationSeconds } from './services/downloadPolicy.js';
 import { sanitizeRhythm } from './services/djBeatMath.js';
+import { formatStorageError, runWithQuotaGuard } from './services/storageQuota.js';
 
 export const db = new Dexie('SisicMusicDB');
 
@@ -236,7 +237,7 @@ db.version(12).stores({
 });
 
 function errorMessage(error) {
-  return error instanceof Error ? error.message : String(error || 'Unknown IndexedDB error.');
+  return formatStorageError(error, 'Unknown IndexedDB error.');
 }
 
 function completedAudioFileId(job = {}) {
@@ -385,7 +386,7 @@ export async function getStorageEstimate() {
 
 export async function upsertSongToDb(input, playlistName = '') {
   const incoming = normalizeSongInput(input);
-  const result = await db.transaction('rw', db.songs, db.playlists, db.playlistSongs, async () => {
+  const result = await runWithQuotaGuard(() => db.transaction('rw', db.songs, db.playlists, db.playlistSongs, async () => {
     const previous = await db.songs.where('songKey').equals(incoming.songKey).first();
     const merged = bestSongMerge(previous, incoming);
     if (previous) {
@@ -397,7 +398,7 @@ export async function upsertSongToDb(input, playlistName = '') {
       await putPlaylistMembership(db, playlistName, incoming.songKey, input.source || 'spotify');
     }
     return await db.songs.where('songKey').equals(incoming.songKey).first();
-  });
+  }));
   if (input.vector && Array.isArray(input.vector) && db.songEmbeddings) {
     await saveSongEmbedding(incoming.songKey, input);
   }
@@ -547,7 +548,7 @@ export async function addSongToPlaylist(songInput, playlistName, source = 'sisic
   const song = normalizeSongInput(songInput);
   const cleanName = String(playlistName || '').trim();
   if (!cleanName) throw new Error('Choose a playlist first.');
-  return await db.transaction('rw', db.songs, db.playlists, db.playlistSongs, async () => {
+  return await runWithQuotaGuard(() => db.transaction('rw', db.songs, db.playlists, db.playlistSongs, async () => {
     const previous = await db.songs.where('songKey').equals(song.songKey).first();
     const merged = bestSongMerge(previous, song);
     if (previous) {
@@ -557,7 +558,7 @@ export async function addSongToPlaylist(songInput, playlistName, source = 'sisic
     }
     await putPlaylistMembership(db, cleanName, song.songKey, source);
     return await db.songs.where('songKey').equals(song.songKey).first();
-  });
+  }));
 }
 
 export async function removeSongFromPlaylist(songKeyOrSong, playlistKey) {
@@ -595,7 +596,7 @@ export async function createPlaylist(name) {
   const cleanName = String(name || '').trim().slice(0, 120);
   if (!cleanName) throw new Error('Enter a playlist name.');
   const playlistKey = getPlaylistKey(cleanName);
-  return db.transaction('rw', db.playlists, db.syncOutbox, async () => {
+  return runWithQuotaGuard(() => db.transaction('rw', db.playlists, db.syncOutbox, async () => {
     const tombstones = await db.syncOutbox
       .where('entityType')
       .equals('playlist-delete')
@@ -609,7 +610,7 @@ export async function createPlaylist(name) {
     const playlist = { playlistKey, name: cleanName, source: 'sisic', updatedAt: new Date().toISOString() };
     await db.playlists.put(playlist);
     return playlist;
-  });
+  }));
 }
 
 export async function deletePlaylist(playlistKey) {
@@ -659,7 +660,7 @@ export async function restorePlaylist(playlist, songKeys = []) {
 export async function recordPlaybackEvent(event = {}) {
   if (!event?.id) return null;
   const row = { eventId: event.id, ...event };
-  await db.playbackEvents.put(row);
+  await runWithQuotaGuard(() => db.playbackEvents.put(row));
   return row;
 }
 
@@ -682,7 +683,7 @@ export async function cacheDjTransitionScores(scores = []) {
 }
 
 export async function syncLibraryToDb(songs) {
-  const syncResult = await db.transaction('rw', db.songs, db.playlists, db.playlistSongs, db.metadata, async () => {
+  const syncResult = await runWithQuotaGuard(() => db.transaction('rw', db.songs, db.playlists, db.playlistSongs, db.metadata, async () => {
     let added = 0;
     let updated = 0;
     let playlistLinks = 0;
@@ -706,7 +707,7 @@ export async function syncLibraryToDb(songs) {
 
     await db.metadata.put({ key: 'lastSync', value: new Date().toISOString() });
     return { added, updated, playlistLinks, totalSongs: await db.songs.count() };
-  });
+  }));
 
   if (db.songEmbeddings) {
     for (const raw of songs) {
@@ -917,7 +918,7 @@ export async function saveSongEmbedding(songKey, embeddingData = {}) {
   const rawModel = embeddingData.model || embeddingData.embeddingModel;
   const isLearned = (embeddingData.vectorType === 'learned-audio' || embeddingData.embeddingType === 'learned-audio') && Boolean(rawModel);
   const vectorType = isLearned ? 'learned-audio' : (embeddingData.vectorType || embeddingData.embeddingType || 'metadata');
-  await db.songEmbeddings.put({
+  await runWithQuotaGuard(() => db.songEmbeddings.put({
     songKey,
     vector,
     dimensions,
@@ -927,13 +928,13 @@ export async function saveSongEmbedding(songKey, embeddingData = {}) {
     tags: embeddingData.tags || [],
     provider: embeddingData.provider || embeddingData.embeddingProvider || (isLearned ? 'local-mac-worker' : 'sisic-client'),
     updatedAt: new Date().toISOString(),
-  });
+  }));
 }
 
 export async function saveSongVector(songKey, embeddingModel, row = {}) {
   if (!songKey || !embeddingModel || !db?.songVectors) return;
   const updatedAt = row.updatedAt || new Date().toISOString();
-  await db.songVectors.put({ ...row, songKey, embeddingModel, updatedAt });
+  await runWithQuotaGuard(() => db.songVectors.put({ ...row, songKey, embeddingModel, updatedAt }));
 }
 
 export async function saveSongVectors(rows = [], { chunkSize = 500 } = {}) {
@@ -941,7 +942,7 @@ export async function saveSongVectors(rows = [], { chunkSize = 500 } = {}) {
   const updatedAt = new Date().toISOString();
   const valid = rows.filter(row => row?.songKey && row?.embeddingModel).map(row => ({ updatedAt, ...row }));
   for (let start = 0; start < valid.length; start += chunkSize) {
-    await db.songVectors.bulkPut(valid.slice(start, start + chunkSize));
+    await runWithQuotaGuard(() => db.songVectors.bulkPut(valid.slice(start, start + chunkSize)));
   }
   return valid.length;
 }

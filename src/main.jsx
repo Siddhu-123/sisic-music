@@ -42,10 +42,16 @@ class RootErrorBoundary extends Component {
 
   render() {
     if (this.state.error) {
+      const rawMessage = String(this.state.error?.message || '');
+      const isChunkError = /Failed to fetch dynamically imported module|ChunkLoadError|Importing a module script failed/i.test(rawMessage);
       return (
         <main className="root-error" role="alert">
           <h1>Sisic Music could not start</h1>
-          <p>{this.state.error.message || 'A browser error stopped the app from loading.'}</p>
+          <p>
+            {isChunkError
+              ? 'A newer version of Sisic Music was deployed or your connection dropped while loading this view. Reload to continue.'
+              : (rawMessage || 'A browser error stopped the app from loading.')}
+          </p>
           <button type="button" className="root-error__reload" onClick={() => window.location.reload()}>
             Reload Sisic Music
           </button>

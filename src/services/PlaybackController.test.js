@@ -1256,4 +1256,85 @@ test('the controller path speaks once per transition when mix starts, and not wh
   assert.equal(spokenTexts.length, 0);
 });
 
+test('getQueueSnapshot and restoreQueueSnapshot undo queue removals and clears', async t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs.slice(0, 3), 0);
+  await settle();
+  const snapAfterRemove = c.getQueueSnapshot();
+  c.removeFromQueue(1);
+  assert.deepEqual(c.state.queue.map(s => s.songKey), ['a', 'c']);
+  assert.equal(c.restoreQueueSnapshot(snapAfterRemove), true);
+  await settle();
+  assert.deepEqual(c.state.queue.map(s => s.songKey), ['a', 'b', 'c']);
 
+  const snapBeforeClear = c.getQueueSnapshot();
+  c.clearQueue();
+  assert.equal(c.state.queue.length, 0);
+  assert.equal(c.restoreQueueSnapshot(snapBeforeClear), true);
+  await settle();
+  assert.deepEqual(c.state.queue.map(s => s.songKey), ['a', 'b', 'c']);
+});
+
+// A freshly opened tab has no user gesture, so the browser denies its restored autoplay.
+function gestureGatedAudio(gate) {
+  return () => {
+    const audio = new FakeAudio();
+    const play = audio.play.bind(audio);
+    audio.play = async () => {
+      if (gate.blocked) throw Object.assign(new Error('gesture required'), { name: 'NotAllowedError' });
+      return play();
+    };
+    return audio;
+  };
+}
+
+function sharedStorage() {
+  const shared = new Map();
+  return {
+    getItem: key => (shared.has(key) ? shared.get(key) : null),
+    setItem: (key, value) => shared.set(key, String(value)),
+  };
+}
+
+test('syncFromStorage syncs queue and EQ state into idle tab without starting playback', async t => {
+  const storage = sharedStorage();
+  const { c: tabA } = fixture(t, { storage });
+  tabA.setQueueAndPlay(songs.slice(0, 2), 0);
+  await settle();
+  tabA.setEqPreset('bass_boost');
+
+  const { c: tabB } = fixture(t, { storage, createAudio: gestureGatedAudio({ blocked: true }) });
+  await settle();
+  assert.equal(tabB.state.isPlaying, false);
+  tabA.addToQueue(songs[2]);
+  assert.equal(tabB.syncFromStorage(), true);
+  // Manual additions play next, so the mirrored queue is a, c, b, exactly as in tab A.
+  assert.deepEqual(tabA.state.queue.map(s => s.songKey), ['a', 'c', 'b']);
+  assert.deepEqual(tabB.state.queue.map(s => s.songKey), tabA.state.queue.map(s => s.songKey));
+  assert.equal(tabB.state.eqPreset, 'bass_boost');
+  assert.equal(tabB.state.isPlaying, false);
+});
+
+test('after syncing to another track, Play in the idle tab loads the synced track, not the stale one', async t => {
+  const storage = sharedStorage();
+  const { c: tabA } = fixture(t, { storage });
+  tabA.setQueueAndPlay(songs.slice(0, 3), 0);
+  await settle();
+
+  const gate = { blocked: true };
+  const { c: tabB } = fixture(t, { storage, createAudio: gestureGatedAudio(gate) });
+  await settle();
+  assert.equal(tabB.audio.src, 'a');
+
+  tabA.playNext();
+  await settle();
+  assert.equal(tabB.syncFromStorage(), true);
+  assert.equal(tabB.state.currentSong.songKey, 'b');
+  assert.equal(tabB.state.error, '');
+
+  gate.blocked = false;
+  await tabB.play();
+  await settle();
+  assert.equal(tabB.audio.src, 'b');
+  assert.equal(tabB.state.isPlaying, true);
+});

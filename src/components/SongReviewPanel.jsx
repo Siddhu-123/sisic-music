@@ -233,7 +233,7 @@ export function SongReviewPanel({
               disabled={busy}
             />
             <button className="btn-primary" onClick={() => onUseYoutubeLink(song, youtubeUrl)} disabled={busy || !youtubeUrl.trim()}>
-              Replace
+              {busy ? 'Replacing…' : 'Replace'}
             </button>
           </div>
           <small>The worker will extract audio from this link, upload the replacement, then remove the old Drive file.</small>
