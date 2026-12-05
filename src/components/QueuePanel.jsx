@@ -2,6 +2,9 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { queueItemKey } from '../queueManager.js';
 import { X, Shuffle, Repeat, Clock3, AlertTriangle, Cloud, Trash2, ChevronUp, ChevronDown, GripVertical, Search } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
+import { pickedByLabel } from '../services/memoryView.js';
+import { isAppPick } from '../services/listeningMemory.js';
+import '../memory-ui.css';
 
 const SHUFFLE_LABELS = { off: 'Off', shuffle: 'Shuffle', smart: 'Smart' };
 const REPEAT_LABELS = { off: 'Repeat off', one: 'Repeat one', all: 'Repeat all' };
@@ -99,6 +102,19 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
       if (from > queueIndex && to > queueIndex) reorderQueue(from, to);
     }
     cancelDrag();
+  };
+
+  const renderProvenance = song => {
+    const picker = song._pickedBy || 'context';
+    const label = pickedByLabel(picker);
+    if (!label) return null;
+    const why = isAppPick(picker) && song.reasons?.length ? song.reasons.slice(0, 2).join(' · ') : null;
+    return (
+      <span className="queue-why">
+        <span className={`pick-chip pick-chip--${picker}`} title={`Picked by: ${label}`}>{label}</span>
+        {why && <span className="queue-why__text" title={song.reasons.join(' · ')}>{why}</span>}
+      </span>
+    );
   };
 
   const renderStatus = (song) => {
@@ -228,6 +244,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
                 <div className="queue-item__info">
                   <span className="queue-item__title">{song.track}</span>
                   <span className="queue-item__artist">{song.artist}</span>
+                  {renderProvenance(song)}
                 </div>
                 {renderStatus(song)}
                 <div className="queue-item__actions">
