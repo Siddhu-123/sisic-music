@@ -675,3 +675,34 @@ test('Up Next scores the whole library cheaply and only fetches embeddings for t
   assert.ok(embeddingLookups <= 300, `${embeddingLookups} embedding lookups`);
   assert.ok(elapsed < 200, `took ${elapsed.toFixed(1)} ms`);
 });
+
+test('rankContextualSongs greedy artist-diverse selection matches the reference quadratic selection', () => {
+  const songs = Array.from({ length: 300 }, (_, index) => ({
+    songKey: `sel-${index}`, track: `T${index % 29}`, artist: `A${index % 11}`, playCount: index % 4,
+  }));
+  const ranked = rankContextualSongs(songs, { likedSongKeys: ['sel-3'], now: 1e12 });
+  // Reference: repeatedly pick the best remaining song by score minus an artist-repeat penalty.
+  const pool = [...ranked];
+  const counts = new Map();
+  const expected = [];
+  const scoreOf = song => song.recommendationScore;
+  const penalty = artist => Math.min(0.2, (counts.get(artist) || 0) * 0.11);
+  while (pool.length) {
+    let best = pool[0];
+    for (const song of pool) {
+      if (scoreOf(song) - penalty(song.artist) > scoreOf(best) - penalty(best.artist) + 1e-9) best = song;
+    }
+    pool.splice(pool.indexOf(best), 1);
+    counts.set(best.artist, (counts.get(best.artist) || 0) + 1);
+    expected.push(best.songKey);
+  }
+  assert.equal(ranked.length, 300);
+  // Ties on equal scores are broken by track name in the real ranker, so compare the adjusted-score sequence.
+  const adjustedOf = (list, seen = new Map()) => list.map(song => {
+    const value = song.recommendationScore - Math.min(0.2, (seen.get(song.artist) || 0) * 0.11);
+    seen.set(song.artist, (seen.get(song.artist) || 0) + 1);
+    return Math.round(value * 1e9);
+  });
+  const byKey = new Map(ranked.map(song => [song.songKey, song]));
+  assert.deepEqual(adjustedOf(ranked), adjustedOf(expected.map(key => byKey.get(key))));
+});
