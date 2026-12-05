@@ -60,7 +60,7 @@ test('DJ intervals skip unchanged input and buffering-only progress updates', as
     useAdaptiveDjMode(player, [song], [], []);
     effects.forEach(effect => { const result = effect(); if (typeof result === 'function') cleanup.push(result); });
     // Fusion plans outro/tail DJ mixes even below skip threshold, so wait for the initial async pass to settle.
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(predictions, 1);
     t.mock.timers.tick(9000);
     assert.equal(predictions, 1);

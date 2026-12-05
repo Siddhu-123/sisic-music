@@ -1,6 +1,7 @@
 import React, { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { BarChart3, Home, Search, Library, Music2, RefreshCw, TrendingUp, X, FolderOpen, HardDriveDownload, FileDown, Sliders, Sparkles, Compass, Copy, LogOut, MoreHorizontal, Plus, Trash2, ListMusic } from 'lucide-react';
 import {
+  db,
   addSongToPlaylist,
   createPlaylist,
   deletePlaylist,
