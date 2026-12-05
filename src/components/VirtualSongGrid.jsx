@@ -6,6 +6,20 @@ import {
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
+// Keep in sync with .song-card.song-card--group25 (max-width: 300px; aspect-ratio: 300 / 336) in song-tiles.css.
+const CSS_CARD_MAX_WIDTH = 300;
+const CSS_CARD_ASPECT_RATIO = 336 / 300;
+
+function computeCssRowHeight(containerWidth, columns, gap, fallbackRowHeight) {
+  if (!containerWidth || containerWidth <= 0) return fallbackRowHeight;
+  const safeCols = Math.max(1, columns);
+  const safeGap = Math.max(0, gap);
+  const trackWidth = (containerWidth - Math.max(0, safeCols - 1) * safeGap) / safeCols;
+  const cardWidth = Math.min(CSS_CARD_MAX_WIDTH, Math.max(0, trackWidth));
+  if (cardWidth <= 0) return fallbackRowHeight;
+  return Math.round(cardWidth * CSS_CARD_ASPECT_RATIO);
+}
+
 function getScrollParent(node) {
   if (!node || typeof window === 'undefined') return null;
   let current = node.parentElement;
@@ -31,18 +45,17 @@ export function VirtualSongGrid({
   remainingCount = 0,
 }) {
   const containerRef = useRef(null);
-  const [layoutMetrics, setLayoutMetrics] = useState({
+  const [layoutMetrics, setLayoutMetrics] = useState(() => ({
     containerWidth: 0,
     scrollTop: 0,
-    viewportHeight: 800,
+    viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 800,
     containerTop: 0,
-  });
+  }));
   const [pinnedIndex, setPinnedIndex] = useState(-1);
-  const [measuredRowHeight, setMeasuredRowHeight] = useState(estimatedRowHeight);
   const loadingMoreRef = useRef(false);
 
-  // Measure container width and scroll/viewport geometry synchronously before first paint
-  // so the grid renders with the right column count on frame 1 instead of 3-4 layout passes.
+  // Attach ResizeObserver + scroll/resize listeners without synchronous layout reads on mount.
+  // ResizeObserver delivers container width after browser layout with zero forced reflow.
   useIsomorphicLayoutEffect(() => {
     const node = containerRef.current;
     if (!node) return undefined;
@@ -91,29 +104,32 @@ export function VirtualSongGrid({
       }
     };
 
-    const handleScroll = () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => readMetrics());
+    const scheduleMetrics = (widthOverride) => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        readMetrics(widthOverride);
+      });
     };
-
-    readMetrics();
 
     let observer = null;
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(entries => {
-        for (const entry of entries) {
-          const width = entry.contentRect.width;
-          if (width > 0) readMetrics(width);
-        }
+        const lastEntry = entries[entries.length - 1];
+        const width = lastEntry?.contentRect?.width;
+        if (width > 0) readMetrics(width);
       });
       observer.observe(node);
+    } else {
+      scheduleMetrics();
     }
 
+    const handleScroll = () => scheduleMetrics();
     if (scrollParent) scrollParent.addEventListener('scroll', handleScroll, { passive: true });
     window.addEventListener('resize', handleScroll, { passive: true });
 
     return () => {
-      if (rafId) cancelAnimationFrame(rafId);
+      if (rafId !== null) cancelAnimationFrame(rafId);
       observer?.disconnect();
       if (scrollParent) scrollParent.removeEventListener('scroll', handleScroll);
       window.removeEventListener('resize', handleScroll);
@@ -134,30 +150,35 @@ export function VirtualSongGrid({
     setPinnedIndex(-1);
   }, []);
 
-  // Measure actual card row height from DOM if available
-  const measureFirstChild = useCallback(el => {
-    if (el) {
-      const firstChild = el.querySelector('.song-card');
-      if (firstChild) {
-        const h = firstChild.getBoundingClientRect().height;
-        if (h > 100 && Math.abs(h - measuredRowHeight) > 4) {
-          setMeasuredRowHeight(Math.round(h));
-        }
-      }
-    }
-  }, [measuredRowHeight]);
-
   const { containerWidth, scrollTop, viewportHeight, containerTop } = layoutMetrics;
 
   const columns = useMemo(() => {
     return calculateColumnCount(containerWidth, minColumnWidth, gap);
   }, [containerWidth, minColumnWidth, gap]);
 
+  const cssRowHeight = useMemo(() => {
+    return computeCssRowHeight(containerWidth, columns, gap, estimatedRowHeight);
+  }, [containerWidth, columns, gap, estimatedRowHeight]);
+  // The CSS estimate is exact for the standard card; other layouts (mobile, rails) are corrected by
+  // one measurement after paint (not in a layout effect, so it never forces a synchronous reflow).
+  const [measured, setMeasured] = useState(null);
+  const hasSongs = songs.length > 0;
+  useEffect(() => {
+    if (!containerWidth) return undefined;
+    const id = requestAnimationFrame(() => {
+      const card = containerRef.current?.querySelector('.song-card');
+      const height = card ? Math.round(card.getBoundingClientRect().height) : 0;
+      if (height > 100) setMeasured(prev => (prev && prev.width === containerWidth && Math.abs(prev.height - height) <= 4 ? prev : { width: containerWidth, height }));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [containerWidth, columns, hasSongs]);
+  const rowHeight = measured && measured.width === containerWidth && Math.abs(measured.height - cssRowHeight) > 4 ? measured.height : cssRowHeight;
+
   const virtualSlice = useMemo(() => {
     return computeVirtualSlice({
       totalItems: songs.length,
       columns,
-      rowHeight: measuredRowHeight,
+      rowHeight,
       gap,
       scrollTop,
       viewportHeight,
@@ -165,7 +186,7 @@ export function VirtualSongGrid({
       overscanRows,
       pinnedIndex,
     });
-  }, [songs.length, columns, measuredRowHeight, gap, scrollTop, viewportHeight, containerTop, overscanRows, pinnedIndex]);
+  }, [songs.length, columns, rowHeight, gap, scrollTop, viewportHeight, containerTop, overscanRows, pinnedIndex]);
 
   const { startIndex, endIndex, totalHeight, topOffset } = virtualSlice;
   const visibleSongs = useMemo(() => {
@@ -185,7 +206,6 @@ export function VirtualSongGrid({
       onBlur={handleFocusOut}
     >
       <div
-        ref={measureFirstChild}
         className={className}
         style={{
           transform: topOffset > 0 ? `translateY(${topOffset}px)` : undefined,

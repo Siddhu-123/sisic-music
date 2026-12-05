@@ -19,6 +19,81 @@ import downloadIcon from '../assets/song-tile/download.png';
 import deleteIcon from '../assets/song-tile/delete.png';
 
 const ROW_SLOTS = ['next', 'play', 'queue', 'playlist', 'like', 'similar'];
+
+function sameStringList(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b)) return !a?.length && !b?.length;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameSongForCard(prevSong, nextSong) {
+  if (prevSong === nextSong) return true;
+  if (!prevSong || !nextSong) return false;
+  return (
+    prevSong.songKey === nextSong.songKey
+    && prevSong.id === nextSong.id
+    && prevSong.track === nextSong.track
+    && prevSong.artist === nextSong.artist
+    && prevSong.album === nextSong.album
+    && prevSong.genre === nextSong.genre
+    && prevSong.coverArtUrl === nextSong.coverArtUrl
+    && prevSong.artHue === nextSong.artHue
+    && prevSong.driveFileId === nextSong.driveFileId
+    && Boolean(prevSong.isDeleted) === Boolean(nextSong.isDeleted)
+    && Boolean(prevSong.isDuplicate) === Boolean(nextSong.isDuplicate)
+    && prevSong.status === nextSong.status
+    && prevSong.syncStatus === nextSong.syncStatus
+    && prevSong.embeddingStatus === nextSong.embeddingStatus
+    && prevSong.playlistName === nextSong.playlistName
+    && prevSong.description === nextSong.description
+    && prevSong.lyrics === nextSong.lyrics
+    && prevSong.releaseDate === nextSong.releaseDate
+    && prevSong.durationSeconds === nextSong.durationSeconds
+    && prevSong.downloadJob?.jobId === nextSong.downloadJob?.jobId
+    && prevSong.downloadJob?.status === nextSong.downloadJob?.status
+    && prevSong.downloadJob?.lastError === nextSong.downloadJob?.lastError
+    && sameStringList(prevSong.playlistKeys, nextSong.playlistKeys)
+    && sameStringList(prevSong.playlists, nextSong.playlists)
+  );
+}
+
+function areSongCardPropsEqual(prev, next) {
+  return (
+    sameSongForCard(prev.song, next.song)
+    && Boolean(prev.isLiked) === Boolean(next.isLiked)
+    && Boolean(prev.isReadyLoose) === Boolean(next.isReadyLoose)
+    && Boolean(prev.isCurrentSong) === Boolean(next.isCurrentSong)
+    && Boolean(prev.isPlaying) === Boolean(next.isPlaying)
+    && Boolean(prev.isDownloading) === Boolean(next.isDownloading)
+    && (prev.activePlaylistName || '') === (next.activePlaylistName || '')
+    && Boolean(prev.isSearch) === Boolean(next.isSearch)
+    && prev.sourceType === next.sourceType
+    && prev.sourceId === next.sourceId
+    && prev.searchText === next.searchText
+    && prev.songList === next.songList
+    && prev.getSongList === next.getSongList
+    && prev.onPlay === next.onPlay
+    && prev.onPrepare === next.onPrepare
+    && prev.onAddToQueue === next.onAddToQueue
+    && prev.onPlayNext === next.onPlayNext
+    && prev.onAddToPlaylist === next.onAddToPlaylist
+    && prev.onRemoveFromPlaylist === next.onRemoveFromPlaylist
+    && prev.onDeleteReady === next.onDeleteReady
+    && prev.onMarkDuplicate === next.onMarkDuplicate
+    && prev.onRestoreDuplicate === next.onRestoreDuplicate
+    && prev.onReview === next.onReview
+    && prev.onInfo === next.onInfo
+    && prev.onMoreLikeThis === next.onMoreLikeThis
+    && prev.onToggleLike === next.onToggleLike
+    && prev.onGoToArtist === next.onGoToArtist
+    && prev.onGoToAlbum === next.onGoToAlbum
+    && prev.onGoToGenre === next.onGoToGenre
+  );
+}
 const ACTION_GLYPHS = {
   play: playGlyph,
   next: nextGlyph,
@@ -476,4 +551,4 @@ export const SongCard = memo(function SongCard({
       )}
     </>
   );
-});
+}, areSongCardPropsEqual);
