@@ -95,3 +95,14 @@ test('constantTimeEqual compares full strings safely', () => {
   assert.equal(constantTimeEqual('abc', 'abcd'), false);
   assert.equal(constantTimeEqual('', ''), false);
 });
+
+test('resolveAgentTestSession supports hash-routed URLs like #/home?test-token=...', () => {
+  const storage = createMemoryStorage();
+  const result = resolveAgentTestSession({
+    configuredTokenHash: sha256Hex('secret-agent-token'),
+    hash: '#/home?test-token=secret-agent-token',
+    storage,
+  });
+  assert.deepEqual(result, { active: true, matchedFromUrl: true });
+  assert.equal(storage.getItem(AGENT_TEST_STORAGE_KEY), sha256Hex('secret-agent-token'));
+});

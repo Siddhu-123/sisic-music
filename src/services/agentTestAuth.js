@@ -106,20 +106,30 @@ function safeStorageRemove(storage, key) {
   }
 }
 
-function extractTokenFromHash(hash = '') {
+function splitHashRoute(hash = '') {
   const raw = String(hash || '').replace(/^#/, '');
-  if (!raw || !raw.includes(AGENT_TEST_TOKEN_PARAM)) return null;
-  const params = new URLSearchParams(raw);
+  const qIndex = raw.indexOf('?');
+  if (qIndex >= 0) {
+    return { prefix: raw.slice(0, qIndex), query: raw.slice(qIndex + 1) };
+  }
+  return { prefix: '', query: raw };
+}
+
+function extractTokenFromHash(hash = '') {
+  const { query } = splitHashRoute(hash);
+  if (!query || !query.includes(AGENT_TEST_TOKEN_PARAM)) return null;
+  const params = new URLSearchParams(query);
   return params.has(AGENT_TEST_TOKEN_PARAM) ? params.get(AGENT_TEST_TOKEN_PARAM) : null;
 }
 
 function stripTokenFromHash(hash = '') {
-  const raw = String(hash || '').replace(/^#/, '');
-  if (!raw) return '';
-  const params = new URLSearchParams(raw);
+  const { prefix, query } = splitHashRoute(hash);
+  if (!query) return hash;
+  const params = new URLSearchParams(query);
   if (!params.has(AGENT_TEST_TOKEN_PARAM)) return hash;
   params.delete(AGENT_TEST_TOKEN_PARAM);
   const next = params.toString();
+  if (prefix) return next ? `#${prefix}?${next}` : `#${prefix}`;
   return next ? `#${next}` : '';
 }
 
