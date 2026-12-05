@@ -5,7 +5,7 @@
  * merged playback events across Home, Explore, Galaxy, Recommendations, and
  * Taste Profile so individual views cannot drift out of sync.
  */
-import { normalizeText } from '../songIdentity.js';
+import { getPlaylistKey, getSongKey, normalizeText } from '../songIdentity.js';
 import { rankedExploreSearch } from './exploreService.js';
 
 /**
@@ -54,13 +54,84 @@ export function mergeExternalAndNativeEvents(externalEvents = [], nativeEvents =
   return [...externalEvents, ...nativeEvents].sort((a, b) => Date.parse(a?.createdAt || 0) - Date.parse(b?.createdAt || 0));
 }
 
-function substringMatchSongs(query, songs = []) {
+const TRACK_COLLATOR = new Intl.Collator();
+
+function toKeySet(keys) {
+  if (!keys) return new Set();
+  if (keys instanceof Set) return keys;
+  const set = new Set();
+  for (const key of keys) {
+    if (key) set.add(key);
+  }
+  return set;
+}
+
+export function substringMatchSongs(query, songs = []) {
   const normalized = normalizeText(query);
   const rawLower = String(query || '').trim().toLowerCase();
   return songs.filter(song => {
     const hay = `${song?.track || ''} ${song?.artist || ''} ${song?.album || ''}`;
     return hay.toLowerCase().includes(rawLower) || (normalized && normalizeText(hay).includes(normalized));
   });
+}
+
+/**
+ * Builds one canonical map of visible songs per playlist (`playlistKey -> Song[]`),
+ * excluding missing, deleted, and duplicate songs and deduping by `songKey`.
+ * Shared by playlist tile counts, preview mosaics, playlist detail views, and Play all.
+ */
+export function buildPlaylistVisibleSongs({
+  songsByKey = null,
+  songs = [],
+  playlists = [],
+  deletedSongKeys = null,
+  duplicateSongKeys = null,
+  collator = TRACK_COLLATOR,
+} = {}) {
+  const deletedSet = toKeySet(deletedSongKeys);
+  const duplicateSet = toKeySet(duplicateSongKeys);
+  const result = new Map();
+  const seenPerPlaylist = new Map();
+
+  for (const playlist of playlists || []) {
+    if (playlist?.playlistKey) {
+      result.set(playlist.playlistKey, []);
+      seenPerPlaylist.set(playlist.playlistKey, new Set());
+    }
+  }
+
+  const sourceSongs = songsByKey instanceof Map ? songsByKey.values() : (songs || []);
+  for (const song of sourceSongs) {
+    const songKey = song?.songKey || (song ? getSongKey(song) : '');
+    if (!songKey) continue;
+    if (deletedSet.has(songKey) || song.isDeleted) continue;
+    if (duplicateSet.has(songKey) || song.isDuplicate) continue;
+
+    for (const playlistKey of song.playlistKeys || []) {
+      if (!playlistKey) continue;
+      let list = result.get(playlistKey);
+      let seen = seenPerPlaylist.get(playlistKey);
+      if (!list) {
+        list = [];
+        seen = new Set();
+        result.set(playlistKey, list);
+        seenPerPlaylist.set(playlistKey, seen);
+      }
+      if (seen.has(songKey)) continue;
+      seen.add(songKey);
+      list.push(song);
+    }
+  }
+
+  if (collator) {
+    for (const list of result.values()) {
+      if (list.length > 1) {
+        list.sort((a, b) => collator.compare(a.track || '', b.track || ''));
+      }
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -139,14 +210,40 @@ export function getPlaylistPickerState({
   initialKeys = [],
   selectedKeys = [],
   newPlaylistName = '',
+  existingPlaylists = [],
 } = {}) {
   const trimmedName = String(newPlaylistName || '').trim();
+  const newKey = trimmedName ? getPlaylistKey(trimmedName) : '';
+  const conflictingPlaylist = newKey
+    ? (existingPlaylists || []).find(item => {
+        if (!item) return false;
+        const itemKey = typeof item === 'string' ? getPlaylistKey(item) : (item.playlistKey || getPlaylistKey(item.name || ''));
+        return itemKey === newKey;
+      })
+    : null;
+  const conflictingName = conflictingPlaylist
+    ? (typeof conflictingPlaylist === 'string' ? conflictingPlaylist : (conflictingPlaylist.name || trimmedName))
+    : '';
+
   if (!hasSong) {
+    if (conflictingName) {
+      const hint = `A playlist named "${conflictingName}" already exists.`;
+      return {
+        toAddKeys: [],
+        toRemoveKeys: [],
+        trimmedName,
+        conflictingName,
+        canSave: false,
+        hint,
+        validationMessage: hint,
+      };
+    }
     const canSave = trimmedName.length > 0;
     return {
       toAddKeys: [],
       toRemoveKeys: [],
       trimmedName,
+      conflictingName: '',
       canSave,
       hint: canSave ? '' : 'Enter a playlist name to create.',
       validationMessage: 'Enter a playlist name to create.',
@@ -154,6 +251,19 @@ export function getPlaylistPickerState({
   }
 
   const { toAddKeys, toRemoveKeys } = computePlaylistMembershipDiff({ initialKeys, selectedKeys });
+  if (conflictingName) {
+    const hint = `A playlist named "${conflictingName}" already exists — select it above instead.`;
+    return {
+      toAddKeys,
+      toRemoveKeys,
+      trimmedName,
+      conflictingName,
+      canSave: false,
+      hint,
+      validationMessage: hint,
+    };
+  }
+
   const hasAdditions = toAddKeys.length > 0 || trimmedName.length > 0;
   const hasRemovals = toRemoveKeys.length > 0;
   const canSave = hasAdditions || hasRemovals;
@@ -167,6 +277,7 @@ export function getPlaylistPickerState({
     toAddKeys,
     toRemoveKeys,
     trimmedName,
+    conflictingName: '',
     canSave,
     hint,
     validationMessage: hint || 'Select at least one playlist or enter a new playlist name.',

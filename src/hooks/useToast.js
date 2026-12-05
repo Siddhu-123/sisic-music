@@ -1,6 +1,11 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 let toastId = 0;
 
+export const TOAST_DURATIONS = Object.freeze({
+  default: 3000,
+  undo: 6500,
+});
+
 export function useToast() {
   const [toasts, setToasts] = useState([]);
   const timers = useRef(new Map());
@@ -14,11 +19,11 @@ export function useToast() {
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
-  const addToast = useCallback((message, optionsOrDuration = 3000) => {
+  const addToast = useCallback((message, optionsOrDuration = TOAST_DURATIONS.default) => {
     const options = typeof optionsOrDuration === 'number'
       ? { duration: optionsOrDuration }
       : (optionsOrDuration || {});
-    const duration = Number.isFinite(options.duration) ? options.duration : 3000;
+    const duration = Number.isFinite(options.duration) ? options.duration : TOAST_DURATIONS.default;
     const id = ++toastId;
     setToasts(prev => [...prev.slice(-4), {
       id,
@@ -33,6 +38,16 @@ export function useToast() {
     timers.current.set(id, timer);
     return id;
   }, []);
+
+  useEffect(() => {
+    const activeIds = new Set(toasts.map(toast => toast.id));
+    for (const [id, timer] of timers.current.entries()) {
+      if (!activeIds.has(id)) {
+        clearTimeout(timer);
+        timers.current.delete(id);
+      }
+    }
+  }, [toasts]);
 
   useEffect(() => {
     const pending = timers.current;

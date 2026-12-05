@@ -2,14 +2,22 @@ import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Activity, Cpu, Database, Play, Search, Sparkles } from 'lucide-react';
 import { buildContextualTasteProfile, rankContextualSongs } from '../services/contextualRecommendationService.js';
 import { outcomeWeight } from '../services/behaviourLearning.js';
-import { appendClusterDetail, labelClusters } from '../services/galaxyService.js';
+import { appendClusterDetail, chooseGalaxySpace, labelClusters } from '../services/galaxyService.js';
+import { RECS_V4_MODEL } from '../services/gemmaVectors.js';
+import { EMBEDDING_DIMENSIONS } from '../services/tasteEmbeddingService.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 import { dot } from '../services/tasteInterests.js';
 import { getSongKey } from '../songIdentity.js';
 import { calibrateMatchCosine } from '../services/matchCalibration.js';
-import { getDriveChipLabel, getPrecisionTracklist, getSoundMatchDisplay } from './studioDisplay.js';
+import { getDriveChipLabel, getPrecisionTracklist, getSearchShortcutLabel, getSoundMatchDisplay } from './studioDisplay.js';
 
-const CLUSTER_PALETTE = ['#4de2ff', '#ffb84d', '#a78bfa', '#74d99f'];
+const CLUSTER_PALETTE = [
+  'var(--obsidian-cyan, #4de2ff)',
+  'var(--obsidian-amber, #ffb84d)',
+  'var(--accent-purple, #a78bfa)',
+  'var(--accent-emerald, #74d99f)',
+];
+const CHILL_ENERGY_THRESHOLD = 0.58; // 0..1 audio energy scale
 const COMPACT_SEARCH_QUERY = '(max-width: 768px), (pointer: coarse), (hover: none)';
 
 function subscribeToCompactSearch(callback) {
@@ -26,6 +34,7 @@ export function StudioTopBar({
   isAuthenticated,
   isSyncing,
   hasLocalData = false,
+  libraryStats = null,
   vectorCount = 0,
   vectorDimensions = 64,
   vectorModel = '',
@@ -39,6 +48,9 @@ export function StudioTopBar({
 }) {
   const inputRef = useRef(null);
   const compactSearch = useSyncExternalStore(subscribeToCompactSearch, getCompactSearch, () => false);
+  const shortcutLabel = useMemo(() => getSearchShortcutLabel(), []);
+  const effectiveReadyCount = libraryStats?.ready ?? readyCount;
+  const effectiveAnalysedCount = libraryStats?.analysed ?? vectorCount;
 
   useEffect(() => {
     const handleKeyDown = event => {
@@ -52,7 +64,12 @@ export function StudioTopBar({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const soundMatch = getSoundMatchDisplay({ model: vectorModel, dimensions: vectorDimensions, vectorCount, readyCount });
+  const soundMatch = getSoundMatchDisplay({
+    model: vectorModel,
+    dimensions: vectorDimensions,
+    vectorCount: effectiveAnalysedCount,
+    readyCount: effectiveReadyCount,
+  });
   const driveLabel = getDriveChipLabel({ isSyncing, isAuthenticated, isDev: import.meta.env.DEV, hasLocalData });
 
   return (
@@ -75,7 +92,7 @@ export function StudioTopBar({
           aria-label="Universal library search"
           autoComplete="off"
         />
-        {!compactSearch && <kbd className="studio-command-search__kbd">⌘K</kbd>}
+        {!compactSearch && <kbd className="studio-command-search__kbd">{shortcutLabel}</kbd>}
       </form>
 
       <div className="studio-telemetry-pills">
@@ -104,7 +121,7 @@ export function StudioTopBar({
           title="Open Drive storage & sync dashboard"
         >
           <Database size={12} aria-hidden="true" />
-          {readyCount.toLocaleString()} {readyCount === 1 ? 'track ready' : 'tracks ready'}
+          {effectiveReadyCount.toLocaleString()} {effectiveReadyCount === 1 ? 'ready track' : 'ready tracks'}
         </button>
       </div>
     </header>
@@ -146,25 +163,27 @@ function buildRealTrajectory(playbackEvents = [], songByKey = new Map()) {
     for (const evt of slice) {
       netOutcome += outcomeWeight(evt);
       const song = songByKey.get(evt.songKey);
-      if (song && Number.isFinite(Number(song.energy))) {
+      if (song && song.energy != null && song.energy !== '' && Number.isFinite(Number(song.energy))) {
         energySum += Number(song.energy);
         energyCount++;
       }
     }
     const meanOutcome = Math.max(-1, Math.min(1, netOutcome / slice.length));
     const engagementNorm = (meanOutcome + 1) * 0.5; // [0..1]
-    const energyNorm = energyCount > 0 ? Math.max(0, Math.min(1, energySum / energyCount)) : engagementNorm;
 
     const x = 6 + (b / Math.max(1, bucketCount - 1)) * 188;
     const yCyan = 46 - engagementNorm * 38;
-    const yAmber = 46 - energyNorm * 38;
     engagementPts.push(`${x.toFixed(1)},${yCyan.toFixed(1)}`);
-    energyPts.push(`${x.toFixed(1)},${yAmber.toFixed(1)}`);
+    if (energyCount > 0) {
+      const energyNorm = Math.max(0, Math.min(1, energySum / energyCount));
+      const yAmber = 46 - energyNorm * 38;
+      energyPts.push(`${x.toFixed(1)},${yAmber.toFixed(1)}`);
+    }
   }
 
   return {
     cyan: engagementPts.join(' '),
-    amber: energyPts.join(' '),
+    amber: energyPts.length >= 2 ? energyPts.join(' ') : null,
     sampleCount: ordered.length,
   };
 }
@@ -217,17 +236,17 @@ function calibratedMatchPct(song, profileVector, clusterVector, gemmaVectors) {
   return calibrateMatchCosine(cos, entry?.embeddingModel);
 }
 
-function PrecisionTracklist({ title, songs, getMatchPercent, onPlaySong, isQueue = false }) {
+function PrecisionTracklist({ title, songs, getMatchPercent, onPlaySong, isQueue = false, noTasteData = false }) {
   const { rows, showBpm, showMatch } = getPrecisionTracklist(songs, getMatchPercent);
 
   return (
     <div className="precision-table">
       <div className="precision-table__head">
         <span>{title}</span>
-        {(showBpm || showMatch) && (
+        {(showBpm || showMatch || (!isQueue && noTasteData)) && (
           <span className={`precision-row__metrics${isQueue ? '' : ' precision-row__metrics--with-play'}`}>
             {showBpm && <span>BPM</span>}
-            {showMatch && <span>{isQueue ? 'Fit' : 'Match'}</span>}
+            {showMatch ? <span>{isQueue ? 'Fit' : 'Match'}</span> : (!isQueue && noTasteData && <span>No taste data yet</span>)}
           </span>
         )}
       </div>
@@ -270,19 +289,42 @@ export function TasteDeckHud({
   onOpenTasteProfile,
 }) {
   const telemetry = useMemo(() => {
+    const cleanSongs = [];
     const songByKey = new Map();
     const playableSongs = [];
     songs.forEach(song => {
+      if (!song || song.isDuplicate || song.isDeleted) return;
       const key = song.songKey || getSongKey(song);
       if (key) {
+        cleanSongs.push(song);
         songByKey.set(key, song);
-        if (song.driveFileId && !song.isDuplicate && !song.isDeleted) playableSongs.push(song);
+        if (song.driveFileId) playableSongs.push(song);
       }
     });
 
-    const profile = buildContextualTasteProfile(songs, playbackEvents, {
+    const localSpace = chooseGalaxySpace(cleanSongs, { gemmaVectors });
+    const useAudioSpace = Boolean(
+      localSpace.mode === 'audio'
+      && localSpace.audio
+      && (localSpace.audio.model !== RECS_V4_MODEL || localSpace.audio.packRevision),
+    );
+    const activeVectors = useAudioSpace && localSpace.audio.packRevision && gemmaVectors instanceof Map
+      ? new Map([...gemmaVectors].filter(([, row]) => row.packRevision === localSpace.audio.packRevision))
+      : (useAudioSpace ? gemmaVectors : null);
+
+    const profile = buildContextualTasteProfile(cleanSongs, playbackEvents, {
       likedSongKeys,
-      gemmaVectors,
+      gemmaVectors: activeVectors,
+      ...(useAudioSpace
+        ? {
+            targetSpace: 'learned-audio',
+            targetModel: localSpace.audio.model,
+            targetDimensions: localSpace.audio.dimensions,
+          }
+        : {
+            targetSpace: 'metadata',
+            targetDimensions: EMBEDDING_DIMENSIONS,
+          }),
       maxInterests: 4,
     });
 
@@ -304,10 +346,10 @@ export function TasteDeckHud({
     }));
 
     const rankByVector = (candidates, targetVec, maxCount = 12) => {
-      if (!targetVec || !gemmaVectors?.size) return candidates.slice(0, maxCount);
+      if (!targetVec || !activeVectors?.size) return [];
       return [...candidates]
         .map(song => {
-          const vec = gemmaVectors.get(song.songKey)?.vector;
+          const vec = activeVectors.get(song.songKey)?.vector;
           return { song, sim: vec ? (songCosine(vec, targetVec) ?? -2) : -2 };
         })
         .filter(item => item.sim > -1.5)
@@ -324,16 +366,16 @@ export function TasteDeckHud({
           id: `mix-cluster-${idx}`,
           title: appendClusterDetail(cluster.label, idx === 0 ? 'Focus' : 'Peak'),
           tracks,
-          seam: computeMixSeam(tracks, gemmaVectors),
+          seam: computeMixSeam(tracks, activeVectors),
           tone: idx === 0 ? 'cyan' : 'amber',
-          bars: buildCardWaveformBars(tracks, gemmaVectors),
+          bars: buildCardWaveformBars(tracks, activeVectors),
         });
       }
     });
 
     // Mix 3: Low-energy / late-night acoustic seams if metadata has energy scores
     const chillTracks = [...playableSongs]
-      .filter(s => Number.isFinite(Number(s.energy)) && Number(s.energy) <= 0.58)
+      .filter(s => s.energy != null && s.energy !== '' && Number.isFinite(Number(s.energy)) && Number(s.energy) <= CHILL_ENERGY_THRESHOLD)
       .sort((a, b) => Number(a.energy) - Number(b.energy))
       .slice(0, 16);
     if (chillTracks.length >= 2) {
@@ -341,9 +383,9 @@ export function TasteDeckHud({
         id: 'mix-chill',
         title: 'Late Night Acoustic Seams',
         tracks: chillTracks,
-        seam: computeMixSeam(chillTracks, gemmaVectors),
+        seam: computeMixSeam(chillTracks, activeVectors),
         tone: 'cyan',
-        bars: buildCardWaveformBars(chillTracks, gemmaVectors),
+        bars: buildCardWaveformBars(chillTracks, activeVectors),
       });
     }
 
@@ -352,7 +394,7 @@ export function TasteDeckHud({
     const unexploredMix = rankContextualSongs(unexploredCandidates, {
       profile,
       likedSongKeys,
-      gemmaVectors,
+      gemmaVectors: activeVectors,
       limit: 16,
     });
     if (unexploredMix.length >= 2) {
@@ -360,33 +402,34 @@ export function TasteDeckHud({
         id: 'mix-unexplored',
         title: 'Unexplored Vault Picks',
         tracks: unexploredMix,
-        seam: computeMixSeam(unexploredMix, gemmaVectors),
+        seam: computeMixSeam(unexploredMix, activeVectors),
         tone: 'cyan',
-        bars: buildCardWaveformBars(unexploredMix, gemmaVectors),
+        bars: buildCardWaveformBars(unexploredMix, activeVectors),
       });
     }
 
-    const focusRanked = songs.length
-      ? rankContextualSongs(playableSongs.length ? playableSongs : songs, {
+    const focusRanked = playableSongs.length
+      ? rankContextualSongs(playableSongs, {
           profile,
           likedSongKeys,
-          gemmaVectors,
+          gemmaVectors: activeVectors,
           limit: 5,
         })
       : [];
 
     const upNext = selectUpcomingQueueItems({ queue, queueIndex, currentSong })
       .map(entry => entry.song)
+      .filter(song => song && !song.isDeleted && !song.isDuplicate)
       .slice(0, 5);
 
-    const firstVecRow = gemmaVectors?.size ? gemmaVectors.values().next().value : null;
-    // Without audio vectors the profile runs on 64D metadata vectors, not 128D.
-    const activeDims = Number(firstVecRow?.dimensions || firstVecRow?.vector?.length)
-      || Number(songs[0]?.dimensions || songs[0]?.vector?.length) || 64;
+    const activeDims = useAudioSpace
+      ? localSpace.audio.dimensions
+      : EMBEDDING_DIMENSIONS;
 
     return {
       interests,
       activeDims,
+      activeVectors,
       hasSignal: profile.hasSignal,
       sessionCount: profile.sessionCount || 0,
       profileVector: profile.vector || interests[0]?.vector || null,
@@ -398,7 +441,11 @@ export function TasteDeckHud({
     };
   }, [songs, playbackEvents, gemmaVectors, likedSongKeys, queue, queueIndex, currentSong]);
 
-  const getMatchPercent = song => calibratedMatchPct(song, telemetry.profileVector, telemetry.primaryClusterVec, gemmaVectors);
+  const getMatchPercent = song => (
+    telemetry.hasSignal
+      ? calibratedMatchPct(song, telemetry.profileVector, telemetry.primaryClusterVec, telemetry.activeVectors)
+      : null
+  );
 
   return (
     <div className="taste-deck-wrapper">
@@ -430,7 +477,7 @@ export function TasteDeckHud({
                       style={{
                         width: `${Math.max(12, Math.min(100, cluster.pct))}%`,
                         background: cluster.color,
-                        boxShadow: `0 0 14px ${cluster.color}66`,
+                        boxShadow: `0 0 14px color-mix(in srgb, ${cluster.color} 40%, transparent)`,
                       }}
                     />
                   </div>
@@ -454,14 +501,18 @@ export function TasteDeckHud({
           className="taste-deck-sparkline"
           title={
             telemetry.trajectory
-              ? `Real session engagement (cyan) & energy (amber) across ${telemetry.trajectory.sampleCount} logged events`
+              ? (telemetry.trajectory.amber
+                ? `Real session engagement (cyan) & energy (amber) across ${telemetry.trajectory.sampleCount} logged events`
+                : `Real session engagement (cyan) across ${telemetry.trajectory.sampleCount} logged events (energy n/a)`)
               : undefined
           }
         >
           {telemetry.trajectory ? (
             <svg viewBox="0 0 200 52" preserveAspectRatio="none" aria-hidden="true">
-              <polyline fill="none" stroke="rgba(255, 184, 77, 0.72)" strokeWidth="1.6" points={telemetry.trajectory.amber} />
-              <polyline fill="none" stroke="rgba(77, 226, 255, 0.92)" strokeWidth="2" points={telemetry.trajectory.cyan} />
+              {telemetry.trajectory.amber && (
+                <polyline fill="none" stroke="var(--obsidian-amber, #ffb84d)" strokeOpacity="0.72" strokeWidth="1.6" points={telemetry.trajectory.amber} />
+              )}
+              <polyline fill="none" stroke="var(--obsidian-cyan, #4de2ff)" strokeOpacity="0.92" strokeWidth="2" points={telemetry.trajectory.cyan} />
             </svg>
           ) : (
             <div className="taste-deck-sparkline__idle">Play a few songs to see this session’s mood</div>
@@ -497,7 +548,7 @@ export function TasteDeckHud({
                     {mix.seam != null ? `SEAM ${mix.seam.toFixed(2)}` : `${mix.tracks.length} TRACKS`}
                   </span>
                   <span className="focus-mix-badge focus-mix-badge--muted">
-                    {gemmaVectors?.size ? `${telemetry.activeDims}D` : 'META'}
+                    {telemetry.activeVectors?.size ? `${telemetry.activeDims}D` : 'META'}
                   </span>
                 </div>
               </button>
@@ -514,6 +565,7 @@ export function TasteDeckHud({
               songs={telemetry.focusRanked}
               getMatchPercent={getMatchPercent}
               onPlaySong={onPlaySong}
+              noTasteData={!telemetry.hasSignal}
             />
           )}
 

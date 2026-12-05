@@ -19,8 +19,14 @@ export function getSoundMatchDisplay({ model, dimensions, vectorCount, readyCoun
     : `${count} tracks`;
   return {
     label: `Sound match: ${name} ${dimensions}D`,
-    title: `Open taste profile. ${model || `${dimensions}D audio vectors`} · ${coverage} analyzed.`,
+    title: `Open taste profile. ${model || `${dimensions}D audio vectors`} · ${coverage} analysed.`,
   };
+}
+
+export function getSearchShortcutLabel(nav = typeof navigator !== 'undefined' ? navigator : null) {
+  const platform = String(nav?.userAgentData?.platform || nav?.platform || nav?.userAgent || '');
+  if (!platform) return '⌘K';
+  return /mac|iphone|ipad|ipod/i.test(platform) ? '⌘K' : 'Ctrl+K';
 }
 
 export function getDriveChipLabel({ isSyncing, isAuthenticated, isDev, hasLocalData }) {

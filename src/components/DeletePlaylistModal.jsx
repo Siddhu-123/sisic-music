@@ -41,7 +41,7 @@ export function DeletePlaylistModal({
           </div>
           <button
             type="button"
-            className="neumorphic-button neumorphic-button--icon"
+            className="icon-btn"
             onClick={onClose}
             disabled={isDeleting}
             aria-label="Close dialog"
@@ -69,7 +69,7 @@ export function DeletePlaylistModal({
           <button
             ref={cancelBtnRef}
             type="button"
-            className="neumorphic-button delete-playlist-cancel-btn"
+            className="panel-action-btn delete-playlist-cancel-btn"
             data-dialog-autofocus
             onClick={onClose}
             disabled={isDeleting}
@@ -79,7 +79,7 @@ export function DeletePlaylistModal({
           </button>
           <button
             type="button"
-            className="neumorphic-button delete-playlist-confirm-btn"
+            className="btn-primary delete-playlist-confirm-btn"
             onClick={() => onConfirm(playlist)}
             disabled={isDeleting}
           >

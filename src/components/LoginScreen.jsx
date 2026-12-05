@@ -1,7 +1,17 @@
-import { Cloud, ExternalLink } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
+
+const CONFIG_LABELS = {
+  VITE_GOOGLE_CLIENT_ID: 'client ID',
+  VITE_DRIVE_FOLDER_ID: 'Drive folder ID',
+  VITE_SPOTIFY_JSON_FILE_ID: 'library JSON file ID',
+};
 
 export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) {
   const missing = setupStatus.missing || [];
+  const missingLabels = missing.map(key => CONFIG_LABELS[key] || key);
+  const buildStepCopy = missingLabels.length > 0
+    ? `Build the site with the missing configuration: ${missingLabels.join(', ')}.`
+    : 'All required build variables (client ID, Drive folder ID, and library JSON file ID) are configured.';
   return (
     <div className="login-screen">
       <div className="login-glow" />
@@ -35,7 +45,7 @@ export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) 
             <li>{setupStatus.hasOptionHAuth
               ? 'Add this site’s /api/auth/callback URL as an authorized OAuth redirect URI and set CLIENT_ID, CLIENT_SECRET, and AUTH_ENC_KEY secrets in Cloudflare Pages.'
               : 'Add this GitHub Pages address as an authorized JavaScript origin.'}</li>
-            <li>Build the site with the client ID, Drive folder ID, and library JSON file ID.</li>
+            <li>{buildStepCopy}</li>
           </ol>
           <div className="setup-card__links">
             <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">

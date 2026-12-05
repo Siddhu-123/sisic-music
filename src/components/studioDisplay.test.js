@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GEMMA2_MODEL, LEGACY_RECS_V4_MODEL, RECS_V3_MODEL, RECS_V4_MODEL } from '../services/gemmaVectors.js';
-import { getDriveChipLabel, getPrecisionTracklist, getSoundMatchDisplay } from './studioDisplay.js';
+import { getDriveChipLabel, getPrecisionTracklist, getSearchShortcutLabel, getSoundMatchDisplay } from './studioDisplay.js';
 
 test('sound match names the active audio model and keeps model and coverage details in the tooltip', () => {
   for (const [model, dimensions, label] of [
@@ -26,7 +26,14 @@ test('sound match shows the metadata fallback when there are no audio vectors', 
 
 test('sound match does not report coverage above the ready track count', () => {
   const display = getSoundMatchDisplay({ model: RECS_V4_MODEL, dimensions: 256, vectorCount: 50, readyCount: 20 });
-  assert.match(display.title, /50 tracks analyzed/);
+  assert.match(display.title, /50 tracks analysed/);
+});
+
+test('search shortcut label adapts to Apple vs non-Apple platforms', () => {
+  assert.equal(getSearchShortcutLabel({ platform: 'MacIntel' }), '⌘K');
+  assert.equal(getSearchShortcutLabel({ userAgentData: { platform: 'macOS' } }), '⌘K');
+  assert.equal(getSearchShortcutLabel({ platform: 'Win32' }), 'Ctrl+K');
+  assert.equal(getSearchShortcutLabel({ platform: 'Linux x86_64' }), 'Ctrl+K');
 });
 
 test('the dev cache label appears only in development with local data and no active Drive connection', () => {

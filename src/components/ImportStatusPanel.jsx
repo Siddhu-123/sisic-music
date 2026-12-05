@@ -10,8 +10,13 @@ const IMPORT_STATUS_LABELS = {
 };
 
 export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
-  const visibleJobs = jobs.filter(job => !['complete', 'duplicate'].includes(job.status)).slice(0, 5);
-  const visibleEmbeddings = embeddingJobs.filter(job => ['queued', 'processing', 'failed'].includes(job.status)).slice(0, 3);
+  const activeJobs = jobs.filter(job => !['complete', 'duplicate'].includes(job.status));
+  const activeEmbeddings = embeddingJobs.filter(job => ['queued', 'processing', 'failed'].includes(job.status));
+  const visibleJobs = activeJobs.slice(0, 5);
+  const visibleEmbeddings = activeEmbeddings.slice(0, 3);
+  const extraJobs = Math.max(0, activeJobs.length - visibleJobs.length);
+  const extraEmbeddings = Math.max(0, activeEmbeddings.length - visibleEmbeddings.length);
+  const totalActive = activeJobs.length + activeEmbeddings.length;
   if (!visibleJobs.length && !visibleEmbeddings.length) return null;
   return (
     <section className="import-status-panel" aria-label="Import pipeline status">
@@ -20,7 +25,7 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
           <UploadCloud size={18} />
           <strong>Import pipeline</strong>
         </div>
-        <span>{jobs.filter(job => !['complete', 'duplicate'].includes(job.status)).length || 'Ready'}</span>
+        <span>{totalActive} active</span>
       </div>
       <div className="import-status-panel__list">
         {visibleJobs.map(job => (
@@ -34,6 +39,9 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
             </div>
           </div>
         ))}
+        {extraJobs > 0 && (
+          <div className="import-status-row__more">+{extraJobs} more import{extraJobs === 1 ? '' : 's'}</div>
+        )}
         {visibleEmbeddings.map(job => (
           <div className="import-status-row import-status-row--embedding" key={job.jobId}>
             <div className="import-status-row__copy">
@@ -45,6 +53,9 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
             </div>
           </div>
         ))}
+        {extraEmbeddings > 0 && (
+          <div className="import-status-row__more">+{extraEmbeddings} more embedding{extraEmbeddings === 1 ? '' : 's'}</div>
+        )}
       </div>
     </section>
   );

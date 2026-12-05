@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildPlaylistVisibleSongs,
   computePlaylistMembershipDiff,
   getPlaylistPickerState,
   mergeExternalAndNativeEvents,
@@ -10,6 +11,7 @@ import {
   resolveSongPlaylistKeys,
   selectCanonicalDriveSongs,
   selectUpcomingQueueItems,
+  substringMatchSongs,
 } from './libraryViewModel.js';
 
 describe('libraryViewModel', () => {
@@ -117,5 +119,52 @@ describe('libraryViewModel', () => {
 
     const validCreate = getPlaylistPickerState({ hasSong: false, newPlaylistName: 'Late Night' });
     assert.equal(validCreate.canSave, true);
+
+    const conflictingCreate = getPlaylistPickerState({
+      hasSong: false,
+      newPlaylistName: '  late   night ',
+      existingPlaylists: [{ playlistKey: 'late night', name: 'Late Night' }],
+    });
+    assert.equal(conflictingCreate.canSave, false);
+    assert.match(conflictingCreate.hint, /already exists/i);
+
+    const conflictingManage = getPlaylistPickerState({
+      hasSong: true,
+      initialKeys: [],
+      selectedKeys: ['chill'],
+      newPlaylistName: 'Chill',
+      existingPlaylists: [{ playlistKey: 'chill', name: 'Chill' }],
+    });
+    assert.equal(conflictingManage.canSave, false);
+    assert.match(conflictingManage.hint, /already exists/i);
+  });
+
+  it('buildPlaylistVisibleSongs excludes deleted, duplicate, and missing songs and dedupes per playlist', () => {
+    const songsByKey = new Map([
+      ['a::z', { songKey: 'a::z', track: 'Zebra', artist: 'A', playlistKeys: ['mix', 'mix'] }],
+      ['a::a', { songKey: 'a::a', track: 'Alpha', artist: 'A', playlistKeys: ['mix'] }],
+      ['del::1', { songKey: 'del::1', track: 'Deleted', artist: 'D', playlistKeys: ['mix'] }],
+      ['dup::1', { songKey: 'dup::1', track: 'Duplicate', artist: 'D', playlistKeys: ['mix'] }],
+      ['flag::1', { songKey: 'flag::1', track: 'Flagged', artist: 'F', isDeleted: true, playlistKeys: ['mix'] }],
+    ]);
+    const playlists = [{ playlistKey: 'mix', name: 'Mix' }, { playlistKey: 'empty', name: 'Empty' }];
+
+    const visible = buildPlaylistVisibleSongs({
+      songsByKey,
+      playlists,
+      deletedSongKeys: new Set(['del::1']),
+      duplicateSongKeys: new Set(['dup::1']),
+    });
+
+    assert.deepEqual(visible.get('mix').map(s => s.songKey), ['a::a', 'a::z']);
+    assert.deepEqual(visible.get('empty'), []);
+  });
+
+  it('substringMatchSongs trims queries and matches track, artist, and album', () => {
+    const songs = [
+      { songKey: '1', track: 'Intro', artist: 'Artist', album: 'Midnight Deluxe' },
+      { songKey: '2', track: 'Other', artist: 'Someone', album: 'Daylight' },
+    ];
+    assert.deepEqual(substringMatchSongs('  midnight  ', songs).map(s => s.songKey), ['1']);
   });
 });

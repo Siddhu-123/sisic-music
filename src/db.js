@@ -828,11 +828,18 @@ function sameStringArray(a, b) {
   return true;
 }
 
-function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows, { alreadySorted = false, identityKey = null } = {}) {
+export function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows, { alreadySorted = false, identityKey = null } = {}) {
   const playlistByKey = new Map(playlistsRaw.map(pl => [pl.playlistKey, pl]));
   const embeddingsBySongKey = new Map(embeddingRows.map(embedding => [embedding.songKey, embedding]));
+  const rawSongByKey = new Map();
+  for (const rawSong of songsRaw) {
+    if (rawSong?.songKey && !rawSongByKey.has(rawSong.songKey)) {
+      rawSongByKey.set(rawSong.songKey, rawSong);
+    }
+  }
   const linksBySong = new Map();
   const countsByPlaylist = new Map();
+  const countedLinks = new Set();
   for (const link of links) {
     let list = linksBySong.get(link.songKey);
     if (!list) {
@@ -840,7 +847,12 @@ function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows,
       linksBySong.set(link.songKey, list);
     }
     list.push(link.playlistKey);
-    countsByPlaylist.set(link.playlistKey, (countsByPlaylist.get(link.playlistKey) || 0) + 1);
+    const linkId = `${link.playlistKey}|||${link.songKey}`;
+    const linkedSong = rawSongByKey.get(link.songKey);
+    if (linkedSong && !linkedSong.isDeleted && !linkedSong.isDuplicate && !countedLinks.has(linkId)) {
+      countedLinks.add(linkId);
+      countsByPlaylist.set(link.playlistKey, (countsByPlaylist.get(link.playlistKey) || 0) + 1);
+    }
   }
 
   const jobsBySong = new Map();

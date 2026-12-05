@@ -12,13 +12,18 @@ export function songActions(song, handlers, isLiked = false) {
     ['info', 'Song info', 'onInfo'],
     ['artist', 'Go to artist', 'onGoToArtist'],
     ['album', 'Go to album', 'onGoToAlbum'],
-  ].map(([slot, label, key]) => ({ slot, label, action: handlers[key], disabled: !handlers[key] || (slot === 'artist' && !song.artist) || (slot === 'album' && !song.album) }));
+  ].map(([slot, label, key]) => ({
+    slot,
+    label,
+    action: handlers[key],
+    disabled: !handlers[key] || (slot === 'artist' && !song?.artist) || (slot === 'album' && !song?.album),
+  }));
 }
 
 export function songLinkProps(type, song, onNavigate) {
   return {
     className: 'song-metadata-link',
-    href: buildRouteHash(metadataPath(type, song), undefined, typeof window === 'undefined' ? '' : window.location.hash),
+    href: buildRouteHash(metadataPath(type, song)),
     onPointerDown: event => event.stopPropagation(),
     onKeyDown: event => event.stopPropagation(),
     onClick: event => {
