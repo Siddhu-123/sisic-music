@@ -1531,3 +1531,75 @@ test('infinite radio skips listening-memory cooldowns without blocking user sele
   await settle();
   assert.equal(c.state.currentSongKey, 'b');
 });
+
+test('real listening time excludes seeks, works when resuming past 2s, and resets per playback instance', async t => {
+  const realListens = [];
+  const { c } = fixture(t);
+  c.configurePlayback({
+    enabled: true,
+    onRealListen: (songKey, info) => realListens.push({ songKey, ...info }),
+  });
+  c.setQueueAndPlay([songs[0]], 0, { sourceType: 'library' });
+  await settle();
+  const firstInstance = c.progressStore.getSnapshot().listenInstanceId;
+  assert.ok(firstInstance > 0);
+  assert.equal(c.progressStore.getSnapshot().playedSeconds, 0);
+
+  // Seeking past 30s does NOT increment playedSeconds or trigger a real listen.
+  c.seek(45);
+  assert.equal(c.progressStore.getSnapshot().playedSeconds, 0);
+  assert.equal(realListens.length, 0);
+
+  // Advancing actual playback from 45s -> 75s (30s listened) counts once for this instance.
+  for (let sec = 46; sec <= 75; sec++) {
+    c.audio.currentTime = sec;
+    c.audio.emit('timeupdate');
+  }
+  assert.equal(c.progressStore.getSnapshot().playedSeconds, 30);
+  assert.equal(realListens.length, 1);
+  assert.equal(realListens[0].songKey, 'a');
+  assert.equal(realListens[0].listenInstanceId, firstInstance);
+
+  // Repeat-one loop starts a new listen instance and can count a second listen.
+  c.toggleRepeat(); // -> 'one'
+  c.audio.emit('ended');
+  await settle();
+  const secondInstance = c.progressStore.getSnapshot().listenInstanceId;
+  assert.ok(secondInstance > firstInstance);
+  assert.equal(c.progressStore.getSnapshot().playedSeconds, 0);
+  c.audio.currentTime = 30;
+  c.audio.emit('timeupdate');
+  assert.equal(realListens.length, 2);
+  assert.equal(realListens[1].listenInstanceId, secondInstance);
+});
+
+test('manual queue provenance stays user across DJ transitions and reorderQueue syncs manualQueue order', async t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay([songs[0], songs[1]], 0, { sourceType: 'playlist' });
+  await settle();
+  c.addToQueue(songs[2]);
+  c.addToQueue(songs[3]);
+  assert.deepEqual(c.state.manualQueue.map(s => s.songKey), ['c', 'd']);
+
+  // Reordering d before c in queue also updates manualQueue order.
+  const idxC = c.state.queue.findIndex(s => s.songKey === 'c');
+  const idxD = c.state.queue.findIndex(s => s.songKey === 'd');
+  c.reorderQueue(idxD, idxC);
+  assert.deepEqual(c.state.manualQueue.map(s => s.songKey), ['d', 'c']);
+
+  // DJ transition to manually queued song preserves _pickedBy: 'user'.
+  c.setDjModeEnabled(true);
+  const manualTarget = c.state.manualQueue[0];
+  assert.equal(c.planDjTransition({ sourceSongKey: 'a', candidate: manualTarget, transitionAtSeconds: 20, crossfadeSeconds: 4 }), true);
+  await settle();
+  assert.equal(c.djPlan.candidate._pickedBy, 'user');
+  c.audio.currentTime = 20;
+  c.audio.emit('timeupdate');
+  await settle();
+  assert.equal(c.state.currentSongKey, 'd');
+  const startEvent = c.state.playbackEventQueue.findLast(ev => ev.eventType === 'playback-start');
+  assert.equal(startEvent.pickedBy, 'user');
+  c.playNext({ reason: 'user-next' });
+  const skipEvent = c.state.playbackEventQueue.findLast(ev => ev.eventType === 'user-skip');
+  assert.equal(skipEvent.pickedBy, 'user');
+});

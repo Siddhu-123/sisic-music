@@ -44,7 +44,7 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
       if (busy || cancelled) return;
       const state = latest.current;
       const p = { ...state.player, ...progress };
-      const inputs = [p.currentSongKey, p.queueRevision, p.isBuffering, p.repeatMode, p.sleepTimer, p.djPlan,
+      const inputs = [p.currentSongKey, p.queueRevision, p.manualQueue, p.isBuffering, p.repeatMode, p.sleepTimer, p.djPlan,
         p.djHistory, p.crossfadeSeconds, p.djVoiceEnabled, p.progress, p.duration,
         state.songs, state.observations, state.playbackEvents, state.likedSongKeys];
       if (previousInputs && inputs.every((value, index) => Object.is(value, previousInputs[index]))) return;
@@ -81,9 +81,27 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         let kind = null;
         let isFallback = false;
 
-        const manualNext = (p.manualQueue || []).find(item => item?.driveFileId && (item.songKey || getSongKey(item)) !== p.currentSongKey);
+        const manualItems = (p.manualQueue || []).filter(item => item?.driveFileId && (item.songKey || getSongKey(item)) !== p.currentSongKey);
+        const manualByKey = new Map(manualItems.map(item => [item.songKey || getSongKey(item), item]));
+        const upcomingQueue = Array.isArray(p.queue) && p.queue.length
+          ? p.queue.slice(p.currentSong ? (Number(p.queueIndex) || 0) + 1 : Math.max(0, Number(p.queueIndex) || 0))
+          : [];
+        const queuedManual = upcomingQueue.find(item => {
+          const key = item?.songKey || getSongKey(item);
+          return item?.driveFileId && key && key !== p.currentSongKey && manualByKey.has(key);
+        });
+        const manualNext = queuedManual
+          ? manualByKey.get(queuedManual.songKey || getSongKey(queuedManual))
+          : manualItems[0] || null;
         if (manualNext) {
-          candidate = findSong(manualNext.songKey || getSongKey(manualNext)) || manualNext;
+          const manualKey = manualNext.songKey || getSongKey(manualNext);
+          const baseSong = findSong(manualKey) || manualNext;
+          candidate = {
+            ...baseSong,
+            _pickedBy: manualNext._pickedBy || 'user',
+            ...(manualNext._playbackSourceType ? { _playbackSourceType: manualNext._playbackSourceType } : {}),
+            ...(manualNext._playbackSourceId ? { _playbackSourceId: manualNext._playbackSourceId } : {}),
+          };
         }
 
         // A planned set may have been built before the user rejected one of its songs.
@@ -129,8 +147,10 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         if (!candidate || cancelled) return;
 
         // Descriptive only: the queue shows why the DJ chose this song. Scores are untouched.
-        candidate = { ...candidate, reasons: explainPick({ song: candidate, currentSong: source, events: state.playbackEvents, likedSongKeys: state.likedSongKeys, now: memoryNow,
-          transitionOk: Boolean((choice?.transition || ranked.find(item => (item.song?.songKey || getSongKey(item.song)) === (candidate.songKey || getSongKey(candidate)))?.transition)?.acceptable) }) };
+        if (candidate._pickedBy !== 'user') {
+          candidate = { ...candidate, reasons: explainPick({ song: candidate, currentSong: source, events: state.playbackEvents, likedSongKeys: state.likedSongKeys, now: memoryNow,
+            transitionOk: Boolean((choice?.transition || ranked.find(item => (item.song?.songKey || getSongKey(item.song)) === (candidate.songKey || getSongKey(candidate)))?.transition)?.acceptable) }) };
+        }
 
         const candidateKey = candidate.songKey || getSongKey(candidate);
         const rankedItem = ranked.find(item => (item.song?.songKey || getSongKey(item.song)) === candidateKey);
@@ -193,6 +213,7 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         }
 
         p.planDjTransition({ ...plan, sourceSongKey: p.currentSongKey, candidate, probability: prediction.probability,
+          ...(candidate._pickedBy ? { pickedBy: candidate._pickedBy } : {}),
           fallback: isFallback, sourceRhythm: source.djRhythm, candidateRhythm: candidate.djRhythm, commentaryText });
         cacheDjTransitionScores(ranked.map(item => item.transition)).catch(() => {});
       } catch (error) {

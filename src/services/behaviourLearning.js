@@ -344,8 +344,9 @@ export const SKIP_PRIOR_WEIGHTS = Object.freeze([
 ]);
 
 export function skipFeatureVector(features = {}) {
-  const hour = Number(features.hourOfDay || 0);
-  const angle = (2 * Math.PI * ((hour % 24) + 24) % 24) / 24;
+  const rawHour = Number(features.hourOfDay);
+  const hour = Number.isFinite(rawHour) ? (((rawHour % 24) + 24) % 24) : 0;
+  const angle = (2 * Math.PI * hour) / 24;
   return [
     1,
     Math.max(-2, Math.min(2, Number(features.affinity || 0))),
