@@ -1,3 +1,4 @@
+import { songActions, songLinkProps } from './songActions.js';
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FolderOpen, LoaderCircle } from 'lucide-react';
@@ -56,6 +57,9 @@ export const SongCard = memo(function SongCard({
   onInfo,
   onMoreLikeThis,
   onToggleLike,
+  onGoToArtist,
+  onGoToAlbum,
+  onGoToGenre,
   isLiked = false,
   isReadyLoose = false,
   isCurrentSong,
@@ -127,11 +131,11 @@ export const SongCard = memo(function SongCard({
   const updateMenuPosition = useCallback(() => {
     if (!cardRef.current) return;
     const rect = cardRef.current.getBoundingClientRect();
-    const viewportScale = Math.min((window.innerWidth - 16) / 352, (window.innerHeight - 16) / 388, 1);
+    const viewportScale = Math.min((window.innerWidth - 16) / 352, (window.innerHeight - 16) / 416, 1);
     const cardScale = Math.min(rect.width / 300, rect.height / 336, 1);
     const scale = window.innerWidth <= 600 ? viewportScale : Math.min(cardScale, viewportScale);
     const stageWidth = 352 * scale;
-    const stageHeight = 388 * scale;
+    const stageHeight = 416 * scale;
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - stageWidth - 8));
     const top = Math.max(8, Math.min(rect.top - 52 * scale, window.innerHeight - stageHeight - 8));
     setMenuPosition({ left, top, scale });
@@ -175,7 +179,7 @@ export const SongCard = memo(function SongCard({
   };
 
   const handlePointerDown = (event) => {
-    if (event.target.closest('.song-card__actions')) return;
+    if (event.target.closest('a, button')) return;
     longPressTriggeredRef.current = false;
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTriggeredRef.current = true;
@@ -289,14 +293,9 @@ export const SongCard = memo(function SongCard({
     items[nextIndex].focus();
   };
 
+  const glyphs = { play: playGlyph, next: nextGlyph, queue: playlistIcon, playlist: plusIcon, like: likeGlyph, similar: similarIcon, info: infoGlyph, artist: infoGlyph, album: playlistIcon };
   const actionItems = [
-    { label: 'Play', glyph: playGlyph, action: onPlay, slot: 'play' },
-    onPlayNext && { label: 'Next', glyph: nextGlyph, action: onPlayNext, slot: 'next' },
-    onAddToQueue && { label: 'Queue', glyph: playlistIcon, action: onAddToQueue, slot: 'queue' },
-    onAddToPlaylist && { label: 'Playlist', glyph: plusIcon, action: onAddToPlaylist, slot: 'playlist' },
-    onToggleLike && { label: isLiked ? 'Unlike' : 'Like', glyph: likeGlyph, action: onToggleLike, slot: 'like' },
-    onMoreLikeThis && { label: 'Similar', glyph: similarIcon, action: onMoreLikeThis, slot: 'similar' },
-    onInfo && { label: 'Info', glyph: infoGlyph, action: onInfo, slot: 'info' },
+    ...songActions(song, { onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).map(item => ({ ...item, glyph: glyphs[item.slot] })),
     onPrepare && { label: song.driveFileId ? 'Ready to stream' : 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
     onMarkDuplicate && !onRestoreDuplicate && { label: 'Duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
     onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
@@ -328,25 +327,35 @@ export const SongCard = memo(function SongCard({
         onPointerCancel={() => { clearLongPress(); pointerRef.current.active = false; pointerRef.current.swiped = true; setDragOffset(0); }}
         onContextMenu={handleCardContextMenu}
       >
-      <button
+      <div
+        role="button"
+        tabIndex={0}
         className="song-card__primary"
         ref={triggerRef}
         onClick={() => {
           if (pointerRef.current.swiped || longPressTriggeredRef.current) return;
           onPlay(song);
         }}
-        onKeyDown={handleCardKeyDown}
+        onKeyDown={event => {
+          if (event.target !== event.currentTarget) return;
+          handleCardKeyDown(event);
+          if (!event.defaultPrevented && ['Enter', ' '].includes(event.key)) { event.preventDefault(); onPlay(song); }
+        }}
         aria-label={`${isCurrentSong ? 'Resume' : 'Play'} ${song.track} by ${song.artist}`}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? menuId : undefined}
       >
-        <TileFace song={song} statusText={statusText} statusTitle={statusTitle}>
+        <TileFace song={song} statusText={statusText} statusTitle={statusTitle} subtitle={<>
+          <a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a>
+          {song.album && <> · <a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a></>}
+          {song.genre && <> · <a {...songLinkProps('genre', song, onGoToGenre)}>{song.genre}</a></>}
+        </>}>
           {isCurrentSong && (
             <div className={`song-card__playing-bars ${isPlaying ? '' : 'song-card__playing-bars--paused'}`}><span /><span /><span /></div>
           )}
         </TileFace>
-      </button>
+      </div>
       </article>
       {menuMounted && createPortal(
         <div className={`song-prototype-portal is-${menuPhase}`} role="presentation" style={menuPosition ? { '--menu-left': `${menuPosition.left}px`, '--menu-top': `${menuPosition.top}px`, '--menu-scale': menuPosition.scale } : undefined}>
@@ -362,7 +371,7 @@ export const SongCard = memo(function SongCard({
             onContextMenu={event => event.preventDefault()}
           >
             <div className="song-prototype-art" onClick={closeMenu}>
-              <TileFace song={song} statusText={statusText} statusTitle={statusTitle} />
+              <TileFace song={song} statusText={statusText} statusTitle={statusTitle} subtitle={<a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a>} />
             </div>
             <div className="song-prototype-actions" inert={!menuOpen}>
               <div className="song-prototype-actions__row">{actionItems.filter(item => ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>

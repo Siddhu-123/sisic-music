@@ -94,6 +94,11 @@ function createPointProgram(gl) {
 
 export function ConstellationView({ songs = [], currentSong, onPlaySong, onAddToQueue, onPlayCluster }) {
   const canvasRef = useRef(null);
+  const ringRef = useRef(null);
+  const keyboardActiveRef = useRef(false);
+  const updateRingRef = useRef(() => {});
+  const [focusedKey, setFocusedKey] = useState(null);
+  const [keyboardActive, setKeyboardActive] = useState(false);
   const wrapperRef = useRef(null);
   const rotationRef = useRef({ x: 0.36, y: 0.55 });
   const zoomRef = useRef(1);
@@ -121,6 +126,48 @@ export function ConstellationView({ songs = [], currentSong, onPlaySong, onAddTo
   const galaxy = useMemo(() => buildGalaxy(filteredSongs, { preference: spacePreference }), [filteredSongs, spacePreference]);
   const { points, clusters } = galaxy;
   const clusterById = useMemo(() => new Map(clusters.map(cluster => [cluster.clusterId, cluster])), [clusters]);
+
+  const focusedPoint = points.find(point => point.songKey === focusedKey) || points[0];
+  useEffect(() => {
+    const update = () => {
+      if (!ringRef.current || !canvasRef.current || !focusedPoint) return;
+      const rect = canvasRef.current.getBoundingClientRect();
+      const position = screenPosition(focusedPoint, rect.width, rect.height, zoomRef.current, rotationRef.current);
+      ringRef.current.style.left = `${position.x}px`;
+      ringRef.current.style.top = `${position.y}px`;
+    };
+    updateRingRef.current = update;
+    update();
+    redrawRef.current();
+  }, [focusedPoint, keyboardActive]);
+
+  const handleMapKeyDown = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.key) || !focusedPoint) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      if (event.shiftKey) onAddToQueue?.(focusedPoint);
+      else onPlaySong?.(focusedPoint);
+      return;
+    }
+    const rect = canvasRef.current.getBoundingClientRect();
+    const origin = screenPosition(focusedPoint, rect.width, rect.height, zoomRef.current, rotationRef.current);
+    const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    let nearest;
+    let distance = Infinity;
+    for (const point of points) {
+      if (point === focusedPoint) continue;
+      const position = screenPosition(point, rect.width, rect.height, zoomRef.current, rotationRef.current);
+      const dx = position.x - origin.x;
+      const dy = position.y - origin.y;
+      const candidateDistance = Math.hypot(dx, dy);
+      if (dx * direction[0] + dy * direction[1] > 0 && candidateDistance < distance) {
+        nearest = point;
+        distance = candidateDistance;
+      }
+    }
+    if (nearest) setFocusedKey(nearest.songKey);
+  };
 
   // Zoom and cluster focus are read per frame, so changing them never rebuilds the WebGL program.
   useEffect(() => { zoomRef.current = zoom; redrawRef.current(); }, [zoom]);
@@ -165,7 +212,7 @@ export function ConstellationView({ songs = [], currentSong, onPlaySong, onAddTo
       const render = (time = performance.now()) => {
         window.cancelAnimationFrame(frame);
         if (document.hidden) { previousTime = undefined; return; }
-        if (!dragRef.current && !motion.matches && previousTime !== undefined) rotationRef.current.y += Math.min(50, time - previousTime) * 0.000084;
+        if (!keyboardActiveRef.current && !dragRef.current && !motion.matches && previousTime !== undefined) rotationRef.current.y += Math.min(50, time - previousTime) * 0.000084;
         previousTime = time;
         const width = canvas.width;
         const height = canvas.height;
@@ -178,6 +225,7 @@ export function ConstellationView({ songs = [], currentSong, onPlaySong, onAddTo
         gl.uniform1f(uniforms.u_aspect, width / Math.max(1, height));
         gl.uniform1f(uniforms.u_focus, focusRef.current);
         gl.drawArrays(gl.POINTS, 0, points.length);
+        updateRingRef.current();
         if (!motion.matches) frame = window.requestAnimationFrame(render);
       };
       const refresh = () => { previousTime = undefined; render(); };
@@ -210,6 +258,7 @@ export function ConstellationView({ songs = [], currentSong, onPlaySong, onAddTo
       canvas.width = Math.max(1, Math.floor(rect.width * pixelRatio));
       canvas.height = Math.max(1, Math.floor(rect.height * pixelRatio));
       redrawRef.current();
+      updateRingRef.current();
     };
     updateSize();
     // Observe the stage, not the window: sidebar and legend changes resize it too.
@@ -289,7 +338,7 @@ export function ConstellationView({ songs = [], currentSong, onPlaySong, onAddTo
           <Sparkles className="constellation-icon" size={22} />
           <div>
             <h2 className="constellation-title">Music galaxy</h2>
-            <p className="constellation-subtitle">{subtitle} Drag to orbit, click a star to play, or pick a cluster to hear it as a mix.</p>
+            <p className="constellation-subtitle">{subtitle} Drag to orbit or click a star to play. Keyboard: arrow keys select a song, Enter plays, Shift+Enter queues.</p>
           </div>
         </div>
         <div className="constellation-controls">
@@ -332,8 +381,10 @@ export function ConstellationView({ songs = [], currentSong, onPlaySong, onAddTo
         {galaxy.excluded > 0 && <small>{galaxy.excluded.toLocaleString()} songs aren&apos;t analysed yet. Switch to Tags to see them.</small>}
       </div>
       <div className="constellation-canvas-wrapper" ref={wrapperRef} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={() => { dragRef.current = null; movedRef.current = true; }} onLostPointerCapture={() => { dragRef.current = null; }} onPointerLeave={() => { dragRef.current = null; setHoveredSong(null); }} onClick={handleClick}>
-        <canvas ref={canvasRef} className="constellation-canvas" aria-label="3D music galaxy map" />
-        {!webglReady && <div className="constellation-fallback">3D rendering is unavailable in this browser. Your library is still available in Ready and Search.</div>}
+        <canvas ref={canvasRef} className="constellation-canvas" tabIndex={0} role="application" aria-label="Music galaxy. Arrow keys select the nearest song in that direction. Enter plays. Shift Enter adds to queue." aria-describedby="galaxy-focus-announcement" onKeyDown={handleMapKeyDown} onFocus={() => { keyboardActiveRef.current = true; setKeyboardActive(true); updateRingRef.current(); }} onBlur={() => { keyboardActiveRef.current = false; setKeyboardActive(false); }} />
+        {keyboardActive && focusedPoint && <span ref={ringRef} className="galaxy-focus-ring" aria-hidden="true" />}
+        <span id="galaxy-focus-announcement" className="navigation-sr-only" aria-live="polite" aria-atomic="true">{keyboardActive && focusedPoint ? `${focusedPoint.track} by ${focusedPoint.artist}` : ''}</span>
+        {!webglReady && <div className="constellation-fallback">3D rendering is unavailable in this browser. Focus the map and use arrow keys to select songs; Enter plays and Shift+Enter queues.</div>}
         {hoveredSong && (
           <div className="constellation-tooltip" style={{ left: `${tooltipPos.x + 14}px`, top: `${tooltipPos.y + 14}px` }}>
             <div className="tooltip-title">{hoveredSong.track || 'Unknown Track'}</div>

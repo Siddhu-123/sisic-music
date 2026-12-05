@@ -4,6 +4,8 @@ import { downloadStatusText } from './componentUtils.jsx';
 
 export function DownloadStatusPanel({
   readyCount = 0,
+  playableSongs = [],
+  onOpenReadySong,
   queuedSongs = [],
   manualSongs = [],
   notQueuedSongs = [],
@@ -81,13 +83,16 @@ export function DownloadStatusPanel({
         {activeTab.songs.length === 0 ? (
           <div className="download-status-empty">No songs in this group.</div>
         ) : (
-          activeTab.songs.map(song => (
+          activeTab.songs.map(song => {
+            const readySong = playableSongs.find(item => item.songKey === song.songKey) || (song.driveFileId ? song : null);
+            return (
             <div className="download-status-row" key={song.songKey}>
               <div className="download-status-row__copy">
                 <strong>{song.track}</strong>
                 <span>{song.artist}</span>
                 <small>{downloadStatusText(song)}</small>
               </div>
+              {readySong && <a className="download-status-row__action" href={`#/ready?panel=info&info-songKey=${encodeURIComponent(readySong.songKey)}`} onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenReadySong?.(readySong); } }}>Open in Ready</a>}
               {activeTab.id === 'manual' && onRetry && (
                 <button className="download-status-row__action" onClick={() => onRetry(song)}>Retry Mac</button>
               )}
@@ -95,7 +100,7 @@ export function DownloadStatusPanel({
                 <button className="download-status-row__action" onClick={() => onQueue(song)}>Queue</button>
               )}
             </div>
-          ))
+          ); })
         )}
       </div>
     </section>
