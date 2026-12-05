@@ -30,6 +30,89 @@ export const TASTE_PASSPORT_SCHEMA = 'sisic.taste-passport';
 export const TASTE_PASSPORT_VERSION = 1;
 export const TASTE_PASSPORT_MAX_BYTES = 2 * 1024 * 1024;
 
+export function binTasteVector(vector = [], maxBars = 64) {
+  if (!vector.length || !(maxBars > 0)) return [];
+  const size = Math.ceil(vector.length / maxBars);
+  const bars = [];
+  for (let start = 0; start < vector.length; start += size) {
+    const slice = vector.slice(start, start + size);
+    bars.push(slice.reduce((sum, value) => sum + value, 0) / slice.length);
+  }
+  return bars;
+}
+
+export function signedTasteBarHeight(value, maxAbs) {
+  return maxAbs > 0 ? Math.min(50, (Math.abs(value) / maxAbs) * 50) : 0;
+}
+
+const LISTENING_TIME_EVENTS = new Set([
+  'playback-stop', 'playback-complete', 'playback-short-ended', 'user-skip', 'user-prev', 'playback-stream-error',
+]);
+
+/** Returns qualified artist listen counts, merged case-insensitively and split at collaboration markers. */
+export function rankCoreArtists(songs = [], events = []) {
+  const listenedSegments = new Set();
+  const eventPlayCounts = new Map();
+  for (const [index, event] of (Array.isArray(events) ? events : []).entries()) {
+    const type = event?.eventType;
+    const position = Number(event.positionSeconds ?? event.currentTime) || 0;
+    const duration = Number(event.durationSeconds ?? event.duration) || 0;
+    const ratio = duration > 0 ? position / duration : 0;
+    const qualifies = ['playback-complete', 'playback-replay'].includes(type)
+      || (['playback-pause', 'playback-stop'].includes(type) && ratio >= 0.65)
+      || (['playback-short-ended', 'dj-transition'].includes(type) && ratio >= 0.8);
+    if (!qualifies || !event.songKey) continue;
+    const identity = event.sessionId
+      ? `session:${event.sessionId}:${event.songKey}`
+      : event.eventId || event.id ? `id:${event.eventId || event.id}` : `row:${index}`;
+    if (listenedSegments.has(identity)) continue;
+    listenedSegments.add(identity);
+    eventPlayCounts.set(event.songKey, (eventPlayCounts.get(event.songKey) || 0) + 1);
+  }
+  const counts = new Map();
+  for (const song of songs) {
+    const plays = Math.max(Number(song?.playCount) || 0, eventPlayCounts.get(song?.songKey) || 0);
+    if (!(plays > 0) || !Number.isFinite(plays)) continue;
+    const artists = String(song.artist || '').split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i);
+    for (const rawArtist of artists) {
+      const artist = rawArtist.trim();
+      if (!artist || /^unknown( artist)?$/i.test(artist)) continue;
+      const key = artist.toLocaleLowerCase();
+      const current = counts.get(key);
+      if (current) current.plays += plays;
+      else counts.set(key, { artist, plays });
+    }
+  }
+  return [...counts.values()].sort((a, b) => b.plays - a.plays || a.artist.localeCompare(b.artist));
+}
+
+/** Sum terminal listening positions, excluding intermediate pause snapshots. */
+export function estimateListeningMinutes(events, externalEvents) {
+  if (!Array.isArray(events) && !Array.isArray(externalEvents)) return null;
+  const uniqueEvents = new Map();
+  for (const event of [...(events || []), ...(externalEvents || [])]) {
+    if (!event || !LISTENING_TIME_EVENTS.has(event.eventType)) continue;
+    const position = Number(event.positionSeconds ?? event.currentTime);
+    if (!(position >= 0) || !Number.isFinite(position)) continue;
+    const identity = event.eventId || event.id;
+    const uniqueKey = identity ? `id:${identity}` : null;
+    if (uniqueKey) {
+      const previous = uniqueEvents.get(uniqueKey);
+      if (!previous || position > previous.position) uniqueEvents.set(uniqueKey, { event, position });
+    } else {
+      const sessionId = event.sessionId || event.playSessionId;
+      const segmentKey = sessionId && event.songKey ? `session:${sessionId}:${event.songKey}` : null;
+      if (!segmentKey) {
+        uniqueEvents.set(`row:${uniqueEvents.size}`, { event, position });
+        continue;
+      }
+      const previous = uniqueEvents.get(segmentKey);
+      if (!previous || position > previous.position) uniqueEvents.set(segmentKey, { event, position });
+    }
+  }
+  return Math.round([...uniqueEvents.values()].reduce((sum, entry) => sum + entry.position, 0) / 60);
+}
+
 const TIME_BUCKETS = ['morning', 'afternoon', 'evening', 'night'];
 const VECTOR_TYPES = ['learned-audio', 'metadata'];
 const GENERIC_LABELS = new Set(['Open format', 'Discovery']);
@@ -137,7 +220,7 @@ export function buildTastePassport({
       userAgent,
       recencyHalfLifeDays: halfLifeDays,
     });
-    signalProfile = signalProfile || profile;
+    if (!signalProfile || (!signalProfile.vector && profile.vector)) signalProfile = profile;
     if (!profile.vector) continue;
     const contexts = {};
     for (const bucket of TIME_BUCKETS) {

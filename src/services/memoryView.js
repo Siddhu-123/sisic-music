@@ -28,7 +28,7 @@ export function describeMemory(memory, songs = [], { now = Date.now(), forgivenW
   const fading = [];
   const forgiven = [];
   for (const [key, entry] of memory instanceof Map ? memory : []) {
-    const song = byKey.get(key) || { songKey: key, track: key, artist: '' };
+    const song = byKey.get(key) || { songKey: key, track: 'Unknown track', artist: '' };
     const reason = entry.reasons.filter(text => !text.startsWith('cooling')).join(' · ');
     if (entry.cooldownUntil && entry.cooldownUntil > now) {
       cooling.push({ song, until: entry.cooldownUntil, untilLabel: clockLabel(entry.cooldownUntil), penalty: entry.penalty, reason });

@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import {
   TASTE_PASSPORT_SCHEMA,
   blendTastePassports,
+  binTasteVector,
   buildTastePassport,
+  estimateListeningMinutes,
   parseTastePassport,
   scoreLibraryWithPassport,
+  rankCoreArtists,
+  signedTasteBarHeight,
   validateTastePassport,
 } from './tastePassportService.js';
 import { dot } from './tasteInterests.js';
@@ -14,6 +18,53 @@ const DIMS = 200;
 const MODEL = 'msd-musicnn-1';
 const GENRES = ['Rock', 'Jazz', 'Classical'];
 const NOW = Date.parse('2026-09-30T20:00:00Z');
+
+test('taste vector bars preserve positive and negative dimensions around zero', () => {
+  const bars = binTasteVector([1, -0.5, -1, 0.25], 4);
+  assert.deepEqual(bars, [1, -0.5, -1, 0.25]);
+  const scale = Math.max(...bars.map(Math.abs));
+  assert.equal(signedTasteBarHeight(bars[0], scale), 50);
+  assert.equal(signedTasteBarHeight(bars[1], scale), 25);
+});
+
+test('core artists count all normalized qualified artists and exclude unknowns', () => {
+  const songs = [
+    { artist: 'Alpha feat. Beta', playCount: 2 },
+    { artist: 'alpha', playCount: 3 },
+    { artist: 'UNKNOWN ARTIST', playCount: 8 },
+    ...Array.from({ length: 9 }, (_, i) => ({ artist: `Artist ${i}`, playCount: 1 })),
+  ];
+  const ranked = rankCoreArtists(songs);
+  assert.equal(ranked.length, 11);
+  assert.deepEqual(ranked[0], { artist: 'Alpha', plays: 5 });
+  assert.deepEqual(ranked[1], { artist: 'Beta', plays: 2 });
+});
+
+test('core artist counts include qualified canonical events but ignore skipped starts', () => {
+  const ranked = rankCoreArtists([
+    { songKey: 'a', artist: 'Event Artist', playCount: 0 },
+    { songKey: 'b', artist: 'Skipped Artist', playCount: 0 },
+  ], [
+    { songKey: 'a', sessionId: 'session-1', eventType: 'playback-pause', positionSeconds: 140, durationSeconds: 200 },
+    { songKey: 'a', sessionId: 'session-1', eventType: 'playback-complete', positionSeconds: 200, durationSeconds: 200 },
+    { songKey: 'b', sessionId: 'session-2', eventType: 'user-skip', positionSeconds: 190, durationSeconds: 200 },
+  ]);
+  assert.deepEqual(ranked, [{ artist: 'Event Artist', plays: 1 }]);
+});
+
+test('listening time ignores pause snapshots and merges local and external terminal events', () => {
+  const events = [
+    { eventType: 'playback-pause', sessionId: 'one', songKey: 'a', positionSeconds: 60 },
+    { eventType: 'playback-complete', sessionId: 'one', songKey: 'a', positionSeconds: 200 },
+    { eventType: 'playback-stop', sessionId: 'one', songKey: 'a', positionSeconds: 120 },
+  ];
+  const external = [
+    { eventType: 'playback-complete', eventId: 'external-1', positionSeconds: 90 },
+    { eventType: 'playback-complete', eventId: 'external-1', positionSeconds: 90 },
+  ];
+  assert.equal(estimateListeningMinutes(events, external), 5);
+  assert.equal(estimateListeningMinutes(undefined, undefined), null);
+});
 
 function audioVector(group, seed) {
   const vector = new Array(DIMS).fill(0);
