@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { afterPaint, cachedSignature, createLastResultCache, songRankingSignature } from './exploreCache.js';
+import { afterPaint, cachedSignature, createLastResultCache, createResultCache, songRankingSignature } from './exploreCache.js';
 
 test('cachedSignature computes once per array identity', () => {
   const songs = [{ a: 1 }];
@@ -42,7 +42,7 @@ test('songRankingSignature changes for every ranking input, not just a subset of
     { songKey: 'b', track: 'Other', artist: 'Band 2' },
   ];
   const sig = songRankingSignature(base);
-  assert.equal(songRankingSignature(base.map(song => ({ ...song }))), sig, 'same content must give the same signature');
+  assert.notEqual(songRankingSignature(base.map(song => ({ ...song }))), sig, 'a new snapshot gets a distinct signature');
   const variants = [
     { track: 'Renamed' }, { artist: 'Someone Else' }, { album: 'New album' }, { playCount: 4 },
     { lyrics: 'changed' }, { description: 'added' }, { releaseDate: '1990-01-01' }, { energy: 0.4 },
@@ -58,6 +58,27 @@ test('songRankingSignature changes for every ranking input, not just a subset of
 });
 
 test('songRankingSignature handles empty and non-array input', () => {
-  assert.equal(songRankingSignature([]), songRankingSignature(undefined));
+  assert.equal(songRankingSignature(null), songRankingSignature(undefined));
   assert.ok(songRankingSignature(null).startsWith('0:'));
+});
+
+
+test('snapshot signatures track length and explicit revision', () => {
+  const songs = [{ track: 'First' }];
+  const first = songRankingSignature(songs, 1);
+  assert.equal(songRankingSignature(songs, 1), first);
+  assert.notEqual(songRankingSignature(songs, 2), first);
+  songs.push({ track: 'Second' });
+  assert.notEqual(songRankingSignature(songs, 1), first);
+});
+
+test('result cache keeps four identities and evicts the least recently used', () => {
+  const cache = createResultCache(4);
+  const keys = Array.from({ length: 5 }, () => ({}));
+  keys.slice(0, 4).forEach((key, index) => cache.set([key], index));
+  assert.equal(cache.get([keys[0]]), 0);
+  cache.set([keys[4]], 4);
+  assert.equal(cache.get([keys[1]]), undefined);
+  assert.equal(cache.get([keys[0]]), 0);
+  assert.equal(cache.get([keys[4]]), 4);
 });

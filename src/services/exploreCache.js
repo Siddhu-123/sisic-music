@@ -13,56 +13,42 @@ export function cachedSignature(array, compute) {
   return value;
 }
 
-// Covers every field of every song record (not a hand-picked subset), so any metadata edit that can
-// change ranking or labels (track, artist, album, play count, audio features...) invalidates cached mixes.
-// Two independent 32-bit FNV-1a hashes keep accidental collisions unlikely.
-export function songRankingSignature(songs) {
-  const list = Array.isArray(songs) ? songs : [];
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  const mix = text => {
-    for (let i = 0; i < text.length; i += 1) {
-      const code = text.charCodeAt(i);
-      h1 = Math.imul(h1 ^ code, 0x01000193);
-      h2 = Math.imul(h2 ^ code, 0x85ebca6b);
-    }
-    h1 = Math.imul(h1 ^ 0xff, 0x01000193);
-    h2 = Math.imul(h2 ^ 0xfe, 0x85ebca6b);
-  };
-  const encode = value => {
-    if (value === undefined) return 'u';
-    if (value === null) return 'n';
-    if (typeof value === 'object') {
-      try { return `o${JSON.stringify(value)}`; } catch { return 'o?'; }
-    }
-    return `${typeof value}:${String(value)}`;
-  };
-  for (const song of list) {
-    const record = song && typeof song === 'object' ? song : {};
-    for (const field of Object.keys(record).sort()) {
-      mix(field);
-      mix(encode(record[field]));
-    }
-    mix('|');
-  }
-  return `${list.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+// Library snapshots are immutable: a new array identifies changed song records.
+const songArrayIds = new WeakMap();
+let nextSongArrayId = 1;
+export function songRankingSignature(songs, revision = '') {
+  if (!Array.isArray(songs)) return '0:empty';
+  let id = songArrayIds.get(songs);
+  if (!id) { id = nextSongArrayId++; songArrayIds.set(songs, id); }
+  return `${songs.length}:${id}:${revision}`;
 }
 
-// Remembers the most recent result and reuses it while every key part is strictly equal.
-export function createLastResultCache() {
-  let parts = null;
-  let value;
+// Keys are compared by identity; reads refresh the entry's position.
+export function createResultCache(limit = 4) {
+  const entries = [];
+  const indexOf = parts => entries.findIndex(entry => (
+    entry.parts.length === parts.length && entry.parts.every((part, index) => Object.is(part, parts[index]))
+  ));
   return {
-    get(nextParts) {
-      if (!parts || parts.length !== nextParts.length) return undefined;
-      return parts.every((part, index) => Object.is(part, nextParts[index])) ? value : undefined;
+    get(parts) {
+      const index = indexOf(parts);
+      if (index < 0) return undefined;
+      const [entry] = entries.splice(index, 1);
+      entries.push(entry);
+      return entry.value;
     },
-    set(nextParts, nextValue) {
-      parts = nextParts;
-      value = nextValue;
-      return nextValue;
+    set(parts, value) {
+      const index = indexOf(parts);
+      if (index >= 0) entries.splice(index, 1);
+      entries.push({ parts: [...parts], value });
+      if (entries.length > limit) entries.shift();
+      return value;
     },
   };
+}
+
+export function createLastResultCache() {
+  return createResultCache(1);
 }
 
 // Runs work after the browser has painted: next frame, then a macrotask. Returns a cancel function.

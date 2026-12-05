@@ -101,6 +101,17 @@ export function isStreamableSong(song = {}) {
 
 const emptyQueryRankCache = new WeakMap();
 const facetCache = new WeakMap();
+const searchTextCache = new WeakMap();
+
+function searchText(song) {
+  return memoBySong(searchTextCache, song, item => {
+    const track = normalizeText(item.track || '');
+    const artist = normalizeText(item.artist || '');
+    const album = normalizeText(item.album || '');
+    const facets = normalizeText([...getSongGenres(item), ...getSongMoods(item)].join(' '));
+    return { track, artist, album, facets, fields: `${track} ${artist} ${album} ${facets}`.trim() };
+  });
+}
 
 export function rankedExploreSearch(query = '', songs = []) {
   const normalizedQuery = normalizeText(query);
@@ -121,11 +132,7 @@ export function rankedExploreSearch(query = '', songs = []) {
 
   return source
     .map(song => {
-      const track = normalizeText(song.track || '');
-      const artist = normalizeText(song.artist || '');
-      const album = normalizeText(song.album || '');
-      const facets = normalizeText([...getSongGenres(song), ...getSongMoods(song)].join(' '));
-      const fields = `${track} ${artist} ${album} ${facets}`.trim();
+      const { track, artist, album, facets, fields } = searchText(song);
       let score = 0;
       if (track === normalizedQuery) score += 150;
       if (artist === normalizedQuery) score += 130;
