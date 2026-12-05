@@ -2,10 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, Gauge, Hand, ListPlus, LocateFixed, Navigation, Play, Rotate3d, SlidersHorizontal, Sparkles } from 'lucide-react';
 import {
   buildGalaxy,
-  computeGalaxyTasteOverlay,
+  computeGalaxyAsync,
   describeGalaxyTrackAndTransition,
   formatNextPathValue,
+  getCachedGalaxy,
+  getCachedGalaxyTasteOverlay,
+  getSourceSong,
   selectNextConstellationSongs,
+  setCachedGalaxy,
 } from '../../services/galaxyService.js';
 import { songLinkProps } from '../songActions.js';
 import { getSongGenres, getSongMoods } from '../../services/exploreService.js';
@@ -22,6 +26,9 @@ const MAX_PAN = 3.5;
 const clampZoom = value => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
 const clampPan = value => Math.max(-MAX_PAN, Math.min(MAX_PAN, value));
 const PERF_STORAGE_KEY = 'sisic_galaxy_perf';
+const EMPTY_ARRAY = Object.freeze([]);
+const EMPTY_GALAXY = Object.freeze({ mode: 'metadata', audio: null, excluded: 0, points: EMPTY_ARRAY, clusters: EMPTY_ARRAY });
+const categoriesCache = new WeakMap();
 
 const PERF_PRESETS = Object.freeze({
   eco: { label: 'Eco (idle)', fps: 0, dprCap: 1, simple: 1 },
@@ -438,11 +445,63 @@ export function ConstellationView({
     return limited;
   }, [currentSong, eligibleSongs, isCapped]);
 
-  const galaxy = useMemo(
-    () => buildGalaxy(filteredSongs, { preference: spacePreference, gemmaVectors }),
-    [filteredSongs, gemmaVectors, spacePreference],
+  const cappedTailKey = isCapped ? (filteredSongs[filteredSongs.length - 1]?.songKey || '') : '';
+  const cacheKeyContext = useMemo(
+    () => ({ sourceSongs: songs, filterMode, cappedTailKey }),
+    [cappedTailKey, filterMode, songs],
   );
-  const { points, clusters } = galaxy;
+  const cachedGalaxy = useMemo(() => (
+    filteredSongs.length === 0
+      ? EMPTY_GALAXY
+      : getCachedGalaxy(filteredSongs, { preference: spacePreference, gemmaVectors, cacheKeyContext })
+  ), [cacheKeyContext, filteredSongs, gemmaVectors, spacePreference]);
+
+  const [asyncGalaxyState, setAsyncGalaxyState] = useState(null);
+  useEffect(() => {
+    if (cachedGalaxy || filteredSongs.length === 0) return undefined;
+    let cancelled = false;
+    computeGalaxyAsync(filteredSongs, { preference: spacePreference, gemmaVectors, cacheKeyContext })
+      .then(result => {
+        if (cancelled) return;
+        setAsyncGalaxyState({
+          songs: filteredSongs,
+          songsLength: filteredSongs.length,
+          gemmaVectors,
+          vectorsSize: gemmaVectors?.size ?? 0,
+          preference: spacePreference,
+          galaxy: result,
+        });
+      })
+      .catch(error => {
+        if (cancelled) return;
+        console.warn('Galaxy worker compute failed, falling back:', error);
+        const fallback = buildGalaxy(filteredSongs, { preference: spacePreference, gemmaVectors });
+        setCachedGalaxy(filteredSongs, { preference: spacePreference, gemmaVectors, cacheKeyContext }, fallback);
+        setAsyncGalaxyState({
+          songs: filteredSongs,
+          songsLength: filteredSongs.length,
+          gemmaVectors,
+          vectorsSize: gemmaVectors?.size ?? 0,
+          preference: spacePreference,
+          galaxy: fallback,
+        });
+      });
+    return () => { cancelled = true; };
+  }, [cacheKeyContext, cachedGalaxy, filteredSongs, gemmaVectors, spacePreference]);
+
+  const isAsyncMatch = Boolean(
+    asyncGalaxyState
+    && asyncGalaxyState.songs === filteredSongs
+    && asyncGalaxyState.songsLength === filteredSongs.length
+    && asyncGalaxyState.gemmaVectors === gemmaVectors
+    && asyncGalaxyState.vectorsSize === (gemmaVectors?.size ?? 0)
+    && asyncGalaxyState.preference === spacePreference
+  );
+  const galaxy = cachedGalaxy || (isAsyncMatch ? asyncGalaxyState.galaxy : null) || asyncGalaxyState?.galaxy || null;
+  const isGalaxyReady = Boolean(galaxy);
+  const points = galaxy?.points || EMPTY_ARRAY;
+  const clusters = galaxy?.clusters || EMPTY_ARRAY;
+  const galaxyMode = galaxy?.mode || 'metadata';
   const clusterById = useMemo(() => new Map(clusters.map(cluster => [cluster.clusterId, cluster])), [clusters]);
 
   const focusedPoint = points.find(point => point.songKey === focusedKey) || points[0];
@@ -492,10 +551,14 @@ export function ConstellationView({
   };
 
   const categories = useMemo(() => {
+    if (!points.length) return EMPTY_ARRAY;
+    const cached = categoriesCache.get(points);
+    if (cached) return cached;
     const groups = new Map();
     for (const point of points) {
+      const source = getSourceSong(point);
       const labels = new Set(
-        [...getSongGenres(point), ...getSongMoods(point)]
+        [...getSongGenres(source), ...getSongMoods(source)]
           .filter(label => label && label !== 'Open format' && label !== 'Discovery'),
       );
       for (const label of labels) {
@@ -505,10 +568,12 @@ export function ConstellationView({
         entry.keys.add(point.songKey);
       }
     }
-    return [...groups.values()]
+    const result = [...groups.values()]
       .filter(entry => entry.songs.length >= 2)
       .sort((a, b) => b.songs.length - a.songs.length)
       .slice(0, 12);
+    categoriesCache.set(points, result);
+    return result;
   }, [points]);
 
   const selectedCategoryObj = useMemo(
@@ -538,13 +603,13 @@ export function ConstellationView({
   );
   const currentCluster = currentPoint && clusterById.get(currentPoint.clusterId);
 
-  const tasteOverlay = useMemo(() => computeGalaxyTasteOverlay(points, {
-    mode: galaxy.mode,
+  const tasteOverlay = useMemo(() => getCachedGalaxyTasteOverlay(points, {
+    mode: galaxyMode,
     gemmaVectors,
     playbackEvents,
     likedSongKeys,
     currentSong,
-  }), [currentSong, galaxy.mode, gemmaVectors, likedSongKeys, playbackEvents, points]);
+  }), [currentSong, galaxyMode, gemmaVectors, likedSongKeys, playbackEvents, points]);
 
   const trackProfile = useMemo(() => describeGalaxyTrackAndTransition(currentPoint, {
     prevPoint,
@@ -646,6 +711,7 @@ export function ConstellationView({
 
   // Adjust canvas resolution when DPR budget changes cleanly with perfMode.
   useEffect(() => {
+    if (!isGalaxyReady) return undefined;
     const wrapper = wrapperRef.current;
     const updateSize = () => {
       const canvas = canvasRef.current;
@@ -665,7 +731,7 @@ export function ConstellationView({
       observer?.disconnect();
       window.removeEventListener('resize', updateSize);
     };
-  }, [perfMode]);
+  }, [isGalaxyReady, perfMode]);
 
   useEffect(() => {
     dragModeRef.current = dragMode;
@@ -677,6 +743,7 @@ export function ConstellationView({
   }, []);
 
   useEffect(() => {
+    if (!isGalaxyReady) return undefined;
     const wrapper = wrapperRef.current;
     if (!wrapper) return undefined;
 
@@ -767,7 +834,7 @@ export function ConstellationView({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, []);
+  }, [isGalaxyReady]);
 
   useEffect(() => { focusRef.current = activeFocusCluster; redrawRef.current(); }, [activeFocusCluster]);
   useEffect(() => {
@@ -1228,6 +1295,10 @@ export function ConstellationView({
     () => (selectedCategoryObj ? selectedCategoryObj.songs.filter(song => song.driveFileId) : []),
     [selectedCategoryObj],
   );
+
+  if (!galaxy) {
+    return <div className="view-loading" role="status">Loading music clusters…</div>;
+  }
 
   const subtitle = galaxy.mode === 'audio'
     ? `Mapped by how ${galaxy.audio.count.toLocaleString()} ready tracks sound (${galaxy.audio.model}).`
