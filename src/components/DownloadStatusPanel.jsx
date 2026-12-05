@@ -2,8 +2,11 @@ import { useState } from 'react';
 import { UploadCloud, Laptop } from 'lucide-react';
 import { downloadStatusText } from './componentUtils.jsx';
 
+// Missing counts (still loading) show an em dash rather than a real-looking 0.
+const formatCount = value => (Number.isFinite(value) ? value.toLocaleString() : '—');
+
 export function DownloadStatusPanel({
-  readyCount = 0,
+  readyCount = null,
   playableSongs = [],
   onOpenReadySong,
   queuedSongs = [],
@@ -38,10 +41,10 @@ export function DownloadStatusPanel({
       </div>
 
       <div className="download-status-metrics">
-        <div><span>Ready</span><strong>{readyCount.toLocaleString()}</strong></div>
-        <div><span>Mac can try now</span><strong>{queuedSongs.length.toLocaleString()}</strong></div>
-        <div><span>Manual source</span><strong>{manualSongs.length.toLocaleString()}</strong></div>
-        <div><span>Not queued</span><strong>{notQueuedSongs.length.toLocaleString()}</strong></div>
+        <div><span>Ready</span><strong>{formatCount(readyCount)}</strong></div>
+        <div><span>Queued or active</span><strong>{formatCount(queuedSongs.length)}</strong></div>
+        <div><span>Manual source</span><strong>{formatCount(manualSongs.length)}</strong></div>
+        <div><span>Not queued</span><strong>{formatCount(notQueuedSongs.length)}</strong></div>
       </div>
 
       <div className="download-status-tabs" role="tablist" aria-label="Mac worker task groups">

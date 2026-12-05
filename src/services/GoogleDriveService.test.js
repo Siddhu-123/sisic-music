@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { escapeDriveQuery, GoogleDriveService, isAudioFileMetadata, SCOPES, SOURCE_FEEDBACK_FILENAME } from './GoogleDriveService.js';
+import { escapeDriveQuery, GoogleDriveService, isAudioFileMetadata, normalizeStorageQuota, uniqueSongsByKey, SCOPES, SOURCE_FEEDBACK_FILENAME } from './GoogleDriveService.js';
 
 test('song-index rebuild keeps newer DJ analysis instead of stale cached metadata', async () => {
   const service = new GoogleDriveService();
@@ -179,4 +179,29 @@ test('writePlaylistIndex preserves empty playlists alongside populated ones', as
     { key: 'empty', count: 0 },
     { key: 'bass', count: 1 },
   ]);
+});
+
+test('normalizeStorageQuota keeps omitted quota fields null and real zeros as 0', () => {
+  const unlimited = normalizeStorageQuota({ usage: '2048' });
+  assert.equal(unlimited.limitBytes, null);
+  assert.equal(unlimited.usageBytes, 2048);
+  assert.equal(unlimited.usageInDriveBytes, null);
+  const empty = normalizeStorageQuota({ limit: '1000', usage: '0' });
+  assert.equal(empty.limitBytes, 1000);
+  assert.equal(empty.usageBytes, 0);
+  assert.equal(normalizeStorageQuota(undefined).limitBytes, null);
+});
+
+test('uniqueSongsByKey keeps one entry per songKey and prefers the entry with a Drive file', () => {
+  const songs = uniqueSongsByKey([
+    { songKey: 'a::1', driveFileId: '' },
+    { songKey: 'a::1', driveFileId: 'file-b' },
+    { songKey: 'a::1', driveFileId: 'file-c' },
+    { songKey: 'b::2', driveFileId: 'file-d' },
+    { track: 'no key' },
+  ]);
+  assert.equal(songs.length, 3);
+  assert.deepEqual(songs.filter(song => song.songKey === 'a::1').map(song => song.driveFileId), ['file-b']);
+  assert.equal(songs.at(-1).track, 'no key');
+  assert.deepEqual(uniqueSongsByKey(), []);
 });

@@ -1,11 +1,17 @@
 import { Laptop, RefreshCw } from 'lucide-react';
 import { workerTaskStatus } from './componentUtils.jsx';
 
-export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenReadySong, canonicalRecordCount = 0, onRetry, onReview, onRefresh }) {
+// Missing counts (still loading) show an em dash rather than a real-looking 0.
+const formatCount = value => (Number.isFinite(value) ? value.toLocaleString() : '—');
+
+export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenReadySong, canonicalRecordCount = null, onRetry, onReview, onRefresh }) {
   const queuedCount = tasks.filter(task => task.workerJob?.status === 'queued').length;
   const activeCount = tasks.filter(task => task.workerJob?.status === 'downloading').length;
   const reviewCount = tasks.filter(task => task.workerJob?.status === 'needs-review').length;
   const attentionCount = tasks.length - queuedCount - activeCount - reviewCount;
+  const songCountLabel = Number.isFinite(canonicalRecordCount)
+    ? `${canonicalRecordCount.toLocaleString()} song${canonicalRecordCount === 1 ? '' : 's'} with a queue job`
+    : '—';
 
   return (
     <section className="mac-worker-tasks" aria-label="Mac worker tasks">
@@ -14,7 +20,7 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
           <Laptop size={20} />
           <div>
             <h2>Mac worker tasks</h2>
-            <p>Canonical Drive queue · {canonicalRecordCount.toLocaleString()} record{canonicalRecordCount === 1 ? '' : 's'}</p>
+            <p>Canonical Drive queue · {songCountLabel}</p>
           </div>
         </div>
         <button className="download-status-row__action" onClick={onRefresh} type="button">
@@ -23,11 +29,11 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
       </div>
 
       <div className="mac-worker-tasks__metrics">
-        <div><span>Remaining</span><strong>{tasks.length.toLocaleString()}</strong></div>
-        <div><span>Queued</span><strong>{queuedCount.toLocaleString()}</strong></div>
-        <div><span>Active</span><strong>{activeCount.toLocaleString()}</strong></div>
-        <div><span>Needs review</span><strong>{reviewCount.toLocaleString()}</strong></div>
-        <div><span>Other attention</span><strong>{attentionCount.toLocaleString()}</strong></div>
+        <div><span>Remaining</span><strong>{formatCount(tasks.length)}</strong></div>
+        <div><span>Queued</span><strong>{formatCount(queuedCount)}</strong></div>
+        <div><span>Active</span><strong>{formatCount(activeCount)}</strong></div>
+        <div><span>Needs review</span><strong>{formatCount(reviewCount)}</strong></div>
+        <div><span>Other attention</span><strong>{formatCount(attentionCount)}</strong></div>
       </div>
 
       <div className="mac-worker-tasks__list">
