@@ -2,12 +2,17 @@ import { useMemo, useRef, useState } from 'react';
 import { Download, X, Music, Clock, Users, Shield, Lock, Activity, Info, Sparkles, Layers, Upload, Play, Merge } from 'lucide-react';
 import {
   blendTastePassports,
+  binTasteVector,
   buildTastePassport,
   parseTastePassport,
   scoreLibraryWithPassport,
+  estimateListeningMinutes,
+  rankCoreArtists,
+  signedTasteBarHeight,
   TASTE_PASSPORT_MAX_BYTES,
 } from '../services/tastePassportService.js';
 import { getPlaybackContext } from '../services/contextualRecommendationService.js';
+import { chooseGalaxySpace } from '../services/galaxyService.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { describeMemory, recommenderNumbers } from '../services/memoryView.js';
 import '../memory-ui.css';
@@ -28,18 +33,6 @@ function downloadJson(data, filename) {
   URL.revokeObjectURL(url);
 }
 
-// Long vectors (200-dimension audio) are grouped so the chart never exceeds MAX_BARS.
-function binVector(vector = []) {
-  if (!vector.length) return [];
-  const size = Math.ceil(vector.length / MAX_BARS);
-  const bars = [];
-  for (let start = 0; start < vector.length; start += size) {
-    const slice = vector.slice(start, start + size);
-    bars.push(slice.reduce((sum, value) => sum + value, 0) / slice.length);
-  }
-  return bars;
-}
-
 const spaceLabel = space => (space.vectorType === 'learned-audio' ? `Sound · ${space.model}` : 'Title, artist & mood tags');
 
 export function TasteProfileModal({
@@ -54,6 +47,7 @@ export function TasteProfileModal({
   onImportListeningHistory = null,
   onPlayMix,
   listeningMemory = null,
+  libraryStats = null,
 }) {
   const dialogRef = useDialogFocus(isOpen, onClose);
   const fileInputRef = useRef(null);
@@ -66,6 +60,7 @@ export function TasteProfileModal({
 
   const metrics = librarySummary?.metrics || {};
   const playbackEvents = librarySummary?.playbackEvents;
+  const activeAudioSpace = useMemo(() => chooseGalaxySpace(songs, { gemmaVectors }).audio, [songs, gemmaVectors]);
 
   // The same signals Explore ranks with: recency-weighted plays, skips and likes.
   const passport = useMemo(
@@ -77,8 +72,8 @@ export function TasteProfileModal({
   const tasteSignalCount = passport
     ? passport.stats.positiveSignals + passport.stats.negativeSignals + passport.stats.explicitSignals
     : 0;
-  const bars = useMemo(() => binVector(tasteVector || []), [tasteVector]);
-  const barScale = Math.max(0, ...bars) || 1;
+  const bars = useMemo(() => binTasteVector(tasteVector || [], MAX_BARS), [tasteVector]);
+  const barScale = Math.max(0, ...bars.map(Math.abs)) || 1;
   const vectorGroup = tasteVector ? Math.ceil(tasteVector.length / MAX_BARS) : 1;
   const currentBucketEntry = primary?.contexts[currentBucket] || null;
 
@@ -93,25 +88,9 @@ export function TasteProfileModal({
   );
 
   // Real listens only (30 s or half the song): song.playCount, not raw starts, so skipped songs do not inflate an artist.
-  const topArtists = (() => {
-    const artistMap = new Map();
-    for (const song of songs) {
-      const artist = (song.artist || '').trim();
-      const count = Number(song.playCount) || 0;
-      if (!artist || artist === 'Unknown Artist' || count <= 0) continue;
-      artistMap.set(artist, (artistMap.get(artist) || 0) + count);
-    }
-    if (artistMap.size > 0) {
-      return [...artistMap.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 8)
-        .map(([artist, plays]) => ({ artist, plays }));
-    }
-    // Fallback for imported Spotify/YTM listening history when local playCount is still 0.
-    const fromStarts = (metrics.topArtistsByStarts || [])
-      .filter(item => item?.artist && !/^unknown( artist)?$/i.test(String(item.artist).trim()));
-    return fromStarts.slice(0, 8);
-  })();
+  const rankedArtists = rankCoreArtists(songs, [...(playbackEvents || []), ...(externalHistoryPack?.events || [])]);
+  const coreArtistCount = rankedArtists.length;
+  const topArtists = rankedArtists.slice(0, 8);
 
   const memorySections = useMemo(
     () => (isOpen && listeningMemory ? describeMemory(listeningMemory.memory, songs, { now: listeningMemory.now }) : null),
@@ -122,17 +101,18 @@ export function TasteProfileModal({
   const artistSongMap = (() => {
     const map = new Map();
     for (const song of songs) {
-      const artist = (song.artist || '').trim();
-      if (artist && !map.has(artist.toLowerCase())) {
-        map.set(artist.toLowerCase(), song);
+      const artist = String(song.artist || '').split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0].trim();
+      if (artist && !map.has(artist.toLocaleLowerCase())) {
+        map.set(artist.toLocaleLowerCase(), song);
       }
     }
     return map;
   })();
 
-  const listeningMinutes = metrics.estimatedListeningMinutes || Math.round(
-    songs.reduce((sum, s) => sum + ((s.playCount || 0) * (s.duration || 180)), 0) / 60
-  );
+  const eventListeningMinutes = estimateListeningMinutes(playbackEvents, externalHistoryPack?.events);
+  const listeningMinutes = eventListeningMinutes ?? (typeof metrics.estimatedListeningMinutes === 'number' && Number.isFinite(metrics.estimatedListeningMinutes)
+    ? metrics.estimatedListeningMinutes
+    : null);
 
   if (!isOpen) return null;
 
@@ -258,8 +238,8 @@ export function TasteProfileModal({
               </div>
               <div className="metric-text-group">
                 <span className="metric-card-label">Library Songs</span>
-                <div className="metric-card-val">{(metrics.totalSongs || songs.length).toLocaleString()}</div>
-                <span className="metric-card-sub">Your music universe</span>
+                <div className="metric-card-val">{(Number.isFinite(libraryStats?.library) ? libraryStats.library : (Number.isFinite(metrics.totalSongs) ? metrics.totalSongs : songs.length)).toLocaleString()}</div>
+                <span className="metric-card-sub">In your library</span>
               </div>
             </div>
             <div className="metric-mini-equalizer" aria-hidden="true">
@@ -279,7 +259,7 @@ export function TasteProfileModal({
               </div>
               <div className="metric-text-group">
                 <span className="metric-card-label">Listening Time</span>
-                <div className="metric-card-val">{listeningMinutes.toLocaleString()}m</div>
+                <div className="metric-card-val">{Number.isFinite(listeningMinutes) ? `${listeningMinutes.toLocaleString()}m` : '—'}</div>
                 <span className="metric-card-sub">Total listening time</span>
               </div>
             </div>
@@ -302,7 +282,7 @@ export function TasteProfileModal({
               </div>
               <div className="metric-text-group">
                 <span className="metric-card-label">Core Artists</span>
-                <div className="metric-card-val">{topArtists.length}</div>
+                <div className="metric-card-val">{coreArtistCount}</div>
                 <span className="metric-card-sub">Artists you connect with most</span>
               </div>
             </div>
@@ -319,9 +299,9 @@ export function TasteProfileModal({
                   </div>
                 );
               })}
-              {topArtists.length > 4 && (
+              {coreArtistCount > 4 && (
                 <div className="stacked-avatar stacked-avatar--more" style={{ zIndex: 1 }}>
-                  +{topArtists.length - 4}
+                  +{coreArtistCount - 4}
                 </div>
               )}
             </div>
@@ -341,12 +321,12 @@ export function TasteProfileModal({
 
           <div className="artist-cards-grid">
             {topArtists.length === 0 ? (
-              <span className="empty-subtext">Listen to songs for 30 seconds or half their length to build your affinity graph.</span>
+                    <span className="empty-subtext" style={{ color: 'var(--text-muted)' }}>Listen to songs for 30 seconds or half their length to build your affinity graph.</span>
             ) : (
               topArtists.map((item, idx) => {
                 const song = artistSongMap.get(item.artist.toLowerCase());
                 return (
-                  <div key={item.artist} className="artist-rank-card">
+                  <a key={item.artist} className="artist-rank-card" href={`#/artist/${encodeURIComponent(item.artist)}`}>
                     <span className="artist-rank-badge">#{idx + 1}</span>
                     <div className="artist-card-art-wrap">
                       {song ? (
@@ -357,7 +337,7 @@ export function TasteProfileModal({
                     </div>
                     <strong className="artist-card-name" title={item.artist}>{item.artist}</strong>
                     <span className="artist-card-plays">{item.plays} listen{item.plays === 1 ? '' : 's'}</span>
-                  </div>
+                  </a>
                 );
               })
             )}
@@ -372,7 +352,7 @@ export function TasteProfileModal({
                 <div>
                   <h3 className="section-heading">Your Sounds</h3>
                   <span className="section-subtitle">
-                    {primary.interests.length > 1 ? 'Distinct tastes found in your listening, each ranked on its own' : 'One consistent taste so far'}
+                    {primary.interests.length > 1 ? `Distinct tastes in ${spaceLabel(primary)}, ranked separately` : `One consistent taste so far in ${spaceLabel(primary)}`}
                   </span>
                 </div>
               </div>
@@ -419,18 +399,19 @@ export function TasteProfileModal({
           </div>
 
           <div className="taste-vector-content-grid">
-            <div className="taste-vector-chart-card">
+            <div className="taste-vector-chart-card taste-vector-card">
               <div className="vector-y-axis" aria-hidden="true">
-                <span>max</span>
-                <span>½</span>
+                <span>+max</span>
                 <span>0</span>
+                <span>−max</span>
               </div>
 
               <div className="vector-bars-container">
                 {bars.length > 0 ? (
                   <div className="vector-bars-flex" role="img" aria-label={`${tasteVector.length}-dimensional musical taste vector graph`}>
                     {bars.map((val, i) => {
-                      const pct = val > 0 ? Math.min(100, (val / barScale) * 100) : 0;
+                      const pct = signedTasteBarHeight(val, barScale);
+                      const positive = val >= 0;
                       const quarter = i / bars.length;
                       let barColor = '#38bdf8';
                       if (quarter >= 0.75) barColor = '#f59e0b';
@@ -440,10 +421,11 @@ export function TasteProfileModal({
                       return (
                         <div key={i} className="vector-bar-column" title={`Dimension${vectorGroup > 1 ? 's' : ''} ${(i * vectorGroup) + 1}${vectorGroup > 1 ? `–${Math.min(tasteVector.length, (i + 1) * vectorGroup)}` : ''}: ${val.toFixed(3)}`}>
                           <span
-                            className="vector-bar vector-bar--pos"
+                            className={`vector-bar vector-bar--pos ${positive ? 'vector-bar--positive' : 'vector-bar--negative'}`}
                             style={{
                               height: `${pct}%`,
-                              bottom: 0,
+                              bottom: positive ? '50%' : 'auto',
+                              top: positive ? 'auto' : '50%',
                               backgroundColor: barColor,
                               boxShadow: pct > 0 ? `0 0 5px ${barColor}55` : 'none',
                             }}
@@ -460,7 +442,7 @@ export function TasteProfileModal({
               </div>
             </div>
 
-            <div className="taste-vector-insights-card">
+            <div className="taste-vector-insights-card taste-insights-card">
               <h4 className="insights-title">Taste Vector Insights</h4>
               <ul className="insights-list">
                 <li>
@@ -509,20 +491,20 @@ export function TasteProfileModal({
             <div className="memory-groups">
               <div className="memory-group">
                 <h4>Cooling down</h4>
-                {memorySections.cooling.length === 0 && <span className="empty-subtext">Nothing is resting.</span>}
-                {memorySections.cooling.map(item => (
+                {memorySections.cooling.length === 0 && <span className="empty-subtext" style={{ color: 'var(--text-muted)' }}>Nothing is resting.</span>}
+                {memorySections.cooling.slice(0, 8).map(item => (
                   <div key={item.song.songKey} className="memory-row">
-                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
+                    <a className="memory-row__title" href={`#/?panel=info&info-songKey=${encodeURIComponent(item.song.songKey)}`} title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></a>
                     <span className="memory-row__meta">until {item.untilLabel}{item.reason ? ` · ${item.reason}` : ''}</span>
                   </div>
                 ))}
               </div>
               <div className="memory-group">
                 <h4>Fading skip penalty</h4>
-                {memorySections.fading.length === 0 && <span className="empty-subtext">No recent skips are counting against songs.</span>}
+                {memorySections.fading.length === 0 && <span className="empty-subtext" style={{ color: 'var(--text-muted)' }}>No recent skips are counting against songs.</span>}
                 {memorySections.fading.slice(0, 8).map(item => (
                   <div key={item.song.songKey} className="memory-row">
-                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
+                    <a className="memory-row__title" href={`#/?panel=info&info-songKey=${encodeURIComponent(item.song.songKey)}`} title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></a>
                     <span className="memory-bar" role="img" aria-label={`Penalty ${Math.round(item.penalty * 100)} percent`}>
                       <span className="memory-bar__fill" style={{ width: `${Math.min(100, Math.round(item.share * 100))}%` }} />
                     </span>
@@ -532,10 +514,10 @@ export function TasteProfileModal({
               </div>
               <div className="memory-group">
                 <h4>Recently forgiven</h4>
-                {memorySections.forgiven.length === 0 && <span className="empty-subtext">No completions or picks of yours in the last day.</span>}
+                {memorySections.forgiven.length === 0 && <span className="empty-subtext" style={{ color: 'var(--text-muted)' }}>No completions or picks of yours in the last day.</span>}
                 {memorySections.forgiven.slice(0, 8).map(item => (
                   <div key={item.song.songKey} className="memory-row">
-                    <span className="memory-row__title" title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></span>
+                    <a className="memory-row__title" href={`#/?panel=info&info-songKey=${encodeURIComponent(item.song.songKey)}`} title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></a>
                     <span className="memory-row__meta">{item.kind}</span>
                   </div>
                 ))}
@@ -572,7 +554,11 @@ export function TasteProfileModal({
               <span>
                 {passport?.spaces.find(space => space.interoperable)
                   ? `${passport.spaces.find(space => space.interoperable).model} · works in any app using the same open model`
-                  : 'Not available yet. Analyse songs with the Mac worker to add one.'}
+                  : passport?.spaces.find(space => space.vectorType === 'learned-audio')
+                    ? `${passport.spaces.find(space => space.vectorType === 'learned-audio').model} · available in this app; other apps need the same model and pack revision`
+                    : activeAudioSpace?.model === 'fusion-v4'
+                      ? 'Fusion vectors are active locally, but there is no revision-safe sound space to include in this passport yet.'
+                      : 'Not available yet. Analyse songs with the Mac worker to add one.'}
               </span>
             </li>
             <li>
@@ -650,7 +636,7 @@ export function TasteProfileModal({
               {imported.passport.descriptors.genres.length > 0 && (
                 <div className="artist-chips-container">
                   {imported.passport.descriptors.genres.slice(0, 5).map(genre => (
-                    <div key={genre.label} className="artist-affinity-chip"><span className="chip-name">{genre.label}</span></div>
+                  <div key={genre.label} className="artist-affinity-chip" style={{ padding: '4px 10px', borderRadius: '999px', background: 'var(--bg-raised)', color: 'var(--text-muted)' }}><span className="chip-name">{genre.label}</span></div>
                   ))}
                 </div>
               )}
@@ -663,7 +649,7 @@ export function TasteProfileModal({
                 <button
                   type="button"
                   className="taste-export-btn passport-btn--ghost"
-                  disabled={!passport || !onPlayMix}
+                  disabled={!canExport || !onPlayMix}
                   onClick={() => playMix(scoreLibraryWithPassport(blendedPassport(), pool, { limit: MIX_SIZE, gemmaVectors }), 'a blend of you both')}
                 >
                   <Merge size={15} />

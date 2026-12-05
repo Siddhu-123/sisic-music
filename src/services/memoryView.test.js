@@ -34,6 +34,11 @@ test('describeMemory splits cooling, fading and forgiven songs', () => {
   assert.ok(view.forgiven.some(item => item.song.songKey === 'c' && item.kind === 'completed'));
 });
 
+test('describeMemory does not expose raw song keys when library metadata is missing', () => {
+  const view = describeMemory(memoryFromEvents([ev('private::key', 'user-skip', 1000, { positionSeconds: 5 })], NOW), [], { now: NOW });
+  assert.equal(view.fading[0].song.track, 'Unknown track');
+});
+
 test('recommenderNumbers reads the live constants', () => {
   const rows = Object.fromEntries(recommenderNumbers().map(row => [row.label, row]));
   assert.equal(rows['Skip penalty half-life'].value, `${Math.round(SKIP_HALF_LIFE_MS / 3600000)} h`);

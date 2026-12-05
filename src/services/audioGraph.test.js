@@ -211,6 +211,13 @@ test('setDuck resets on disconnect', t => {
   assert.equal(graph.duckRampEndsAt, 0);
 });
 
+test('disconnect resets the remembered bass cut', t => {
+  const graph = withGraph(t);
+  graph.setBassCut(-18);
+  graph.disconnectNodes();
+  assert.equal(graph.bassCutDb, 0);
+});
+
 test('detaching disconnects every node', t => {
   const graph = withGraph(t);
   const nodes = [graph.sourceNode, graph.preampNode, graph.limiterNode, graph.analyserNode, graph.bassNode, graph.sweepNode, graph.duckGainNode, graph.delayNode, graph.feedbackNode, graph.echoGainNode, ...graph.filterNodes];
@@ -239,6 +246,12 @@ test('setSweep sweeps frequency, tracks levels, and off bypasses at 20 kHz / 10 
   assert.equal(graph.sweepNode.type, 'highpass');
   assert.equal(graph.sweepNode.frequency.last[0], 'set');
   assert.equal(graph.sweepNode.frequency.last[1], 400);
+
+  // Switching directly to lowpass without a frequency uses the lowpass bypass value.
+  graph.setSweep('lowpass');
+  assert.equal(graph.sweepNode.type, 'lowpass');
+  assert.equal(graph.sweepHz, 20000);
+  assert.equal(graph.sweepNode.frequency.last[1], 20000);
 
   // highpass swept to off (10 Hz)
   graph.setSweep('off', 10, 2);

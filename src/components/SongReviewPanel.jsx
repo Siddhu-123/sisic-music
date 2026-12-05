@@ -36,9 +36,19 @@ function candidatePreviewUrl(candidate) {
 }
 
 function candidateThumbnail(candidate) {
-  if (candidate.thumbnail) return candidate.thumbnail;
+  if (candidate.thumbnail) return toSafeHttpUrl(String(candidate.thumbnail));
   const videoId = candidateVideoId(candidate);
   return videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg` : '';
+}
+
+function isYouTubeUrl(value) {
+  try {
+    const url = new URL(value);
+    return ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtube-nocookie.com'].includes(url.hostname.toLowerCase())
+      && (url.protocol === 'https:' || url.protocol === 'http:');
+  } catch {
+    return false;
+  }
 }
 
 function candidateDuration(value) {
@@ -92,14 +102,14 @@ export function SongReviewPanel({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="modal-backdrop" onMouseDown={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
       <section ref={dialogRef} className="song-review-panel" role="dialog" aria-modal="true" aria-labelledby="song-review-title" tabIndex={-1}>
         <div className="panel-header">
           <div>
             <h2 id="song-review-title">Song specification</h2>
             <p className="song-review-panel__subtitle">Review the source and replace a noisy or incorrect recording.</p>
           </div>
-          <button data-dialog-autofocus className="icon-btn" onClick={onClose} aria-label="Close song specification"><X size={20} /></button>
+          <button type="button" data-dialog-autofocus className="icon-btn" onClick={() => { if (!busy) onClose(); }} disabled={busy} aria-label="Close song specification"><X size={20} /></button>
         </div>
 
         <div className="song-review-panel__song">
@@ -149,11 +159,19 @@ export function SongReviewPanel({
                       <div
                         className="song-review-candidate__media"
                         tabIndex={previewUrl ? 0 : -1}
+                        role={previewUrl ? 'button' : undefined}
+                        aria-pressed={isPinnedPreview}
                         onMouseEnter={() => previewUrl && setHoverPreviewId(key)}
                         onMouseLeave={() => setHoverPreviewId('')}
                         onFocus={event => { if (event.target === event.currentTarget && previewUrl) setHoverPreviewId(key); }}
                         onBlur={() => setHoverPreviewId('')}
                         onClick={() => previewUrl && setPinnedPreviewId(current => (current === key ? '' : key))}
+                        onKeyDown={event => {
+                          if (previewUrl && (event.key === 'Enter' || event.key === ' ')) {
+                            event.preventDefault();
+                            setPinnedPreviewId(current => (current === key ? '' : key));
+                          }
+                        }}
                         aria-label={previewUrl ? `Preview ${candidate.title}` : undefined}
                       >
                         {activePreviewId === key && previewUrl ? (
@@ -187,7 +205,7 @@ export function SongReviewPanel({
                         <div className="song-review-candidate__meta">
                           {candidate.uploader || candidate.channel || 'Unknown channel'}
                           {candidateDuration(candidate.duration) ? ` · ${candidateDuration(candidate.duration)}` : ''}
-                          {Number.isFinite(score) && score > 0 ? ` · ${Math.round(score * 100)}% match` : ''}
+                          {Number.isFinite(score) && score > 0 ? ` · ${Math.round(Math.min(1, score) * 100)}% match` : ''}
                         </div>
                         <small>{candidateReason(candidate)}</small>
                         <div className="song-review-candidate__actions">
@@ -238,7 +256,7 @@ export function SongReviewPanel({
 
         <div className="song-review-panel__link-form">
           <label htmlFor="replacement-youtube-url">Use a specific YouTube link</label>
-          <div className="song-review-panel__link-row">
+          <div className="song-review-panel__link-row song-review-panel__youtube">
             <Link2 size={16} />
             <input
               id="replacement-youtube-url"
@@ -248,7 +266,7 @@ export function SongReviewPanel({
               onChange={event => setYoutubeUrl(event.target.value)}
               disabled={busy}
             />
-            <button className="btn-primary" onClick={() => onUseYoutubeLink(song, youtubeUrl)} disabled={busy || !youtubeUrl.trim()}>
+            <button type="button" className="btn-primary" onClick={() => onUseYoutubeLink(song, youtubeUrl)} disabled={busy || !isYouTubeUrl(youtubeUrl.trim())}>
               {busy ? 'Replacing…' : 'Replace'}
             </button>
           </div>

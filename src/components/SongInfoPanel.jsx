@@ -1,13 +1,13 @@
 import { songLinkProps } from './songActions.js';
 import { useState } from 'react';
-import { Play, SkipForward, Download, ListMusic, Plus, Trash2, RefreshCw, X, Copy, FolderOpen } from 'lucide-react';
+import { Play, SkipForward, Download, ListMusic, Plus, Trash2, RefreshCw, X, Copy, FolderOpen, Heart, Sparkles } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { statusDetails } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { clockLabel } from '../services/memoryView.js';
 import '../memory-ui.css';
 
-export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, isDownloading = false, listeningMemory = null }) {
+export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null }) {
   const dialogRef = useDialogFocus(true, onClose);
   const status = statusDetails(song);
   const resting = (() => {
@@ -27,6 +27,16 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
       description: song.description || '',
       lyrics: song.lyrics || '',
     }));
+  const unavailable = !song?.track && !song?.artist;
+  const toggleEditing = () => {
+    if (!editing) {
+      setForm({
+        artist: song.artist || '', track: song.track || '', album: song.album || '', genre: song.genre || '',
+        releaseDate: song.releaseDate || '', description: song.description || '', lyrics: song.lyrics || '',
+      });
+    }
+    setEditing(value => !value);
+  };
 
   const setField = (field, value) => setForm(previous => ({ ...previous, [field]: value }));
   const save = async () => {
@@ -45,15 +55,16 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
         <div className="panel-header">
           <div>
             <span className="song-info-panel__eyebrow">Song information</span>
-            <h2 id="song-info-title">{song.track}</h2>
-            <p><a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a>{song.album && <> · <a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a></>}</p>
+            <h2 id="song-info-title">{unavailable ? 'Song unavailable' : song.track}</h2>
+            <p>{song.artist ? <a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a> : 'Unknown artist'}{song.album && <> · <a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a></>}</p>
           </div>
           <div className="song-info-panel__header-actions">
-            {onSave && <button className="panel-action-btn" onClick={() => setEditing(value => !value)}>{editing ? 'Cancel edit' : 'Edit details'}</button>}
+            {onSave && !unavailable && <button type="button" className="panel-action-btn" onClick={toggleEditing}>{editing ? 'Cancel edit' : 'Edit details'}</button>}
             <button data-dialog-autofocus className="icon-btn" onClick={onClose} aria-label="Close song info"><X size={20} /></button>
           </div>
         </div>
 
+        {unavailable ? <p role="status">This song is not available in the current library. Close this panel and try again after the library loads.</p> : <>
         <div className="song-info-panel__hero">
           <AsyncArtworkImage
             song={song}
@@ -72,19 +83,21 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
         </div>
 
         <div className="song-info-panel__actions">
-          <button className="panel-action-btn panel-action-btn--primary" onClick={() => onPlay?.(song)}><Play size={16} /> Play</button>
-          <button className="panel-action-btn" onClick={() => onPlayNext?.(song)}><SkipForward size={16} /> Play next</button>
-          <button className="panel-action-btn" onClick={() => onAddToQueue?.(song)}><ListMusic size={16} /> Queue</button>
-          <button className="panel-action-btn" onClick={() => onAddToPlaylist?.(song)}><Plus size={16} /> Playlist</button>
-          <button className="panel-action-btn" onClick={() => onPrepare?.(song)} disabled={isDownloading}><Download size={16} /> Prepare on Drive</button>
-          <button className="panel-action-btn" onClick={() => onReview?.(song)}><RefreshCw size={16} /> Suggest source</button>
-          {onMarkDuplicate && <button className="panel-action-btn panel-action-btn--danger" onClick={() => onMarkDuplicate(song)}><Copy size={16} /> Mark duplicate</button>}
-          {onRestoreDuplicate && <button className="panel-action-btn" onClick={() => onRestoreDuplicate(song)}><FolderOpen size={16} /> Restore to Ready</button>}
-          {onDelete && <button className="panel-action-btn panel-action-btn--danger" onClick={() => onDelete(song)}><Trash2 size={16} /> Delete</button>}
+          <button type="button" className="panel-action-btn panel-action-btn--primary" onClick={() => onPlay?.(song)}><Play size={16} /> Play</button>
+          <button type="button" className="panel-action-btn" onClick={() => onPlayNext?.(song)}><SkipForward size={16} /> Play next</button>
+          <button type="button" className="panel-action-btn" onClick={() => onAddToQueue?.(song)}><ListMusic size={16} /> Queue</button>
+          <button type="button" className="panel-action-btn" onClick={() => onAddToPlaylist?.(song)}><Plus size={16} /> Playlist</button>
+          {onToggleLike && <button type="button" className="panel-action-btn" aria-pressed={isLiked} onClick={() => onToggleLike(song)}><Heart size={16} /> {isLiked ? 'Unlike' : 'Like'}</button>}
+          {onMoreLikeThis && <button type="button" className="panel-action-btn" onClick={() => onMoreLikeThis(song)}><Sparkles size={16} /> Similar songs</button>}
+          {(!song.driveFileId || song.isDeleted) && <button type="button" className="panel-action-btn" onClick={() => onPrepare?.(song)} disabled={isDownloading}><Download size={16} /> Prepare on Drive</button>}
+          <button type="button" className="panel-action-btn" onClick={() => onReview?.(song)}><RefreshCw size={16} /> Suggest source</button>
+          {onMarkDuplicate && <button type="button" className="panel-action-btn panel-action-btn--danger" onClick={() => onMarkDuplicate(song)}><Copy size={16} /> Mark duplicate</button>}
+          {onRestoreDuplicate && <button type="button" className="panel-action-btn" onClick={() => onRestoreDuplicate(song)}><FolderOpen size={16} /> Restore to Ready</button>}
+          {onDelete && song.driveFileId && <button type="button" className="panel-action-btn panel-action-btn--danger" onClick={() => onDelete(song)}><Trash2 size={16} /> Delete</button>}
         </div>
 
         {editing ? (
-          <div className="song-info-panel__edit-form">
+          <div className="song-info-panel__edit-form song-info-panel__field">
             <div className="song-info-panel__edit-grid">
               <label>Artist<input value={form.artist} onChange={event => setField('artist', event.target.value)} /></label>
               <label>Title<input value={form.track} onChange={event => setField('track', event.target.value)} /></label>
@@ -109,7 +122,12 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
           <div><dt>Artist</dt><dd>{song.artist ? <a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a> : 'Unknown artist'}</dd></div>
           {song.album && <div><dt>Album</dt><dd><a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a></dd></div>}
           {song.genre && <div><dt>Genre</dt><dd><a {...songLinkProps('genre', song, onGoToGenre)}>{song.genre}</a></dd></div>}
-          <div><dt>Created / added</dt><dd>{song.dateCreated || (song.dateAdded ? new Date(song.dateAdded).toLocaleString() : 'Unknown')}</dd></div>
+          <div><dt>Created / added</dt><dd>{(() => {
+            const value = song.dateCreated || song.dateAdded;
+            if (!value) return 'Unknown';
+            const date = new Date(value);
+            return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+          })()}</dd></div>
           <div>
             <dt>Last played</dt>
             <dd>
@@ -120,8 +138,9 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
               })()}
             </dd>
           </div>
-          <div><dt>Play count</dt><dd>{song.playCount || 0}</dd></div>
+          <div><dt>Play count</dt><dd>{Number.isFinite(song.playCount) ? song.playCount : '—'}</dd></div>
         </dl>
+        </>}
       </section>
     </div>
   );

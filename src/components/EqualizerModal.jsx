@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Sliders, X, RotateCcw, Save, Trash2 } from 'lucide-react';
-import { EQ_FREQUENCIES, EQ_PRESETS } from '../services/audioGraph.js';
+import { audioGraph, EQ_FREQUENCIES, EQ_PRESETS } from '../services/audioGraph.js';
 import {
   EQ_CURVE_FREQUENCIES,
   EQ_GAIN_STEP,
@@ -73,7 +73,8 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
   const gains = useMemo(() => EQ_FREQUENCIES.map((_, index) => eqGains[index] ?? 0), [eqGains]);
   const response = useMemo(() => eqResponseDb(gains), [gains]);
   const bandDb = useMemo(() => eqResponseDb(gains, EQ_FREQUENCIES), [gains]);
-  const cutDb = useMemo(() => headroomDb(gains), [gains]);
+  const sampleRate = audioGraph.audioContext?.sampleRate;
+  const cutDb = useMemo(() => headroomDb(gains, sampleRate ? { sampleRate } : undefined), [gains, sampleRate]);
 
   useEffect(() => {
     const refreshPresets = () => setUserPresets(loadUserPresets(safeStorage()));
@@ -116,7 +117,7 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
     <div className="modal-overlay" onClick={onClose}>
       <div
         ref={dialogRef}
-        className="modal-content equalizer-modal"
+        className="modal-content equalizer-modal eq-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="equalizer-title"
@@ -162,7 +163,7 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
               <button
                 key={key}
                 type="button"
-                className={`preset-button ${eqPreset === key ? 'preset-button--active' : ''}`}
+                className={`preset-button eq-preset-btn ${eqPreset === key ? 'preset-button--active eq-preset-btn--active' : ''}`}
                 aria-pressed={eqPreset === key}
                 onClick={() => onSetPreset(key)}
               >
@@ -172,7 +173,7 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
             {userPresets.map(preset => {
               const active = eqPreset === 'custom' && sameGains(preset.gains, gains);
               return (
-                <span key={preset.name} className={`preset-button preset-button--user ${active ? 'preset-button--active' : ''}`}>
+              <span key={preset.name} className={`preset-button eq-preset-btn preset-button--user ${active ? 'preset-button--active eq-preset-btn--active' : ''}`}>
                   <button type="button" className="preset-button__apply" aria-pressed={active} onClick={() => onSetGains?.(preset.gains)}>{preset.name}</button>
                   <button
                     type="button"
@@ -186,7 +187,7 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
               );
             })}
             {!saving && (
-              <button type="button" className="preset-button preset-button--add" onClick={() => { setSaving(true); setMessage(''); }}>
+              <button type="button" className="preset-button eq-preset-btn preset-button--add" onClick={() => { setSaving(true); setMessage(''); }}>
                 <Save size={13} /> Save current
               </button>
             )}

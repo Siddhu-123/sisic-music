@@ -219,6 +219,7 @@ export class AudioGraphManager {
     this.duckLevel = 1;
     this.duckRampEndsAt = 0;
     this.bassNode = null;
+    this.bassCutDb = 0;
     this.sweepNode = null;
     this.sweepType = 'off';
     this.sweepHz = 20000;
@@ -317,7 +318,7 @@ export class AudioGraphManager {
     let targetHz;
     if (Number.isFinite(hz)) {
       targetHz = hz;
-    } else if (this.sweepType === 'highpass' || (this.sweepNode && this.sweepNode.type === 'highpass')) {
+    } else if (this.sweepType === 'highpass' || (this.sweepType === 'off' && this.sweepNode?.type === 'highpass')) {
       targetHz = 10;
     } else {
       targetHz = 20000;
