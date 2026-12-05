@@ -13,6 +13,7 @@ import {
   stepMotorVelocity,
   inertiaVelocity,
 } from '../vinylPhysics.js';
+import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 
 const LONG_PRESS_MS = 420;
 const RADIANS_TO_DEGREES = 180 / Math.PI;
@@ -710,7 +711,7 @@ export function Turntable({
 
   if (!currentSong) return null;
 
-  const crateSongs = queue.filter((song, index) => index !== queueIndex).slice(0, 5);
+  const crateSongs = selectUpcomingQueueItems({ queue, queueIndex, currentSong }).slice(0, 5).map(({ song }) => song);
   const swapSong = recordSwapIndex == null ? null : queue[recordSwapIndex];
   const motorRunning = calculateMotorTargetVelocity({
     isPlaying,

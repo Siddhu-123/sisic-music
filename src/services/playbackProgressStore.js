@@ -8,7 +8,7 @@ export function createPlaybackProgressStore(initial = EMPTY_PROGRESS) {
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     update(patch) {
       const next = { ...snapshot, ...patch };
-      if (Object.keys(EMPTY_PROGRESS).every(key => Object.is(snapshot[key], next[key]))) return;
+      if (Object.keys(next).every(key => Object.is(snapshot[key], next[key]))) return;
       snapshot = next;
       listeners.forEach(listener => listener());
     },

@@ -628,7 +628,26 @@ test('useAdaptiveDjMode plans outro transitions with zero skip history and respe
     assert.equal(planned.length, 2);
     assert.equal(planned[1].style, 'echo-out');
     assert.equal(planned[1].candidate.songKey, 'p3', 'manualQueue takes priority for next DJ mix target');
+    assert.equal(planned[1].pickedBy, 'user', 'manualQueue candidate preserves user picker provenance');
+    assert.equal(planned[1].candidate._pickedBy, 'user');
     assert.ok(planned[1].transitionAtSeconds >= 174 && planned[1].transitionAtSeconds <= 178);
+
+    // 3. Reordered queue takes precedence when manualQueue still holds older order.
+    player.currentSongKey = 'p1';
+    player.currentSong = plainA;
+    player.djPlan = null;
+    player.queueIndex = 0;
+    player.queue = [plainA, plainB, plainC];
+    player.manualQueue = [
+      { ...plainC, _pickedBy: 'user' },
+      { ...plainB, _pickedBy: 'user' },
+    ];
+    player.queueRevision += 1;
+    useRunOutroDjHook(player, [plainA, plainB, plainC], [], []);
+    await settleTicks();
+    assert.equal(planned.length, 3);
+    assert.equal(planned[2].candidate.songKey, 'p2', 'DJ chooses first eligible manual track in visible queue order');
+    assert.equal(planned[2].pickedBy, 'user');
   } finally {
     if (typeof cleanup === 'function') cleanup();
   }

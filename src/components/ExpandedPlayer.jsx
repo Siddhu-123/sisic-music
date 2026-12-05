@@ -8,6 +8,7 @@ import { Turntable } from './Turntable.jsx';
 import { formatTime } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 
 export function ExpandedPlayer({
   player,
@@ -75,7 +76,7 @@ export function ExpandedPlayer({
 
   if (!currentSong) return null;
 
-  const crateSongs = (queue || []).filter((song, index) => index !== queueIndex).slice(0, 10);
+  const crateItems = selectUpcomingQueueItems({ queue, queueIndex, currentSong }).slice(0, 10);
 
   return createPortal(
     <div
@@ -304,7 +305,7 @@ export function ExpandedPlayer({
           </div>
         </div>
 
-        {crateSongs.length > 0 && (
+        {crateItems.length > 0 && (
           <section className="expanded-crate-section" aria-label="From your crate">
             <div className="expanded-crate-header">
               <div className="expanded-crate-title">
@@ -322,8 +323,8 @@ export function ExpandedPlayer({
             </div>
 
             <div className="expanded-crate-row">
-              {crateSongs.map(song => {
-                const key = song.songKey || song.id;
+              {crateItems.map(({ song, position }) => {
+                const key = `${song.songKey || song.id}:${position}`;
                 return (
                   <div
                     role="button"
@@ -331,10 +332,7 @@ export function ExpandedPlayer({
                     onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); event.currentTarget.click(); } }}
                     key={key}
                     className="crate-card"
-                    onClick={() => {
-                      const nextIndex = queue.findIndex(item => (item.songKey || item.id) === (song.songKey || song.id));
-                      if (nextIndex >= 0) playQueueItem(nextIndex);
-                    }}
+                    onClick={() => playQueueItem(position)}
                   >
                     <div className="crate-card__art-wrap">
                       <AsyncArtworkImage defaultCover song={song} alt={`${song.track} cover`} className="crate-card__art" fallbackSize={22} size={260} />

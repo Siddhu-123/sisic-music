@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { queueItemKey } from '../queueManager.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
-import { X, Shuffle, Repeat, Clock3, AlertTriangle, Cloud, Trash2, ChevronUp, ChevronDown, GripVertical, Search } from 'lucide-react';
+import { X, Shuffle, Repeat, Clock3, AlertTriangle, Cloud, Trash2, ChevronUp, ChevronDown, GripVertical, Search, Music2 } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { pickedByLabel } from '../services/memoryView.js';
 import { isAppPick } from '../services/listeningMemory.js';
@@ -55,7 +55,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
     const snapshot = getQueueSnapshot?.();
     clearQueue();
     if (snapshot && addToast) {
-      addToast(`Cleared ${count} track${count === 1 ? '' : 's'} from queue`, {
+      addToast(`Cleared entire queue (${count} track${count === 1 ? '' : 's'})`, {
         duration: 6500,
         actionLabel: 'Undo',
         onAction: () => restoreQueueSnapshot?.(snapshot),
@@ -70,9 +70,10 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
   const positions = useRef(new Map());
   const upcomingStartIndex = player.currentSong ? queueIndex + 1 : Math.max(0, queueIndex);
   const searchableUpcoming = useMemo(
-    () => selectUpcomingQueueItems({ queue, queueIndex, currentSong: player.currentSong }).map(({ song, position }) => ({
+    () => selectUpcomingQueueItems({ queue, queueIndex, currentSong: player.currentSong }).map(({ song, position }, idx) => ({
       song,
       position,
+      upcomingNumber: idx + 1,
       searchText: `${song.track || ''} ${song.artist || ''} ${song.album || ''}`.toLocaleLowerCase(),
     })),
     [queue, queueIndex, player.currentSong],
@@ -224,10 +225,13 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
           Next Up {searchableUpcoming.length > 0 && `(${searchableUpcoming.length})`}
         </div>
         {upcoming.length === 0 ? (
-          <div className="queue-empty">{query ? 'No matching tracks' : 'No upcoming tracks'}</div>
+          <div className="empty-state queue-empty" role="status">
+            <Music2 size={24} />
+            <h3>{query ? 'No matching tracks' : 'No upcoming tracks'}</h3>
+          </div>
         ) : (
           <div className="queue-list" ref={listRef}>
-            {upcoming.map(({ song, position: queuePosition }, index) => {
+            {upcoming.map(({ song, position: queuePosition, upcomingNumber }) => {
               return (
               <div
                 key={queueItemKey(song)}
@@ -256,7 +260,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
                     event.currentTarget.setPointerCapture(event.pointerId);
                   }} onPointerMove={moveDrag} onPointerUp={finishDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
                 ><GripVertical size={16} /></button>
-                <span className="queue-item__num">{index + 1}</span>
+                <span className="queue-item__num">{upcomingNumber}</span>
                 <div className="queue-item__info">
                   <span className="queue-item__title">{song.track}</span>
                   <span className="queue-item__artist">{song.artist}</span>

@@ -14,6 +14,8 @@ import {
   clearSkipPredictor,
   predictSkip,
   SKIP_MODEL_FEATURES,
+  skipFeatureVector,
+  trainSkipModel,
   buildSkipTrainingRows,
   MAP_PRIOR_WEIGHTS,
   trainMapPairwiseWeights,
@@ -188,4 +190,51 @@ test('skip predictor hook overrides the documented heuristic and training rows l
   assert.equal(rows[0].affinity, 1.25);
   assert.equal(rows[0].sourceType, 'search');
   assert.equal(rows[1].label, 0);
+});
+
+test('skipFeatureVector normalizes hourOfDay before scaling by 2pi (midnight -> cos 1, sin 0)', () => {
+  const midnight = skipFeatureVector({ hourOfDay: 0 });
+  same(midnight[4], 1);
+  same(midnight[5], 0);
+
+  const wrappedMidnight = skipFeatureVector({ hourOfDay: 24 });
+  same(wrappedMidnight[4], 1);
+  same(wrappedMidnight[5], 0);
+
+  const sixAm = skipFeatureVector({ hourOfDay: 6 });
+  same(sixAm[4], 0);
+  same(sixAm[5], 1);
+
+  const noon = skipFeatureVector({ hourOfDay: 12 });
+  same(noon[4], -1);
+  same(noon[5], 0);
+
+  const sixPm = skipFeatureVector({ hourOfDay: 18 });
+  same(sixPm[4], 0);
+  same(sixPm[5], -1);
+
+  const negativeHour = skipFeatureVector({ hourOfDay: -6 });
+  same(negativeHour[4], 0);
+  same(negativeHour[5], -1);
+
+  const invalidHour = skipFeatureVector({ hourOfDay: 'bad' });
+  same(invalidHour[4], 1);
+  same(invalidHour[5], 0);
+
+  const rows = [];
+  for (let i = 0; i < 40; i++) {
+    const isMidnight = i % 2 === 0;
+    rows.push({
+      affinity: 0.2,
+      steerScore: 0,
+      transitionPenalty: 0.2,
+      hourOfDay: isMidnight ? 0 : 12,
+      sourceType: 'dj',
+      positionInQueue: 1,
+      label: isMidnight ? 0 : 1,
+    });
+  }
+  const trained = trainSkipModel(rows, { minRows: 12, epochs: 80, lr: 0.25, lambda: 4.0 });
+  assert.equal(trained.trained, true);
+  assert.ok(trained.predict({ hourOfDay: 0, sourceType: 'dj' }) < trained.predict({ hourOfDay: 12, sourceType: 'dj' }));
 });
