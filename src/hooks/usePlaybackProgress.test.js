@@ -44,7 +44,7 @@ test('App hook receives zero render requests across 80 ticks while the progress 
   }
 });
 
-test('DJ intervals skip unchanged input and buffering-only progress updates', t => {
+test('DJ intervals skip unchanged input and buffering-only progress updates', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   const previous = internals.H;
@@ -59,6 +59,8 @@ test('DJ intervals skip unchanged input and buffering-only progress updates', t 
   try {
     useAdaptiveDjMode(player, [song], [], []);
     effects.forEach(effect => { const result = effect(); if (typeof result === 'function') cleanup.push(result); });
+    // Fusion plans outro/tail DJ mixes even below skip threshold, so wait for the initial async pass to settle.
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(predictions, 1);
     t.mock.timers.tick(9000);
     assert.equal(predictions, 1);
