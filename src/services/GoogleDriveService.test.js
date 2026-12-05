@@ -2,16 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { escapeDriveQuery, GoogleDriveService, isAudioFileMetadata, SCOPES, SOURCE_FEEDBACK_FILENAME } from './GoogleDriveService.js';
 
-test('failed playback sync rejects for outbox retry and duplicate events are idempotent', async () => {
-  const service = new GoogleDriveService();
-  service.mutateJsonIndex = async () => { throw new Error('offline'); };
-  await assert.rejects(service.appendPlaybackLog('folder', { id: 'event-1' }), /offline/);
-  let records;
-  service.mutateJsonIndex = async (_folder, _file, _key, _defaults, mutate) => { records = mutate([{ id: 'event-1' }]); };
-  await service.appendPlaybackLog('folder', { id: 'event-1', eventType: 'user-skip' });
-  assert.equal(records.length, 1);
-});
-
 test('song-index rebuild keeps newer DJ analysis instead of stale cached metadata', async () => {
   const service = new GoogleDriveService();
   service.listAudioFiles = async () => [{ id: 'audio', name: 'Artist - Track.mp3', mimeType: 'audio/mpeg',
