@@ -98,7 +98,7 @@ Events are grouped into sessions by `sessionId`, or by a gap of more than 20 min
 | `interests` (up to 4) | clusters of songs with net positive evidence (positive − 0.5 × negative) | several tastes without blending them |
 | `negativeVector` | vectors of skipped songs | "sounds like what you skip" |
 | `recentVector` | the last session's non-skipped songs, later ones weighted more | "keep the current vibe" |
-| `contextVectors` | per time bucket | built, shown on the Taste Passport only; **never used to pick songs** (F15) |
+| `contextVectors` | per time bucket | used in candidate search and taste affinity for the active time bucket (F15) |
 | `sequenceWeight` | 2^(−hours since last session / 6) (`SEQUENCE_HALF_LIFE`) | how much "current vibe" counts |
 | `lastPlayedAtByKey` | last time each song was `played` | recency penalty |
 | `lastSkippedAtByKey` | last time each song was `skipped` (line 281) | recency penalty (flat, F5) |
@@ -161,6 +161,8 @@ Events are grouped into sessions by `sessionId`, or by a gap of more than 20 min
 (`contextualRecommendationService.js` line 447)
 
 ```
+contextShare = 0.25 × bucketSessions / (bucketSessions + 6)
+tasteAffinity = (1 − contextShare) × baseTaste + contextShare × contextFit
 tasteWeight = 0.52 + 0.30 × (1 − sequenceWeight)
 
 score = tasteAffinity     × tasteWeight            // cosine to best-fitting interest (or long-term vector)
@@ -177,6 +179,8 @@ score = tasteAffinity     × tasteWeight            // cosine to best-fitting in
 
 - The old flat 7-day skip penalty (0.30) is gone. Skips now enter through `memoryPenalty` (§4).
 - Cooldown exclusion applies only to app picks (`appPick` default true).
+- The bucket vector is itself shrunk toward long-term taste. It is also a Stage 1 candidate-search query (weight 0.55). Personal-ranker training and evaluation use the same feature with a five-session prior.
+- Selection keeps one version per work, and app picks exclude works started in the last 3 hours when their songs are available to the ranker.
 - Selection is greedy with an artist penalty of 0.11 per song already picked by that artist (max 0.2), using per-artist sorted queues.
 
 Scale: cosine terms run −1…1, so taste can add up to about ±0.8. Like +0.22, popularity at most +0.14, recent play −0.26, memory penalty up to −0.6.
@@ -193,7 +197,7 @@ Scale: cosine terms run −1…1, so taste can add up to about ±0.8. Like +0.22
 
 `buildUpNextRecommendations` (`contextualRecommendationService.js` ~696):
 
-1. **Exclude** the current song, songs started in the last 3 h (`recentlyStartedKeys`, from the event log, plus the in-page `recentlyPlayedKeys`), and your manual queue.
+1. **Exclude** the current song, songs started in the last 3 h (`recentlyStartedKeys`, from the event log, plus the in-page `recentlyPlayedKeys`), and your manual queue. Versions of the current song and recently started songs are also excluded.
 2. **Candidate pool:** the whole library, scored with the cheap contextual score, top 300 (`UP_NEXT_POOL_SIZE`, line 694). This replaces the old "first 80 in library order" (F4, fixed).
 3. Build the taste profile (§3) in the same vector space as the current song.
 4. Score the pool with `rankContextualSongs` (§5), `limit` 300.
@@ -305,8 +309,8 @@ Severity: **H** = visibly wrong picks now; **M** = weakens memory; **L** = clean
 | F11 | M | Songs with no vector are invisible to "sounds like" terms; Up Next mixes two scales | **Still open** | §3.3, §6 step 5 |
 | F12 | M | Only 2.7 % of songs have DJ analysis, so DJ "mixability" is mostly 0 | **Still open** | `transitionPairScore`. Full-library backfill: **not verified** whether run |
 | F13 | M | Two weight tables can disagree about the same event | **Partly fixed** | The app-pick start is 0 in both (§8). The track record and `outcomeWeight` still differ for skips |
-| F14 | L | Same song in another language or version counts as separate songs | **Still open** | `songKey` |
-| F15 | L | `contextVectors` are built but only shown, never used for picking | **Still open** | §3.3 |
+| F14 | L | Same song in another language or version counts as separate songs | **Partly fixed** | Selection uses `workKey` in contextual ranking, Up Next and finite Explore mixes. DJ set director and infinite mixes are not covered; different primary artists remain separate. Storage still uses `songKey`. |
+| F15 | L | `contextVectors` are built but only shown, never used for picking | **Fixed (already used)** | Active bucket affects taste affinity and Stage 1 candidate search; personal ranker uses it in training and evaluation (§5). |
 | F16 | L | Skip model code is never called | **Still open** | `behaviourLearning.js`, §8 |
 | F17 | L | Why the DJ skip probability passes 0.62 for almost every song is unexplained | **Not verified** | §7.1 |
 | F18 | M | The DJ logs `dj-transition` (not `playback-complete`) when it fades out near the end, so songs got no completion credit | **Fixed** | `isCompletion` in `listeningMemory.js`: `dj-transition` at ≥ 80 % counts as a completion in memory, `outcomeWeight` and `addEventToTrack` |
@@ -323,6 +327,8 @@ Severity: **H** = visibly wrong picks now; **M** = weakens memory; **L** = clean
 ---
 
 ## 12. Changelog
+
+- **2026-12-06.** Added selection-time work identity and version filtering (F14); corrected time-bucket vector usage (F15).
 
 - **2026-12-06.** Added decaying suggestion exposure memory, surface deduplication, app-pick scoring and explanations (F8).
 

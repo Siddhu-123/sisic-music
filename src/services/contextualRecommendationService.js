@@ -1,3 +1,4 @@
+import { workKey } from './songIdentity.js';
 import { getSongKey } from '../songIdentity.js';
 import {
   cosineSimilarity,
@@ -787,6 +788,15 @@ export function rankContextualSongs(songs = [], options = {}) {
     memory,
   };
 
+  const recentWorkKeys = new Set();
+  if (appPick) {
+    const recentKeys = recentlyStartedKeys(options.playbackEvents || profile?.playbackEvents || [], { now });
+    for (const song of songs) {
+      if (recentKeys.has(song?.songKey || getSongKey(song))) recentWorkKeys.add(workKey(song));
+    }
+    if (options.currentSong) recentWorkKeys.add(workKey(options.currentSong));
+  }
+
   const scored = candidatePool
     .map(song => {
       const extracted = extractContextualCandidateFeatures(song, featCtx);
@@ -800,13 +810,14 @@ export function rankContextualSongs(songs = [], options = {}) {
       return {
         song,
         key: extracted.key,
+        work: workKey(song),
         artist: String(song.artist || '').trim().toLowerCase(),
         score,
         steerScore: extracted.steerScore,
         plays: extracted.plays,
       };
     })
-    .filter(item => item.key && !excluded.has(item.key)
+    .filter(item => item.key && !excluded.has(item.key) && !recentWorkKeys.has(item.work)
       // A cooldown only ever stops app picks; it expires on its own after six hours.
       && !(appPick && memory && isCoolingDown(memory, item.key, now)));
 
@@ -815,6 +826,7 @@ export function rankContextualSongs(songs = [], options = {}) {
   if (limit === 0 || scored.length === 0) return selected;
 
   const artistCounts = new Map();
+  const selectedWorks = new Set();
   // The artist penalty is the same for every song of one artist at any step, so only each
   // artist's best remaining song can win: keep one sorted queue per artist and compare the heads.
   const queues = new Map();
@@ -838,6 +850,7 @@ export function rankContextualSongs(songs = [], options = {}) {
     let bestAdjustedScore = -Infinity;
     let bestQueue = null;
     for (const queue of heads) {
+      while (queue.position < queue.length && selectedWorks.has(queue[queue.position].work)) queue.position++;
       if (queue.position >= queue.length) continue;
       const item = queue[queue.position];
       const adjustedScore = item.score - penaltyFor(item.artist);
@@ -858,6 +871,7 @@ export function rankContextualSongs(songs = [], options = {}) {
     }
     if (!best) break;
     bestQueue.position += 1;
+    selectedWorks.add(best.work);
     artistCounts.set(best.artist, (artistCounts.get(best.artist) || 0) + 1);
     selected.push({
       ...best.song,
@@ -1034,6 +1048,10 @@ export async function buildUpNextRecommendations({
   const recentKeys = recentlyStartedKeys(playbackEvents, { now });
   for (const key of recentlyPlayedKeys || []) recentKeys.add(key);
   recentKeys.add(currentKey);
+  const recentWorks = new Set([workKey(currentSong)]);
+  for (const song of librarySongs) {
+    if (song && recentKeys.has(song.songKey || getSongKey(song))) recentWorks.add(workKey(song));
+  }
   const memory = memoryOption || buildListeningMemory(playbackEvents, { now });
   const manualKeys = new Set((manualQueue || []).map(s => s?.songKey || getSongKey(s)).filter(Boolean));
 
@@ -1045,7 +1063,7 @@ export async function buildUpNextRecommendations({
     if (!song) continue;
     const key = song.songKey || getSongKey(song);
     if (!key || seenCandidateKeys.has(key)) continue;
-    if (recentKeys.has(key) || manualKeys.has(key)) continue;
+    if (recentKeys.has(key) || recentWorks.has(workKey(song)) || manualKeys.has(key)) continue;
     if (song.isDeleted || song.isDuplicate) continue;
 
     // Filter to playable songs if streamable tracks exist

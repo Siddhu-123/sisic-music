@@ -134,7 +134,7 @@ test('contextual ranking penalizes skipped and recently played songs while diver
     playbackEvent('b', 'playback-start', 200 * 1000),
     playbackEvent('b', 'user-skip', 220 * 1000, { positionSeconds: 8 }),
   ], { now: baseTime + 10 * 60 * 1000 });
-  const ranked = rankContextualSongs(songs, { profile, now: baseTime + 10 * 60 * 1000, limit: 4 });
+  const ranked = rankContextualSongs(songs, { profile, now: baseTime + 10 * 60 * 1000, limit: 4, appPick: false });
 
   assert.ok(ranked.findIndex(song => song.songKey === 'b') > ranked.findIndex(song => song.songKey === 'c'));
   assert.equal(ranked[0].songKey, 'd');
@@ -655,8 +655,8 @@ test('stale sessions fade and recently skipped songs are penalised', () => {
   const stale = buildContextualTasteProfile(songs, events, { now: baseTime + 3 * 24 * 60 * 60 * 1000 });
   assert.ok(fresh.sequenceWeight > 0.9);
   assert.ok(stale.sequenceWeight < 0.01);
-  const [skipped] = rankContextualSongs(songs, { profile: fresh, now: baseTime + 300_000, excludeSongKeys: ['played'] });
-  const [unskipped] = rankContextualSongs([{ ...songs[1], songKey: 'other' }], { profile: fresh, now: baseTime + 300_000 });
+  const [skipped] = rankContextualSongs(songs, { profile: fresh, now: baseTime + 300_000, excludeSongKeys: ['played'], appPick: false });
+  const [unskipped] = rankContextualSongs([{ ...songs[1], songKey: 'other' }], { profile: fresh, now: baseTime + 300_000, appPick: false });
   assert.ok(skipped.recommendationScore < unskipped.recommendationScore);
 });
 
@@ -784,4 +784,43 @@ test('rankContextualSongs greedy artist-diverse selection matches the reference 
   });
   const byKey = new Map(ranked.map(song => [song.songKey, song]));
   assert.deepEqual(adjustedOf(ranked), adjustedOf(expected.map(key => byKey.get(key))));
+});
+
+test('work selection removes versions and respects recent app starts', () => {
+  const songs = [
+    { songKey: 'a', track: 'Kesariya', artist: 'Arijit Singh' },
+    { songKey: 'b', track: 'Kesariya (From Brahmastra)', artist: 'Arijit Singh' },
+    { songKey: 'c', track: 'Kesariya - Tamil', artist: 'Arijit Singh' },
+    { songKey: 'd', track: 'Kesariya', artist: 'Another Artist' },
+    { songKey: 'e', track: 'Other', artist: 'Arijit Singh' },
+  ];
+  const events = [playbackEvent('a', 'playback-start', 0)];
+  assert.deepEqual(rankContextualSongs(songs, { now: baseTime + 1000, playbackEvents: events }).map(s => s.songKey), ['d', 'e']);
+  assert.equal(rankContextualSongs(songs, { now: baseTime + 1000, playbackEvents: events, appPick: false }).filter(s => ['a', 'b', 'c'].includes(s.songKey)).length, 1);
+  assert.equal(rankContextualSongs(songs, { now: baseTime + 4 * 3600000, playbackEvents: events }).filter(s => ['a', 'b', 'c'].includes(s.songKey)).length, 1);
+  assert.deepEqual(rankContextualSongs(songs, { currentSong: songs[0] }).map(s => s.songKey), ['d', 'e']);
+});
+
+test('Up Next excludes current and recently started works', async () => {
+  const songs = [
+    { songKey: 'a', track: 'Kesariya', artist: 'Arijit Singh' },
+    { songKey: 'b', track: 'Kesariya - Tamil', artist: 'Arijit Singh' },
+    { songKey: 'c', track: 'Other', artist: 'Artist' },
+    { songKey: 'd', track: 'Other (Lofi)', artist: 'Artist' },
+    { songKey: 'e', track: 'Fresh', artist: 'Artist' },
+  ];
+  const result = await buildUpNextRecommendations({ currentSong: songs[0], librarySongs: songs, playbackEvents: [playbackEvent('c', 'playback-start', 0)], now: baseTime + 1000 });
+  assert.deepEqual(result.map(s => s.songKey), ['e']);
+});
+
+test('time bucket vector changes contextual ranking', () => {
+  const songs = [
+    { songKey: 'a', track: 'A', artist: 'A', vector: basis(0) },
+    { songKey: 'b', track: 'B', artist: 'B', vector: basis(1) },
+  ];
+  const profile = { vector: basis(0), sequenceWeight: 0, contextVectors: { evening: { vector: basis(1), sessions: 600 } } };
+  const plain = rankContextualSongs(songs, { profile, appPick: false });
+  const contextual = rankContextualSongs(songs, { profile, currentContext: { timeBucket: 'evening' }, appPick: false });
+  assert.ok(contextual.find(s => s.songKey === 'b').recommendationScore > plain.find(s => s.songKey === 'b').recommendationScore);
+  assert.ok(contextual.find(s => s.songKey === 'a').recommendationScore < plain.find(s => s.songKey === 'a').recommendationScore);
 });

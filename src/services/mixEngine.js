@@ -1,3 +1,4 @@
+import { workKey } from './songIdentity.js';
 // ExploreView does not load Gemma rows yet; collections are exposed through buildExploreMixes options.
 import { computeAffinities, createSessionSteer, outcomeWeight, pairTransitionStats, pickWithExploration, transitionPenalty } from './behaviourLearning.js';
 import { orderForFlow, nextFlowPick, transitionCost } from './flowPath.js';
@@ -75,7 +76,13 @@ const flowOptions = (ctx, extra = {}) => {
   };
 };
 const orderSongs = (songs, ctx, opts = {}) => {
-  const items = songs.map(song => flowItem(ctx, song)).filter(Boolean);
+  const works = new Set();
+  const items = songs.filter(song => {
+    const key = workKey(song);
+    if (works.has(key)) return false;
+    works.add(key);
+    return true;
+  }).map(song => flowItem(ctx, song)).filter(Boolean);
   if (!items.length) return [];
   const result = orderForFlow(items, flowOptions(ctx, opts));
   const byId = new Map(items.map(item => [item.id, item.song]));

@@ -121,3 +121,13 @@ test('flow items keep missing energy as null instead of 0', () => {
   assert.equal(flowItem(ctx, { songKey: 'e1', energy: 0 }).energy, 0);
   assert.equal(flowItem(ctx, { songKey: 'e1', energy: 0.7 }).energy, 0.7);
 });
+
+test('generated finite mixes contain one version of each work', () => {
+  const ctx = fixture(3);
+  const version = { ...ctx.songs[0], songKey: 'version', track: `${ctx.songs[0].track} (Remix)` };
+  ctx.songs.push(version);
+  ctx.gemmaVectors.set(version.songKey, ctx.gemmaVectors.get(ctx.songs[0].songKey));
+  for (const songs of [buildDevilMix(ctx), buildTextMix([1, 0, 0], ctx), ...buildDailyMixes(ctx).map(mix => mix.songs)]) {
+    assert.ok(songs.filter(s => s.songKey === version.songKey || s.songKey === ctx.songs[0].songKey).length <= 1);
+  }
+});
