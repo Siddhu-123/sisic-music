@@ -15,6 +15,7 @@ import {
   tempoMatch,
 } from './djBeatMath.js';
 import { cosineSimilarity, getSongEmbedding } from './tasteEmbeddingService.js';
+import { buildListeningMemory } from './listeningMemory.js';
 
 export const DJ_METADATA_VERSION = 2;
 export const DJ_SKIP_HORIZON_SECONDS = 18;
@@ -103,7 +104,10 @@ export function buildSkipObservations(events = []) {
     if (!observation) continue; // Legacy skips without a start cannot supply a denominator.
     observation.position = Math.max(observation.position, position);
     if (event.eventType === 'playback-seek') observation.sought = true;
-    if (event.eventType === SKIP_EVENT || event.eventType === 'playback-complete') {
+    const duration = Math.max(0, Number(event.durationSeconds) || 0);
+    // A DJ crossfade out of a song that had nearly played through is a completion, not censored data.
+    const djCompletion = event.eventType === 'dj-transition' && duration > 0 && position / duration >= 0.8;
+    if (event.eventType === SKIP_EVENT || event.eventType === 'playback-complete' || djCompletion) {
       observation.skipped = event.eventType === SKIP_EVENT;
       observation.complete = !observation.skipped;
       observation.skipPosition = position;
@@ -257,15 +261,18 @@ function styleSimilarity(source, candidate) {
   }
 }
 
-export function rankDjCandidates({ source, songs = [], similarityFor = styleSimilarity, playbackEvents = [], likedSongKeys = [], transitionScores = new Map(), history = {}, positionSeconds, now = Date.now(), currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent) } = {}) {
+export function rankDjCandidates({ source, songs = [], similarityFor = styleSimilarity, playbackEvents = [], likedSongKeys = [], transitionScores = new Map(), history = {}, positionSeconds, now = Date.now(), listeningMemory, currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent) } = {}) {
   const sourceKey = keyOf(source);
   const profile = buildContextualTasteProfile(songs, playbackEvents, { now, currentContext, likedSongKeys });
+  const memory = listeningMemory || buildListeningMemory(playbackEvents, { now });
   const contextual = rankContextualSongs(songs.filter(song => song.driveFileId), {
     profile,
     likedSongKeys,
     excludeSongKeys: [sourceKey, ...(history.candidateKeys || [])],
     now,
     limit: 60,
+    listeningMemory: memory,
+    appPick: true,
   });
   return contextual.map((song, index) => {
     const transition = transitionScores.get(transitionCacheKey(source, song, positionSeconds)) || scoreDjTransition(source, song, positionSeconds, { similarity: similarityFor(source, song) });

@@ -33,7 +33,10 @@ test('outcome weights cover skip thresholds and engagement events', () => {
   assert.equal(outcomeWeight(event('playback-replay')), WEIGHTS.replay);
   assert.equal(outcomeWeight(event('song-like')), WEIGHTS.like);
   assert.equal(outcomeWeight(event('song-unlike')), WEIGHTS.unlike);
-  assert.equal(outcomeWeight(event('playback-start', { sourceType: 'search' })), 0.8);
+  // Only a start the user picked counts as a search play; DJ, autoplay and radio starts say nothing about taste.
+  assert.equal(outcomeWeight(event('playback-start', { sourceType: 'search', pickedBy: 'user' })), 0.8);
+  assert.equal(outcomeWeight(event('playback-start', { sourceType: 'search', pickedBy: 'dj' })), 0);
+  assert.equal(outcomeWeight(event('playback-start', { sourceType: 'search' })), 0);
   assert.equal(outcomeWeight(event('playback-start', { sourceType: 'queue' })), 0);
   assert.equal(outcomeWeight(event('unknown')), 0);
 });

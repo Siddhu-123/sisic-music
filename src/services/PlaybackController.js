@@ -16,7 +16,9 @@ const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).sli
 const SESSION_TIMEOUT_MS = 20 * 60 * 1000;
 const REPLAY_WINDOW_MS = 10 * 60 * 1000;
 const IMPRESSION_WINDOW_MS = 60 * 1000;
-const SOURCE_TYPES = new Set(['mix', 'playlist', 'search', 'autoplay', 'library', 'queue', '']);
+const SOURCE_TYPES = new Set(['mix', 'playlist', 'search', 'autoplay', 'library', 'queue', 'dj', 'radio', '']);
+const PICKERS = new Set(['user', 'context', 'autoplay', 'dj', 'radio']);
+const withPicker = (song, pickedBy) => ({ ...song, _pickedBy: pickedBy });
 const cleanSong = song => {
   const result = { ...song };
   for (const key of ['localFile', 'blob', 'isDownloaded', 'isCached', 'hasBlob', 'cacheSizeBytes', 'cachedAt']) delete result[key];
@@ -251,7 +253,7 @@ export class PlaybackController {
       queueRevision: this.state.queueRevision + 1,
     });
     if (currentKey !== targetKey || !this.loadedSong) {
-      this.select(index, { autoplay: Boolean(snapshot.desiredPlaying) });
+      this.select(index, { autoplay: Boolean(snapshot.desiredPlaying), startedBy: 'restore' });
     } else {
       this.preloadNext();
       this.persist();
@@ -286,7 +288,10 @@ export class PlaybackController {
       positionSeconds: this.audio?.currentTime || 0, durationSeconds: this.audio?.duration || 0,
       userInitiated: false, expectedFullPlay: false,
       sourceType: SOURCE_TYPES.has(song?._playbackSourceType) ? song._playbackSourceType : SOURCE_TYPES.has(this.state.sourceType) ? this.state.sourceType : '',
-      sourceId: song?._playbackSourceId || this.state.sourceId || '', queueId: this.state.queueId, sessionId, ...detail,
+      sourceId: song?._playbackSourceId || this.state.sourceId || '', queueId: this.state.queueId, sessionId,
+      pickedBy: PICKERS.has(song?._pickedBy) ? song._pickedBy : 'context',
+      ...(eventType === 'playback-start' ? { startedBy: this.startedBy || 'user-pick' } : {}),
+      ...detail,
     };
     this.update({ playbackEvent, playbackEventQueue: [...(this.state.playbackEventQueue || []), playbackEvent].slice(-100),
       sessionId, lastEventAt: now, lastPlaybackAt: ['playback-start', 'playback-complete', 'playback-pause', 'user-prev'].includes(eventType) ? now : this.state.lastPlaybackAt,
@@ -384,8 +389,9 @@ export class PlaybackController {
     this.finishFade();
     if (!keepAudio) this.audio?.clear();
   }
-  select(index, { autoplay = true, keepAudio = false, resetPosition = true, autoLoad = true } = {}) {
+  select(index, { autoplay = true, keepAudio = false, resetPosition = true, autoLoad = true, startedBy = 'user-pick' } = {}) {
     if (!Number.isInteger(index) || !this.state.queue[index]) return false;
+    this.startedBy = startedBy;
     this.voice?.cancel?.();
     this.invalidateSelection({ keepAudio });
     this.desiredPlaying = autoplay;
@@ -766,7 +772,7 @@ export class PlaybackController {
         const song = this.state.queue[index];
         if (index >= 0 && sameSource(song, this.preloaded) && (!djDue || keyOf(song) === keyOf(this.djPlan.candidate))) {
           this.event(djDue ? 'dj-transition' : 'playback-complete', this.state.currentSong, { expectedFullPlay: !djDue, message: djDue ? 'Adaptive DJ crossfaded before a predicted skip.' : 'Crossfaded into the next track.' });
-          this.select(index, { keepAudio: true, autoLoad: false });
+          this.select(index, { keepAudio: true, autoLoad: false, startedBy: djDue ? 'dj' : 'auto-advance' });
           this.transitioning = true;
           this.loadAndPlay(song, { crossfade: requestedFade, ...(djDue ? { mix: this.djPlan } : (isSynced ? { mix: this.djPlan } : {})) });
         }
@@ -797,7 +803,7 @@ export class PlaybackController {
     if (this.loading) return;
     const song = this.state.queue[this.state.queueIndex];
     if (!this.loadedSong || this.audio.error || !this.audio.getAttribute('src')) {
-      if (song) this.select(this.state.queueIndex);
+      if (song) this.select(this.state.queueIndex, { startedBy: 'restore' });
       return;
     }
     const request = this.sequence;
@@ -847,7 +853,8 @@ export class PlaybackController {
       this.event('user-skip', undefined, { userInitiated: true, message: reason });
     }
     if (index === this.state.queueIndex && reason === 'ended') { this.audio.seek(0); this.play(); return true; }
-    return this.select(index);
+    const startedBy = reason.startsWith('user') ? 'user-next' : reason === 'error' ? 'error-skip' : 'auto-advance';
+    return this.select(index, { startedBy });
   };
   playPrev = () => {
     if (!this.state.queue.length) return false;
@@ -859,7 +866,7 @@ export class PlaybackController {
       const index = (raw + queue.length) % queue.length;
       if (playable(queue[index]) && !this.failed.has(keyOf(queue[index]))) {
         this.event('user-prev', undefined, { userInitiated: true });
-        return this.select(index);
+        return this.select(index, { startedBy: 'user-prev' });
       }
     }
     this.seek(0);
@@ -876,7 +883,7 @@ export class PlaybackController {
     const unplayedManual = preserveManual
       ? (this.state.manualQueue || []).filter(item => keyOf(item) !== selectedKey).map(cleanSong)
       : [];
-    const manualQueue = unplayedManual;
+    const manualQueue = unplayedManual.map(song => withPicker(song, 'user'));
 
     this.failed.clear(); this.played.clear(); this.originalQueue = [];
     let queue;
@@ -885,13 +892,13 @@ export class PlaybackController {
     if (isSearch) {
       // ONLY the selected track starts; the rest of that search batch must not enter the queue.
       // Preserved manual queue has priority immediately after selected track.
-      queue = dedupeQueue([cleanSong(selectedSong), ...manualQueue]);
+      queue = dedupeQueue([withPicker(cleanSong(selectedSong), 'user'), ...manualQueue]);
       index = 0;
     } else {
       // Explicit playlist/album context:
-      const rawQueue = dedupeQueue(songs).map(cleanSong);
+      const rawQueue = dedupeQueue(songs).map(song => withPicker(cleanSong(song), 'context'));
       const startInRaw = Math.max(0, rawQueue.findIndex(s => keyOf(s) === selectedKey));
-      const head = rawQueue[startInRaw] || cleanSong(selectedSong);
+      const head = withPicker(rawQueue[startInRaw] || cleanSong(selectedSong), 'user');
       let contextUpcoming;
 
       if (this.state.shuffleMode === 'shuffle') {
@@ -937,7 +944,7 @@ export class PlaybackController {
       const key = keyOf(song);
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      additions.push({ ...cleanSong(song), _playbackSourceType: 'mix', _playbackSourceId: 'infinite-radio' });
+      additions.push({ ...cleanSong(song), _playbackSourceType: 'radio', _playbackSourceId: 'infinite-radio', _pickedBy: 'radio' });
     }
     if (!additions.length) return false;
     this.update({ queue: [...queue, ...additions], queueRevision: this.state.queueRevision + 1 });
@@ -956,7 +963,7 @@ export class PlaybackController {
   }
   enqueueNext = song => {
     if (!keyOf(song)) return false;
-    const cleaned = cleanSong(song);
+    const cleaned = withPicker(cleanSong(song), 'user');
     const key = keyOf(cleaned);
     if (!this.state.queue.length) {
       this.update({ manualQueue: [cleaned] });
@@ -976,7 +983,7 @@ export class PlaybackController {
   };
   addToQueue = song => {
     if (!keyOf(song)) return false;
-    const cleaned = cleanSong(song);
+    const cleaned = withPicker(cleanSong(song), 'user');
     const key = keyOf(cleaned);
     if (!this.state.queue.length) {
       this.update({ manualQueue: [cleaned] });
@@ -1033,7 +1040,12 @@ export class PlaybackController {
   playQueueItem = index => {
     if (index === this.state.queueIndex && this.loadedSong) { this.togglePlay(); return true; }
     this.failed.delete(keyOf(this.state.queue[index]));
-    return this.select(index);
+    const tapped = this.state.queue[index];
+    if (tapped && tapped._pickedBy !== 'user') {
+      const queue = this.state.queue.map((song, i) => (i === index ? withPicker(song, 'user') : song));
+      this.update({ queue });
+    }
+    return this.select(index, { startedBy: 'user-pick' });
   };
   clearQueue = () => {
     this.stop(); this.cancelPreload(); this.originalQueue = []; this.failed.clear(); this.played.clear();
@@ -1076,7 +1088,7 @@ export class PlaybackController {
       });
 
       // Append cleanRecs to queue (after any manual queue and context tracks)
-      const newQueue = [...this.state.queue, ...cleanRecs.map(song => ({ ...song, _playbackSourceType: 'autoplay', _playbackSourceId: songKey }))];
+      const newQueue = [...this.state.queue, ...cleanRecs.map(song => ({ ...song, _playbackSourceType: 'autoplay', _playbackSourceId: songKey, _pickedBy: 'autoplay' }))];
       this.update({ queue: newQueue, queueRevision: this.state.queueRevision + 1 });
       this.preloadNext();
       this.persist();
@@ -1153,7 +1165,7 @@ export class PlaybackController {
   };
   planDjTransition = plan => {
     const source = this.state.currentSong;
-    const candidate = plan?.candidate && cleanSong(plan.candidate);
+    const candidate = plan?.candidate && { ...cleanSong(plan.candidate), _playbackSourceType: 'dj', _playbackSourceId: plan.sourceSongKey || keyOf(this.state.currentSong), _pickedBy: 'dj' };
     if (!this.state.djModeEnabled || !source || !candidate || keyOf(source) === keyOf(candidate) || !this.desiredPlaying
       || this.state.repeatMode === 'one' || this.state.sleepTimer?.mode === 'track' || !playable(candidate)
       || (plan.sourceSongKey && plan.sourceSongKey !== keyOf(source)) || this.loading || this.transitioning) return false;
