@@ -17,6 +17,15 @@ const num = value => (Number.isFinite(Number(value)) ? Number(value) : 0);
 
 export const isAppPick = pickedBy => APP_PICKERS.includes(pickedBy);
 
+// Who chose this play. Older events have no pickedBy; fall back to the other provenance fields they carry.
+export function resolvePicker(event = {}) {
+  if (event.pickedBy) return event.pickedBy;
+  if (event.startedBy === 'dj' || event.sourceType === 'dj') return 'dj';
+  if (event.sourceType === 'radio') return 'radio';
+  if (event.startedBy === 'user-pick') return 'user';
+  return null;
+}
+
 function position(event) {
   return Math.max(0, num(event.positionSeconds ?? event.currentTime));
 }
@@ -57,7 +66,7 @@ function emptyEntry() {
   return {
     skipScore: 0, rejectedRecently: false, lastSkipAt: null, lastUserPickAt: null, lastCompleteAt: null,
     penalty: 0, cooldownUntil: null, reasons: [],
-    _lastDecayAt: null, _earlyAppSkips: [], _skipCount: 0, _skipSeconds: 0,
+    _lastDecayAt: null, _earlyAppSkips: [], _skipCount: 0, _skipSeconds: 0, _lastForgiveSeq: -1,
   };
 }
 
@@ -79,31 +88,36 @@ export function buildListeningMemory(events = [], { now = Date.now() } = {}) {
 
   const entries = new Map();
   const lastStartPicker = new Map();
+  let seq = 0;
   for (const { event, time } of ordered) {
+    seq += 1;
     const key = event.songKey;
     let entry = entries.get(key);
     if (!entry) { entry = emptyEntry(); entries.set(key, entry); }
     const type = event.eventType;
     if (type === 'playback-start') {
-      lastStartPicker.set(key, event.pickedBy || 'context');
-      if (event.pickedBy === 'user') {
+      const picker = resolvePicker(event) || 'context';
+      lastStartPicker.set(key, picker);
+      if (picker === 'user') {
         decayTo(entry, time);
         entry.skipScore *= FORGIVENESS;
         entry.lastUserPickAt = time;
+        entry._lastForgiveSeq = seq;
       }
     } else if (type === 'user-skip') {
       decayTo(entry, time);
-      const appPick = isAppPick(event.pickedBy || lastStartPicker.get(key));
+      const appPick = isAppPick(resolvePicker(event) || lastStartPicker.get(key));
       const weight = skipWeight(event) * (appPick ? 1.25 : 1);
       entry.skipScore += weight;
       entry.lastSkipAt = time;
       entry._skipCount += 1;
       entry._skipSeconds += position(event);
-      if (appPick && position(event) < 60) entry._earlyAppSkips.push(time);
+      if (appPick && position(event) < 60) entry._earlyAppSkips.push({ time, seq });
     } else if (isCompletion(event)) {
       decayTo(entry, time);
       entry.skipScore *= FORGIVENESS;
       entry.lastCompleteAt = time;
+      entry._lastForgiveSeq = seq;
     } else if (type === 'song-like') {
       decayTo(entry, time);
       entry.skipScore *= FORGIVENESS;
@@ -113,13 +127,13 @@ export function buildListeningMemory(events = [], { now = Date.now() } = {}) {
   for (const entry of entries.values()) {
     decayTo(entry, current);
     entry.penalty = penaltyFromScore(entry.skipScore);
-    // Two early app-picked skips within 6 h of each other; the cooldown then runs 6 h from the latest skip.
+    // Two early app-picked skips within 6 h of each other; the cooldown runs 6 h from the latest of them
+    // (a later harmless skip must not restart it). A later completion or user pick ends it early.
     const lastEarly = entry._earlyAppSkips.at(-1) ?? null;
-    const recent = lastEarly === null ? [] : entry._earlyAppSkips.filter(time => lastEarly - time <= COOLDOWN_MS);
-    if (recent.length >= COOLDOWN_SKIPS && entry.lastSkipAt !== null) {
-      const until = entry.lastSkipAt + COOLDOWN_MS;
-      // A later completion or user pick of this song ends the cooldown early.
-      const forgiven = [entry.lastCompleteAt, entry.lastUserPickAt].some(at => at !== null && at > entry.lastSkipAt);
+    const recent = lastEarly === null ? [] : entry._earlyAppSkips.filter(skip => lastEarly.time - skip.time <= COOLDOWN_MS);
+    if (recent.length >= COOLDOWN_SKIPS) {
+      const until = lastEarly.time + COOLDOWN_MS;
+      const forgiven = entry._lastForgiveSeq > lastEarly.seq;
       if (until > current && !forgiven) entry.cooldownUntil = until;
     }
     entry.rejectedRecently = Boolean(entry.cooldownUntil) || entry.penalty >= 0.15;
@@ -129,7 +143,7 @@ export function buildListeningMemory(events = [], { now = Date.now() } = {}) {
       entry.reasons.push(`skipped ${entry._skipCount}× ${when} (avg ${Math.round(entry._skipSeconds / entry._skipCount)} s)`);
     }
     if (entry.cooldownUntil) entry.reasons.push(`cooling down until ${clock(entry.cooldownUntil)}`);
-    delete entry._lastDecayAt; delete entry._earlyAppSkips; delete entry._skipCount; delete entry._skipSeconds;
+    delete entry._lastDecayAt; delete entry._earlyAppSkips; delete entry._skipCount; delete entry._skipSeconds; delete entry._lastForgiveSeq;
   }
   return entries;
 }
