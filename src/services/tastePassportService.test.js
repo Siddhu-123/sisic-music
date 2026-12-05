@@ -6,6 +6,7 @@ import {
   binTasteVector,
   buildTastePassport,
   estimateListeningMinutes,
+  resolveListeningTime,
   parseTastePassport,
   scoreLibraryWithPassport,
   rankCoreArtists,
@@ -64,6 +65,38 @@ test('listening time ignores pause snapshots and merges local and external termi
   ];
   assert.equal(estimateListeningMinutes(events, external), 5);
   assert.equal(estimateListeningMinutes(undefined, undefined), null);
+  assert.equal(estimateListeningMinutes([{ eventType: 'playback-stream-error', positionSeconds: 0 }], []), null);
+});
+
+test('resolveListeningTime prefers real positions, falls back to completed plays estimate, and returns null when empty', () => {
+  const real = resolveListeningTime({
+    events: [{ eventType: 'playback-complete', sessionId: 's1', songKey: 'a', positionSeconds: 180 }],
+    songs: [{ songKey: 'a', playCount: 10, duration: 200 }],
+  });
+  assert.deepEqual(real, { minutes: 3, estimated: false });
+
+  // Events with 0s errors fall back to completed-play durations from songs
+  const fromSongs = resolveListeningTime({
+    events: [{ eventType: 'playback-stream-error', songKey: 'a', positionSeconds: 0 }],
+    songs: [
+      { songKey: 'a', playCount: 2, duration: 150 },
+      { songKey: 'b', playCount: 1, duration: 180 },
+    ],
+  });
+  assert.deepEqual(fromSongs, { minutes: 8, estimated: true });
+
+  // Compacted playback-complete events without positionSeconds use duration estimate and never return 0m
+  const fromUnpositionedEvents = resolveListeningTime({
+    events: [{ eventType: 'playback-complete', songKey: 'c' }],
+    songs: [{ songKey: 'c', playCount: 0, duration: 20 }],
+  });
+  assert.deepEqual(fromUnpositionedEvents, { minutes: 1, estimated: true });
+
+  // No events and no plays returns null (rendered as dash)
+  assert.deepEqual(resolveListeningTime({ events: [], songs: [{ songKey: 'a', playCount: 0 }] }), {
+    minutes: null,
+    estimated: false,
+  });
 });
 
 function audioVector(group, seed) {

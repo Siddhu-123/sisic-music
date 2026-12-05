@@ -6,7 +6,7 @@ import {
   buildTastePassport,
   parseTastePassport,
   scoreLibraryWithPassport,
-  estimateListeningMinutes,
+  resolveListeningTime,
   rankCoreArtists,
   signedTasteBarHeight,
   TASTE_PASSPORT_MAX_BYTES,
@@ -109,10 +109,12 @@ export function TasteProfileModal({
     return map;
   })();
 
-  const eventListeningMinutes = estimateListeningMinutes(playbackEvents, externalHistoryPack?.events);
-  const listeningMinutes = eventListeningMinutes ?? (typeof metrics.estimatedListeningMinutes === 'number' && Number.isFinite(metrics.estimatedListeningMinutes)
-    ? metrics.estimatedListeningMinutes
-    : null);
+  const listeningTime = resolveListeningTime({
+    events: playbackEvents,
+    externalEvents: externalHistoryPack?.events,
+    songs,
+    fallbackMinutes: metrics.estimatedListeningMinutes,
+  });
 
   if (!isOpen) return null;
 
@@ -259,8 +261,17 @@ export function TasteProfileModal({
               </div>
               <div className="metric-text-group">
                 <span className="metric-card-label">Listening Time</span>
-                <div className="metric-card-val">{Number.isFinite(listeningMinutes) ? `${listeningMinutes.toLocaleString()}m` : '—'}</div>
-                <span className="metric-card-sub">Total listening time</span>
+                <div className="metric-card-val">{Number.isFinite(listeningTime.minutes) ? `${listeningTime.minutes.toLocaleString()}m` : '—'}</div>
+                <span
+                  className="metric-card-sub"
+                  title={listeningTime.estimated ? 'Estimated from completed play counts and track durations (position logs unavailable)' : undefined}
+                >
+                  {listeningTime.minutes === null
+                    ? 'No listening time recorded'
+                    : listeningTime.estimated
+                      ? 'Estimated from completed plays'
+                      : 'Total listening time'}
+                </span>
               </div>
             </div>
             <div className="metric-mini-wave" aria-hidden="true">
@@ -358,13 +369,25 @@ export function TasteProfileModal({
               </div>
             </div>
             <ul className="interest-list">
-              {primary.interests.map(interest => (
-                <li key={interest.label} className="interest-row">
-                  <span className="interest-label" title={interest.label}>{interest.label}</span>
-                  <span className="interest-track" aria-hidden="true"><span style={{ width: `${Math.max(4, Math.round(interest.weight * 100))}%` }} /></span>
-                  <span className="interest-pct">{Math.round(interest.weight * 100)}%</span>
-                </li>
-              ))}
+              {primary.interests.map(interest => {
+                const pct = interest?.weight != null && Number.isFinite(Number(interest.weight))
+                  ? Math.round(Number(interest.weight) * 100)
+                  : null;
+                return (
+                  <li key={interest.label} className="interest-row">
+                    <span className="interest-label" title={interest.label}>{interest.label}</span>
+                    <span className="interest-track" aria-hidden="true">
+                      {pct !== null && <span style={{ width: `${Math.max(4, pct)}%` }} />}
+                    </span>
+                    <span
+                      className="interest-pct"
+                      title={pct !== null ? `${pct}% of your listening taste` : 'Share of listening unavailable'}
+                    >
+                      {pct !== null ? `${pct}%` : '—'}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
             {currentBucketEntry && (
               <p className="interest-context">Right now ({currentBucket}) your taste is tuned from {currentBucketEntry.sessions} past {currentBucket} session{currentBucketEntry.sessions === 1 ? '' : 's'}.</p>

@@ -57,11 +57,11 @@ export function Turntable({
   isPlaying,
   isBraking = false,
   isBuffering = false,
-  progress,
-  duration,
-  rpm,
-  pitchModifier,
-  pitchRange,
+  progress = 0,
+  duration = 0,
+  rpm = 33,
+  pitchModifier = 1,
+  pitchRange = 0.08,
   queue = [],
   queueIndex = 0,
   onTogglePlay,
@@ -96,14 +96,19 @@ export function Turntable({
   const hasCurrentSong = Boolean(currentSong);
   const activeSongId = currentSong?.songKey || currentSong?.id || '';
   const lastSongIdRef = useRef(activeSongId);
+  const safeProgress = Number.isFinite(Number(progress)) ? Number(progress) : 0;
+  const safeDuration = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : 0;
+  const safeRpm = Number.isFinite(Number(rpm)) && Number(rpm) > 0 ? Number(rpm) : 33;
+  const safePitchModifier = Number.isFinite(Number(pitchModifier)) && Number(pitchModifier) > 0 ? Number(pitchModifier) : 1;
+  const safePitchRange = Number.isFinite(Number(pitchRange)) && Number(pitchRange) > 0 ? Number(pitchRange) : 0.08;
   const motorStateRef = useRef({
     hasCurrentSong,
     isPlaying,
     isBraking,
     isBuffering,
     dragMode: null,
-    rpm,
-    pitchModifier,
+    rpm: safeRpm,
+    pitchModifier: safePitchModifier,
   });
   const motorCallbacksRef = useRef({ onScratchVelocity, onScratchEnd });
   const [dragMode, setDragMode] = useState(null);
@@ -117,16 +122,17 @@ export function Turntable({
   const [recordSwapIndex, setRecordSwapIndex] = useState(null);
   const [recordOffset, setRecordOffset] = useState({ x: 0, y: 0 });
 
-  const displayedProgress = clamp(previewProgress ?? progress, 0, 100);
-  const completed = duration > 0 && displayedProgress >= 99.8 && !dragMode;
+  const displayedProgress = clamp(Number.isFinite(Number(previewProgress)) ? Number(previewProgress) : safeProgress, 0, 100);
+  const completed = safeDuration > 0 && displayedProgress >= 99.8 && !dragMode;
   const tonearmLifted = needleLifted || dragMode === 'tonearm' || dragMode === 'lifted' || completed;
   const tonearmAngle = dragMode === 'tonearm'
     ? (tonearmDragAngle ?? arm.angleForProgress(displayedProgress))
     : tonearmLifted
       ? arm.liftedAngle
       : arm.angleForProgress(releasedTonearmProgress ?? displayedProgress);
-  const pitchPercent = ((pitchModifier - 1) * 100).toFixed(1);
-  const rpmLabel = Number(rpm) === 33 ? '33⅓' : String(rpm);
+  const pitchDelta = (safePitchModifier - 1) * 100;
+  const pitchPercent = pitchDelta.toFixed(1);
+  const rpmLabel = safeRpm === 33 ? '33⅓' : String(safeRpm);
 
   const writeRecordRotation = useCallback(angle => {
     recordRotationRef.current = angle;
@@ -718,12 +724,12 @@ export function Turntable({
     isBuffering,
     hasCurrentSong,
     dragMode,
-    rpm,
-    pitchModifier,
+    rpm: safeRpm,
+    pitchModifier: safePitchModifier,
   }) > 0;
 
   const status = dragMode === 'record'
-    ? `Scratching · ${formatTime((displayedProgress / 100) * duration)}`
+    ? `Scratching · ${formatTime((displayedProgress / 100) * safeDuration)}`
     : dragMode === 'inertia'
       ? 'Platter settling · motor lock engaged'
       : dragMode === 'lifted'
@@ -738,7 +744,7 @@ export function Turntable({
               ? `Platter braking · ${rpmLabel} RPM`
               : !isPlaying
                 ? 'Paused · motor standby'
-                : `${rpmLabel} RPM · ${pitchPercent >= 0 ? '+' : ''}${pitchPercent}% pitch · direct drive`;
+                : `${rpmLabel} RPM · ${pitchDelta >= 0 ? '+' : ''}${pitchPercent}% pitch · direct drive`;
 
   return (
     <div className="turntable-shell">
@@ -768,7 +774,7 @@ export function Turntable({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(displayedProgress)}
-            aria-valuetext={formatTime((displayedProgress / 100) * duration)}
+            aria-valuetext={formatTime((displayedProgress / 100) * safeDuration)}
             onPointerDown={beginRecordPointer}
             onPointerMove={moveRecordPointer}
             onPointerUp={finishRecordPointer}
@@ -791,7 +797,7 @@ export function Turntable({
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(displayedProgress)}
-          aria-valuetext={formatTime((displayedProgress / 100) * duration)}
+          aria-valuetext={formatTime((displayedProgress / 100) * safeDuration)}
           onPointerDown={beginTonearmPointer}
           onPointerMove={moveTonearmPointer}
           onPointerUp={finishTonearmPointer}
@@ -815,22 +821,22 @@ export function Turntable({
       <div className="turntable__controls" role="group" aria-label="Turntable controls">
         <div className="turntable__rpm-control" role="group" aria-label="Turntable speed">
           <span>RPM</span>
-          <button type="button" className={rpm === 33 ? 'is-active' : ''} onClick={() => onRpmChange?.(33)}>33⅓</button>
-          <button type="button" className={rpm === 45 ? 'is-active' : ''} onClick={() => onRpmChange?.(45)}>45</button>
+          <button type="button" className={safeRpm === 33 ? 'is-active' : ''} onClick={() => onRpmChange?.(33)}>33⅓</button>
+          <button type="button" className={safeRpm === 45 ? 'is-active' : ''} onClick={() => onRpmChange?.(45)}>45</button>
         </div>
         <label className="turntable__pitch-control">
           <span>Pitch {pitchPercent}%</span>
           <input
             type="range"
-            min={1 - pitchRange}
-            max={1 + pitchRange}
+            min={1 - safePitchRange}
+            max={1 + safePitchRange}
             step="0.001"
-            value={pitchModifier}
+            value={safePitchModifier}
             onChange={event => onPitchChange?.(Number(event.target.value))}
             aria-label="Pitch fader"
           />
-          <button type="button" onClick={() => onPitchRangeChange?.(pitchRange >= 0.16 ? 0.08 : 0.16)} aria-label="Toggle pitch range">
-            ±{Math.round(pitchRange * 100)}%
+          <button type="button" onClick={() => onPitchRangeChange?.(safePitchRange >= 0.16 ? 0.08 : 0.16)} aria-label="Toggle pitch range">
+            ±{Math.round(safePitchRange * 100)}%
           </button>
         </label>
       </div>

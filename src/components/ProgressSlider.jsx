@@ -45,10 +45,13 @@ export function ProgressSlider({ player, progress: previewProgress }) {
   }, [audioRef, currentSongKey, isPlaying, duration]);
 
   const cancel = () => { dragRef.current = null; setPreview(null); };
+  const safeDuration = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : 0;
+  const safeDisplayed = Number.isFinite(Number(displayed)) ? Math.max(0, Math.min(100, Number(displayed))) : 0;
+  const safeBuffered = Number.isFinite(Number(buffered)) ? Number(buffered) : 0;
   return <input ref={inputRef} type="range" className="progress-bar playback-progress" min={0} max={100} step={0.1}
-    value={displayed} disabled={!duration} aria-label="Playback position"
-    aria-valuetext={`${Math.floor(displayed / 100 * duration)} of ${Math.floor(duration)} seconds`}
-    style={{ '--progress': `${displayed}%`, '--buffered': `${Math.max(buffered || 0, displayed)}%` }}
+    value={safeDisplayed} disabled={!safeDuration} aria-label="Playback position"
+    aria-valuetext={safeDuration ? `${Math.floor(safeDisplayed / 100 * safeDuration)} of ${Math.floor(safeDuration)} seconds` : undefined}
+    style={{ '--progress': `${safeDisplayed}%`, '--buffered': `${Math.max(safeBuffered, safeDisplayed)}%` }}
     onPointerDown={event => { committedRef.current = null; dragRef.current = Number(event.currentTarget.value); event.currentTarget.setPointerCapture?.(event.pointerId); }}
     onChange={event => {
       const value = Number(event.currentTarget.value);

@@ -38,7 +38,7 @@ export function StudioTopBar({
   vectorCount = 0,
   vectorDimensions = 64,
   vectorModel = '',
-  readyCount = 0,
+  readyCount = null,
   searchQuery = '',
   onSearchChange,
   onSearchSubmit,
@@ -121,7 +121,9 @@ export function StudioTopBar({
           title="Open Drive storage & sync dashboard"
         >
           <Database size={12} aria-hidden="true" />
-          {effectiveReadyCount.toLocaleString()} {effectiveReadyCount === 1 ? 'ready track' : 'ready tracks'}
+          {Number.isFinite(effectiveReadyCount)
+            ? `${effectiveReadyCount.toLocaleString()} ${effectiveReadyCount === 1 ? 'ready track' : 'ready tracks'}`
+            : '— ready tracks'}
         </button>
       </div>
     </header>
@@ -335,15 +337,20 @@ export function TasteDeckHud({
         .filter(Boolean)
     ));
     const labels = labelClusters(songGroups);
-    const interests = profileInterests.map((interest, idx) => ({
-      id: `interest-${idx}`,
-      label: labels[idx],
-      pct: Math.round((interest.weight || 0) * 100),
-      size: interest.size || songGroups[idx].length,
-      color: CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length],
-      weight: interest.weight || 0,
-      vector: interest.vector,
-    }));
+    const interests = profileInterests.map((interest, idx) => {
+      const weight = interest?.weight != null && Number.isFinite(Number(interest.weight))
+        ? Number(interest.weight)
+        : null;
+      return {
+        id: `interest-${idx}`,
+        label: labels[idx],
+        pct: weight !== null ? Math.round(weight * 100) : null,
+        size: interest.size || songGroups[idx].length,
+        color: CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length],
+        weight: weight ?? 0,
+        vector: interest.vector,
+      };
+    });
 
     const rankByVector = (candidates, targetVec, maxCount = 12) => {
       if (!targetVec || !activeVectors?.size) return [];
@@ -472,20 +479,27 @@ export function TasteDeckHud({
               {telemetry.interests.map(cluster => (
                 <div key={cluster.id} className="taste-deck-bar">
                   <div className="taste-deck-bar__track">
-                    <span
-                      className="taste-deck-bar__fill"
-                      style={{
-                        width: `${Math.max(12, Math.min(100, cluster.pct))}%`,
-                        background: cluster.color,
-                        boxShadow: `0 0 14px color-mix(in srgb, ${cluster.color} 40%, transparent)`,
-                      }}
-                    />
+                    {cluster.pct !== null && (
+                      <span
+                        className="taste-deck-bar__fill"
+                        style={{
+                          width: `${Math.max(12, Math.min(100, cluster.pct))}%`,
+                          background: cluster.color,
+                          boxShadow: `0 0 14px color-mix(in srgb, ${cluster.color} 40%, transparent)`,
+                        }}
+                      />
+                    )}
                   </div>
                   <div className="taste-deck-bar__meta">
                     <span className="taste-deck-bar__label" style={{ color: cluster.color }} title={cluster.label}>
                       {cluster.label}
                     </span>
-                    <strong className="taste-deck-bar__pct">{cluster.pct}%</strong>
+                    <strong
+                      className="taste-deck-bar__pct"
+                      title={cluster.pct !== null ? `${cluster.pct}% of your listening taste` : 'Share of listening unavailable'}
+                    >
+                      {cluster.pct !== null ? `${cluster.pct}%` : '—'}
+                    </strong>
                   </div>
                 </div>
               ))}

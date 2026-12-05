@@ -86,8 +86,10 @@ export function rankCoreArtists(songs = [], events = []) {
   return [...counts.values()].sort((a, b) => b.plays - a.plays || a.artist.localeCompare(b.artist));
 }
 
-/** Sum terminal listening positions, excluding intermediate pause snapshots. */
-export function estimateListeningMinutes(events, externalEvents) {
+const COMPLETED_PLAY_EVENTS = new Set(['playback-complete', 'playback-replay', 'complete']);
+const DEFAULT_ESTIMATED_TRACK_SECONDS = 180;
+
+function collectEventListenedSeconds(events, externalEvents) {
   if (!Array.isArray(events) && !Array.isArray(externalEvents)) return null;
   const uniqueEvents = new Map();
   for (const event of [...(events || []), ...(externalEvents || [])]) {
@@ -110,7 +112,82 @@ export function estimateListeningMinutes(events, externalEvents) {
       if (!previous || position > previous.position) uniqueEvents.set(segmentKey, { event, position });
     }
   }
-  return Math.round([...uniqueEvents.values()].reduce((sum, entry) => sum + entry.position, 0) / 60);
+  return [...uniqueEvents.values()].reduce((sum, entry) => sum + entry.position, 0);
+}
+
+/** Sum terminal listening positions, excluding intermediate pause snapshots. */
+export function estimateListeningMinutes(events, externalEvents) {
+  const totalSeconds = collectEventListenedSeconds(events, externalEvents);
+  if (totalSeconds === null || !(totalSeconds > 0)) return null;
+  return Math.max(1, Math.round(totalSeconds / 60));
+}
+
+function positiveDurationSeconds(record) {
+  const value = Number(record?.durationSeconds ?? record?.duration);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Resolve Taste Profile listening time from real listened seconds when events
+ * carry positions, falling back to an estimate from completed play durations,
+ * or null when no listening data exists.
+ */
+export function resolveListeningTime({ events, externalEvents, songs = [], fallbackMinutes = null } = {}) {
+  const realMinutes = estimateListeningMinutes(events, externalEvents);
+  if (realMinutes !== null) {
+    return { minutes: realMinutes, estimated: false };
+  }
+  if (typeof fallbackMinutes === 'number' && Number.isFinite(fallbackMinutes) && fallbackMinutes > 0) {
+    return { minutes: Math.round(fallbackMinutes), estimated: false };
+  }
+
+  const unpositionedCompletes = new Map();
+  const seenCompletionIds = new Set();
+  for (const event of [...(events || []), ...(externalEvents || [])]) {
+    if (!event || !COMPLETED_PLAY_EVENTS.has(event.eventType)) continue;
+    const position = Number(event.positionSeconds ?? event.currentTime);
+    if (Number.isFinite(position) && position > 0) continue;
+    const identity = event.eventId || event.id;
+    if (identity) {
+      if (seenCompletionIds.has(identity)) continue;
+      seenCompletionIds.add(identity);
+    }
+    const key = event.songKey || getSongKey(event);
+    if (!key) continue;
+    const entry = unpositionedCompletes.get(key) || { count: 0, durationSeconds: 0 };
+    entry.count += 1;
+    const dur = positiveDurationSeconds(event);
+    if (dur > 0 && !entry.durationSeconds) entry.durationSeconds = dur;
+    unpositionedCompletes.set(key, entry);
+  }
+
+  let estimatedSeconds = 0;
+  let hasPlays = false;
+  const accountedKeys = new Set();
+  for (const song of Array.isArray(songs) ? songs : []) {
+    if (!song) continue;
+    const key = song.songKey || getSongKey(song);
+    if (key) accountedKeys.add(key);
+    const songPlays = Number(song.playCount);
+    const validSongPlays = Number.isFinite(songPlays) && songPlays > 0 ? songPlays : 0;
+    const eventEntry = key ? unpositionedCompletes.get(key) : null;
+    const plays = Math.max(validSongPlays, eventEntry?.count || 0);
+    if (!(plays > 0)) continue;
+    hasPlays = true;
+    const duration = positiveDurationSeconds(song) || eventEntry?.durationSeconds || DEFAULT_ESTIMATED_TRACK_SECONDS;
+    estimatedSeconds += plays * duration;
+  }
+
+  for (const [key, entry] of unpositionedCompletes.entries()) {
+    if (accountedKeys.has(key) || !(entry.count > 0)) continue;
+    hasPlays = true;
+    estimatedSeconds += entry.count * (entry.durationSeconds || DEFAULT_ESTIMATED_TRACK_SECONDS);
+  }
+
+  if (hasPlays && estimatedSeconds > 0) {
+    return { minutes: Math.max(1, Math.round(estimatedSeconds / 60)), estimated: true };
+  }
+  return { minutes: null, estimated: false };
 }
 
 const TIME_BUCKETS = ['morning', 'afternoon', 'evening', 'night'];
