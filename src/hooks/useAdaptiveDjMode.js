@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { cacheDjTransitionScores, getDjTransitionScores } from '../db.js';
 import { getSongKey } from '../songIdentity.js';
 import { commentaryFor } from '../services/djCommentary.js';
+import { explainPick } from '../services/contextualRecommendationService.js';
 import { blockedForAppPick, buildListeningMemory } from '../services/listeningMemory.js';
 import {
   factsFor,
@@ -107,6 +108,10 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys) 
         }
 
         if (!candidate || cancelled) return;
+
+        // Descriptive only: the queue shows why the DJ chose this song. Scores are untouched.
+        candidate = { ...candidate, reasons: explainPick({ song: candidate, currentSong: source, events: state.playbackEvents, likedSongKeys: state.likedSongKeys, now: memoryNow,
+          transitionOk: Boolean((choice?.transition || ranked.find(item => (item.song?.songKey || getSongKey(item.song)) === (candidate.songKey || getSongKey(candidate)))?.transition)?.acceptable) }) };
 
         const candidateKey = candidate.songKey || getSongKey(candidate);
         const rankedItem = ranked.find(item => (item.song?.songKey || getSongKey(item.song)) === candidateKey);

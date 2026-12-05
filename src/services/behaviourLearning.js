@@ -1,3 +1,5 @@
+import { APP_SKIP_MULTIPLIER } from './listeningMemory.js';
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DAY_KEY = date => date.toISOString().slice(0, 10);
 
@@ -38,7 +40,7 @@ export function outcomeWeight(event = {}) {
       else if (position <= 60) weight = WEIGHTS.skip;
       else weight = WEIGHTS.lateSkip;
       // Skipping something the app chose is a rejected suggestion, so it counts for more.
-      return APP_PICKERS.has(event.pickedBy) ? weight * 1.25 : weight;
+      return APP_PICKERS.has(event.pickedBy) ? weight * APP_SKIP_MULTIPLIER : weight;
     }
     case 'playback-complete': return WEIGHTS.complete;
     // The DJ crossfades out of a song near its end without logging playback-complete.
