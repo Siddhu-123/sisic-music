@@ -1,48 +1,9 @@
 const MAX_FILE_METADATA_ENTRIES = 128;
-const TOKEN_REQUEST_TIMEOUT_MS = 2500;
-const TOKEN_REQUEST_RETRY_MS = 600;
 
 let driveAccessToken = '';
 let driveTokenVersion = '';
-let cookieRefreshPromise = null;
-let tokenRequestPromise = null;
 const fileMetadataCache = new Map();
 const tokenWaiters = new Set();
-
-async function refreshTokenViaSessionCookie() {
-  if (cookieRefreshPromise) return await cookieRefreshPromise;
-  if (typeof fetch !== 'function' || !self.location?.origin) return false;
-  cookieRefreshPromise = (async () => {
-    try {
-      const refreshUrl = new URL('./api/auth/refresh', self.location.href).toString();
-      const response = await fetch(refreshUrl, {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'Cache-Control': 'no-store',
-          'X-Sisic-SW': '1',
-        },
-        body: '{}',
-      });
-      if (!response?.ok) return false;
-      const data = await response.json().catch(() => null);
-      const nextToken = typeof data?.access_token === 'string' ? data.access_token.trim() : '';
-      if (!nextToken || nextToken.length > 4096) return false;
-      const nextVersion = `sw-${Date.now()}`;
-      if (nextToken !== driveAccessToken) fileMetadataCache.clear();
-      driveAccessToken = nextToken;
-      driveTokenVersion = nextVersion;
-      tokenWaiters.forEach(resolve => resolve(true));
-      return true;
-    } catch {
-      return false;
-    } finally {
-      cookieRefreshPromise = null;
-    }
-  })();
-  return await cookieRefreshPromise;
-}
 
 function rememberFileMetadata(fileId, metadata) {
   fileMetadataCache.delete(fileId);
@@ -55,34 +16,19 @@ function rememberFileMetadata(fileId, metadata) {
 
 async function requestDriveToken() {
   if (driveAccessToken) return true;
-  if (tokenRequestPromise) return await tokenRequestPromise;
-  tokenRequestPromise = (async () => {
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (!clients.length) return false;
-    let retryTimer = null;
-    let timeout = null;
-    const result = new Promise(resolve => {
-      const waiter = tokenAvailable => {
-        clearTimeout(timeout);
-        clearTimeout(retryTimer);
-        tokenWaiters.delete(waiter);
-        resolve(tokenAvailable);
-      };
-      timeout = setTimeout(() => waiter(false), TOKEN_REQUEST_TIMEOUT_MS);
-      // Locked iOS Safari pages can take >350ms to thaw their event loop and respond.
-      retryTimer = setTimeout(() => {
-        if (!driveAccessToken) {
-          clients.forEach(client => client.postMessage({ type: 'SISIC_DRIVE_TOKEN_REQUEST' }));
-        }
-      }, TOKEN_REQUEST_RETRY_MS);
-      tokenWaiters.add(waiter);
-    });
-    clients.forEach(client => client.postMessage({ type: 'SISIC_DRIVE_TOKEN_REQUEST' }));
-    return await result;
-  })().finally(() => {
-    tokenRequestPromise = null;
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (!clients.length) return false;
+  const result = new Promise(resolve => {
+    const waiter = tokenAvailable => {
+      clearTimeout(timeout);
+      tokenWaiters.delete(waiter);
+      resolve(tokenAvailable);
+    };
+    const timeout = setTimeout(() => waiter(false), 1500);
+    tokenWaiters.add(waiter);
   });
-  return await tokenRequestPromise;
+  clients.forEach(client => client.postMessage({ type: 'SISIC_DRIVE_TOKEN_REQUEST' }));
+  return await result;
 }
 
 async function notifyDriveAuthFailure(message, failedVersion = driveTokenVersion) {
@@ -216,7 +162,7 @@ function partialContentRange(start, end, totalSize) {
 }
 
 async function streamDriveFile(fileId, request) {
-  if (!driveAccessToken && !(await requestDriveToken()) && !(await refreshTokenViaSessionCookie())) {
+  if (!driveAccessToken && !(await requestDriveToken())) {
     return new Response('Drive connection is not ready.', {
       status: 503,
       headers: {
@@ -228,18 +174,13 @@ async function streamDriveFile(fileId, request) {
   }
 
   try {
-    let metadata = await getFileMetadata(fileId, request.signal);
+    const metadata = await getFileMetadata(fileId, request.signal);
     const rangeHeader = request.headers.get('Range');
     const range = requestedRange(rangeHeader, metadata.size);
     if (!range) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${metadata.size}`, 'Cache-Control': 'no-store' } });
     const { start, end } = range;
-    let requestVersion = driveTokenVersion;
-    let upstream = await fetchDriveRange(fileId, start, end, request.signal);
-
-    if (upstream.status === 401 && await refreshTokenViaSessionCookie()) {
-      requestVersion = driveTokenVersion;
-      upstream = await fetchDriveRange(fileId, start, end, request.signal);
-    }
+    const requestVersion = driveTokenVersion;
+    const upstream = await fetchDriveRange(fileId, start, end, request.signal);
 
     if (!upstream.ok && upstream.status !== 206) {
       const message = await upstream.text();
@@ -283,11 +224,11 @@ async function streamDriveFile(fileId, request) {
 }
 
 async function getFileMetadata(fileId, signal) {
-  let requestVersion = driveTokenVersion;
+  const requestVersion = driveTokenVersion;
   const cached = fileMetadataCache.get(fileId);
   if (cached) return rememberFileMetadata(fileId, cached);
 
-  let response = await fetch(
+  const response = await fetch(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=size,mimeType`,
     {
       cache: 'no-store',
@@ -297,20 +238,6 @@ async function getFileMetadata(fileId, signal) {
       },
     }
   );
-
-  if (response.status === 401 && await refreshTokenViaSessionCookie()) {
-    requestVersion = driveTokenVersion;
-    response = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=size,mimeType`,
-      {
-        cache: 'no-store',
-        signal,
-        headers: {
-          Authorization: `Bearer ${driveAccessToken}`,
-        },
-      }
-    );
-  }
 
   if (!response.ok) {
     const message = await response.text();
