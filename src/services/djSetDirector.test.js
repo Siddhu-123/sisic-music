@@ -227,6 +227,7 @@ test('planNextSet determinism, key extraction, and themes', () => {
   assert.ok(planA);
   assert.ok(planB);
   assert.deepEqual(planA.keys, planB.keys);
+  assert.equal(planA.sourceKey, 'src');
   assert.equal(planA.theme, planB.theme);
   assert.equal(planA.arc, planB.arc);
 
@@ -377,6 +378,14 @@ test('nextFromSet returns next planned key or first if not in set, and null when
 
   // Set is used up after the last track:
   assert.equal(nextFromSet(set, 'song-c'), null);
+});
+
+test('nextFromSet does not restart a set the listener has left', () => {
+  const set = { keys: ['song-a', 'song-b'], sourceKey: 'source-song' };
+  assert.equal(nextFromSet(set, 'source-song'), 'song-a');
+  assert.equal(nextFromSet(set, 'song-a'), 'song-b');
+  // Listener skipped song-a and Up Next moved to an unrelated song: song-a must not come back.
+  assert.equal(nextFromSet(set, 'unrelated-song'), null);
 });
 
 test('factsFor populates all fields correctly including all boundary conditions', () => {
