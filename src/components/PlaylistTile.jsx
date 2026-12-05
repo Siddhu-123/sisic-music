@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { TileFace } from './SongCard.jsx';
+import { parseFiniteNumber } from '../services/matchCalibration.js';
 
 export const PlaylistTile = memo(function PlaylistTile({ playlist, songs, onOpen }) {
   const artSong = songs[0] || {
@@ -8,7 +9,11 @@ export const PlaylistTile = memo(function PlaylistTile({ playlist, songs, onOpen
     track: playlist.name,
     artist: '',
   };
-  const count = playlist.count ?? playlist.songKeys?.length ?? 0;
+  const parsedCount = parseFiniteNumber(playlist.count);
+  const count = parsedCount !== null
+    ? parsedCount
+    : (Array.isArray(playlist.songKeys) ? playlist.songKeys.length : null);
+  const subtitle = count !== null ? `${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}` : '—';
   const cover = songs.length >= 4 ? (
     <div className="playlist-tile__mosaic">
       {songs.slice(0, 4).map(song => (
@@ -35,7 +40,7 @@ export const PlaylistTile = memo(function PlaylistTile({ playlist, songs, onOpen
         <TileFace
           song={artSong}
           title={playlist.name}
-          subtitle={`${count} ${count === 1 ? 'song' : 'songs'}`}
+          subtitle={subtitle}
           statusText="Playlist"
           cover={cover}
         />

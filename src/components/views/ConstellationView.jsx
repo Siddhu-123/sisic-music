@@ -9,6 +9,7 @@ import {
 } from '../../services/galaxyService.js';
 import { songLinkProps } from '../songActions.js';
 import { getSongGenres, getSongMoods } from '../../services/exploreService.js';
+import { formatPercentile } from '../../services/matchCalibration.js';
 
 const MAX_CLUSTER_SONGS = 5000;
 const CLUSTER_COLORS = ['#78a7ff', '#c48cff', '#55d6be', '#ffb86b', '#ff7f9f', '#e7df78', '#74d99f', '#a7a7ff'];
@@ -423,7 +424,7 @@ export function ConstellationView({
   };
 
   const activeFocusCluster = selectedClusterId >= 0 ? selectedClusterId : hoveredClusterId;
-  const readyCount = useMemo(() => songs.filter(song => song.driveFileId).length, [songs]);
+  const hasUnreadyLoaded = useMemo(() => songs.some(song => !song.driveFileId), [songs]);
   const totalReadyCount = libraryStats?.ready ?? songs.length;
   const eligibleSongs = useMemo(
     () => (filterMode === 'ready' ? songs.filter(song => song.driveFileId) : songs),
@@ -549,7 +550,8 @@ export function ConstellationView({
     prevPoint,
     cluster: currentCluster,
     gemmaVectors,
-  }), [currentCluster, currentPoint, gemmaVectors, prevPoint]);
+    points,
+  }), [currentCluster, currentPoint, gemmaVectors, points, prevPoint]);
 
   const topGlowingSongs = useMemo(() => selectNextConstellationSongs({
     points,
@@ -1320,10 +1322,10 @@ export function ConstellationView({
               <div className="constellation-popover__section">
                 <span>Library filter</span>
                 <div className="constellation-filters" role="group" aria-label="Songs on the map">
-                  {readyCount < songs.length ? (
+                  {hasUnreadyLoaded ? (
                     <>
                       <button type="button" className={`filter-chip ${filterMode === 'all' ? 'filter-chip--active' : ''}`} aria-pressed={filterMode === 'all'} onClick={() => setFilterMode('all')}>Loaded ({songs.length.toLocaleString()})</button>
-                      <button type="button" className={`filter-chip ${filterMode === 'ready' ? 'filter-chip--active' : ''}`} aria-pressed={filterMode === 'ready'} onClick={() => setFilterMode('ready')}>Ready tracks ({readyCount.toLocaleString()})</button>
+                      <button type="button" className={`filter-chip ${filterMode === 'ready' ? 'filter-chip--active' : ''}`} aria-pressed={filterMode === 'ready'} onClick={() => setFilterMode('ready')}>Ready tracks ({totalReadyCount.toLocaleString()})</button>
                     </>
                   ) : (
                     <button type="button" className="filter-chip filter-chip--active" aria-pressed="true" onClick={() => setFilterMode('all')}>
@@ -1415,7 +1417,7 @@ export function ConstellationView({
                     onDoubleClick={() => catPlayable.length && onPlayCluster?.(catPlayable)}
                     title={`${catSongs.length.toLocaleString()} mapped tracks tagged ${label} · Click to ${isSelected ? 'show all categories' : `highlight ${label}`}${onPlayCluster && catPlayable.length ? ' · Double-click or use Play mix' : ''}`}
                   >
-                    {label} · {catSongs.length}
+                    {label} · {catSongs.length.toLocaleString()} {catSongs.length === 1 ? 'track' : 'tracks'}
                   </button>
                 );
               })}
@@ -1442,7 +1444,7 @@ export function ConstellationView({
                   onBlur={() => setHoveredClusterId(-1)}
                   title={`${clusterSongs.length.toLocaleString()} mapped tracks in cluster${avgFocusPct !== null ? ` · Avg. focus: ${avgFocusPct}% (mean normalized taste focus)` : ''} · Click to ${isSelected ? 'show all clusters' : `fly to ${label}`}${onPlayCluster && clusterPlayable.length ? ' · Double-click to play mix' : ''}`}
                 >
-                  <i style={{ background: clusterColor(clusterId) }} />{label} · {clusterSongs.length}
+                  <i style={{ background: clusterColor(clusterId) }} />{label} · {clusterSongs.length.toLocaleString()} {clusterSongs.length === 1 ? 'track' : 'tracks'}
                   {avgFocusPct !== null && (
                     <span
                       className="constellation-chip-pct"
@@ -1617,13 +1619,21 @@ export function ConstellationView({
                 <div className="constellation-hud-path-chips">
                   <span>{trackProfile.transition.sameCluster ? 'Same cluster' : 'Cluster bridge'}</span>
                   {trackProfile.transition.soundMatchPct !== null && (
-                    <span title={`Transformed cosine similarity (${trackProfile.transition.soundSpaceLabel})`}>
-                      Sound {trackProfile.transition.soundMatchPct}% ({trackProfile.transition.soundSpaceLabel === 'metadata tags' ? 'tags' : 'audio'})
+                    <span
+                      title={trackProfile.transition.soundMatchIsPercentile
+                        ? `Percentile rank of cosine similarity to ${trackProfile.transition.fromTrack} among ${trackProfile.transition.soundPoolSize.toLocaleString()} mapped tracks (${trackProfile.transition.soundSpaceLabel})`
+                        : `Cosine similarity to ${trackProfile.transition.fromTrack} (${trackProfile.transition.soundSpaceLabel})`}
+                    >
+                      Sound {trackProfile.transition.soundMatchIsPercentile ? formatPercentile(trackProfile.transition.soundMatchPct) : `${trackProfile.transition.soundMatchPct}%`} ({trackProfile.transition.soundSpaceLabel === 'metadata tags' ? 'tags' : 'audio'})
                     </span>
                   )}
                   {trackProfile.transition.seamMatchPct !== null && (
-                    <span title={`Boundary seam cosine similarity (${trackProfile.transition.seamModel})`}>
-                      Seam {trackProfile.transition.seamMatchPct}%
+                    <span
+                      title={trackProfile.transition.seamMatchIsPercentile
+                        ? `Percentile rank of boundary seam cosine similarity from ${trackProfile.transition.fromTrack} among ${trackProfile.transition.seamPoolSize.toLocaleString()} mapped tracks (${trackProfile.transition.seamModel})`
+                        : `Boundary seam cosine similarity from ${trackProfile.transition.fromTrack} (${trackProfile.transition.seamModel})`}
+                    >
+                      Seam {trackProfile.transition.seamMatchIsPercentile ? formatPercentile(trackProfile.transition.seamMatchPct) : `${trackProfile.transition.seamMatchPct}%`}
                     </span>
                   )}
                   {trackProfile.transition.bpmDelta !== null && (
@@ -1642,7 +1652,7 @@ export function ConstellationView({
                 title={highlightMode === 'shift'
                   ? 'Signed 7-day interest shift vs baseline'
                   : (tasteOverlay.anchorTrack
-                    ? `Cosine similarity to ${tasteOverlay.anchorTrack} (${galaxy.mode === 'audio' ? galaxy.audio?.model : 'metadata tags'})`
+                    ? `Percentile rank of cosine similarity to ${tasteOverlay.anchorTrack} among ${tasteOverlay.similarityPoolSize ? `${tasteOverlay.similarityPoolSize.toLocaleString()} ` : ''}mapped tracks (${galaxy.mode === 'audio' ? galaxy.audio?.model : 'metadata tags'})`
                     : 'No taste or track signal')}
               >
                 {highlightMode === 'shift' ? (tasteOverlay.hasSignal ? '7D SHIFT' : '') : (tasteOverlay.anchorSongKey ? 'SIMILARITY' : '')}
@@ -1658,7 +1668,7 @@ export function ConstellationView({
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                 }}
-                title={`Similarity to ${tasteOverlay.anchorTrack}`}
+                title={`Percentile rank of cosine similarity to ${tasteOverlay.anchorTrack} among mapped tracks`}
               >
                 Match to {tasteOverlay.anchorTrack}
               </div>
@@ -1671,11 +1681,19 @@ export function ConstellationView({
                   highlightMode,
                   hasSignal: tasteOverlay.hasSignal,
                 });
+                const valueTitle = highlightMode === 'shift'
+                  ? 'Signed 7-day interest shift vs baseline'
+                  : (Number.isFinite(metric?.similarityPct) && tasteOverlay.anchorTrack
+                    ? `${formatPercentile(metric.similarityPct)} closest to ${tasteOverlay.anchorTrack} among mapped tracks`
+                    : (Number.isFinite(metric?.focusPct)
+                      ? `${formatPercentile(metric.focusPct)} taste focus percentile`
+                      : undefined));
                 return (
                   <button
                     key={song.songKey}
                     type="button"
                     className="constellation-next-path__row"
+                    title={valueTitle}
                     onClick={() => onPlaySong?.(song)}
                   >
                     <span className="constellation-next-path__idx">{idx + 1}.</span>
@@ -1701,8 +1719,8 @@ export function ConstellationView({
             {hoveredStatus && (
               <div className={`constellation-tooltip__badge constellation-tooltip__badge--${hoveredStatus.tone}`}>
                 {hoveredStatus.label}
-                {tasteOverlay.hasSignal && hoveredMetric.focusPct != null ? ` · ${hoveredMetric.focusPct}% taste focus` : ''}
-                {hoveredMetric.similarityPct != null && hoveredSong.songKey !== tasteOverlay.anchorSongKey ? ` · ${hoveredMetric.similarityPct}% match` : ''}
+                {tasteOverlay.hasSignal && hoveredMetric.focusPct != null ? ` · ${formatPercentile(hoveredMetric.focusPct)} taste focus` : ''}
+                {hoveredMetric.similarityPct != null && hoveredSong.songKey !== tasteOverlay.anchorSongKey ? ` · ${formatPercentile(hoveredMetric.similarityPct)} closest` : ''}
                 {hoveredMetric.canonicalPlays > 0
                   ? ` · ${hoveredMetric.canonicalPlays} ${hoveredMetric.canonicalPlays === 1 ? 'play' : 'plays'}`
                   : (hoveredMetric.plays > 0 ? ` · ${hoveredMetric.plays} loaded starts` : '')}

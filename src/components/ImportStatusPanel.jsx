@@ -1,4 +1,5 @@
 import { UploadCloud, BrainCircuit } from 'lucide-react';
+import { toProgressPct } from '../services/matchCalibration.js';
 
 const IMPORT_STATUS_LABELS = {
   waiting: 'Waiting',
@@ -25,34 +26,56 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
           <UploadCloud size={18} />
           <strong>Import pipeline</strong>
         </div>
-        <span>{totalActive} active</span>
+        <span>{totalActive.toLocaleString()} active {totalActive === 1 ? 'job' : 'jobs'}</span>
       </div>
       <div className="import-status-panel__list">
-        {visibleJobs.map(job => (
-          <div className="import-status-row" key={job.jobId}>
-            <div className="import-status-row__copy">
-              <span title={job.fileName || job.songKey}>{job.fileName || job.songKey || 'Audio file'}</span>
-              <small>{IMPORT_STATUS_LABELS[job.status] || job.status}{job.message ? ` · ${job.message}` : ''}</small>
+        {visibleJobs.map(job => {
+          const pct = toProgressPct(job.progress);
+          return (
+            <div className="import-status-row" key={job.jobId}>
+              <div className="import-status-row__copy">
+                <span title={job.fileName || job.songKey}>{job.fileName || job.songKey || 'Audio file'}</span>
+                <small>{IMPORT_STATUS_LABELS[job.status] || job.status}{job.message ? ` · ${job.message}` : ''}</small>
+              </div>
+              <div
+                className="import-progress"
+                role="progressbar"
+                aria-label={pct !== null ? `${pct} percent complete` : 'Import progress unknown'}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={pct ?? undefined}
+                title={pct !== null ? `${pct}%` : '—'}
+              >
+                {pct !== null ? <span style={{ width: `${pct}%` }} /> : null}
+              </div>
             </div>
-            <div className="import-progress" role="progressbar" aria-label={`${Math.round((job.progress || 0) * 100)} percent complete`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round((job.progress || 0) * 100)}>
-              <span style={{ width: `${Math.round((job.progress || 0) * 100)}%` }} />
-            </div>
-          </div>
-        ))}
+          );
+        })}
         {extraJobs > 0 && (
           <div className="import-status-row__more">+{extraJobs} more import{extraJobs === 1 ? '' : 's'}</div>
         )}
-        {visibleEmbeddings.map(job => (
-          <div className="import-status-row import-status-row--embedding" key={job.jobId}>
-            <div className="import-status-row__copy">
-              <span title={job.songKey}><BrainCircuit size={14} /> Embedding {job.songKey}</span>
-              <small>{job.status === 'processing' ? 'Generating embedding' : job.status === 'failed' ? 'Retry required' : 'Queued'}</small>
+        {visibleEmbeddings.map(job => {
+          const pct = toProgressPct(job.progress);
+          return (
+            <div className="import-status-row import-status-row--embedding" key={job.jobId}>
+              <div className="import-status-row__copy">
+                <span title={job.songKey}><BrainCircuit size={14} /> Embedding {job.songKey}</span>
+                <small>{job.status === 'processing' ? 'Generating embedding' : job.status === 'failed' ? 'Retry required' : 'Queued'}</small>
+              </div>
+              <div
+                className="import-progress"
+                role="progressbar"
+                aria-label={pct !== null ? `Embedding ${pct} percent complete` : 'Embedding status'}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={pct ?? undefined}
+                title={pct !== null ? `${pct}%` : '—'}
+              >
+                {pct !== null ? <span style={{ width: `${pct}%` }} /> : null}
+              </div>
             </div>
-            <div className="import-progress" role="progressbar" aria-label="Embedding status" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round((job.progress || 0) * 100)}>
-              <span style={{ width: `${Math.round((job.progress || 0) * 100)}%` }} />
-            </div>
-          </div>
-        ))}
+          );
+        })}
         {extraEmbeddings > 0 && (
           <div className="import-status-row__more">+{extraEmbeddings} more embedding{extraEmbeddings === 1 ? '' : 's'}</div>
         )}

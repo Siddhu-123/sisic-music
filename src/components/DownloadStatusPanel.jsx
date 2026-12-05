@@ -58,6 +58,7 @@ export function DownloadStatusPanel({
             id={`download-tab-${item.id}`}
             aria-controls="download-tabpanel"
             tabIndex={tab === item.id ? 0 : -1}
+            title={`${item.songs.length.toLocaleString()} ${item.songs.length === 1 ? 'song' : 'songs'} in ${item.label.toLowerCase()}`}
             onKeyDown={event => {
               if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
               event.preventDefault();
@@ -68,7 +69,7 @@ export function DownloadStatusPanel({
               window.requestAnimationFrame(() => document.getElementById(`download-tab-${nextId}`)?.focus());
             }}
           >
-            {item.label} <span>{item.songs.length}</span>
+            {item.label} <span>{item.songs.length.toLocaleString()}<span className="navigation-sr-only"> {item.songs.length === 1 ? 'song' : 'songs'}</span></span>
           </button>
         ))}
       </div>

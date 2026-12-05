@@ -192,9 +192,95 @@ test('describeGalaxyTrackAndTransition extracts traits and seam/sound transition
   assert.equal(info.transition.fromTrack, 'Warmup');
   assert.equal(info.transition.sameCluster, false);
   assert.equal(info.transition.bpmDelta, 8);
-  assert.ok(info.transition.soundMatchPct > 90);
-  assert.ok(info.transition.seamMatchPct > 90);
+  assert.equal(info.transition.soundMatchPct, 100);
+  assert.equal(info.transition.seamMatchPct, 100);
+  assert.equal(info.transition.soundMatchIsPercentile, false);
+  assert.equal(info.transition.seamMatchIsPercentile, false);
   assert.equal(info.transition.soundSpaceLabel, 'embeddinggemma-2');
+});
+
+test('describeGalaxyTrackAndTransition calibrates sound and seam match as honest percentile ranks across mapped tracks', () => {
+  const mkVec = angle => [Math.cos(angle), Math.sin(angle), 0, 0, 0, 0, 0, 0];
+  const points = Array.from({ length: 120 }, (_, i) => ({
+    songKey: `t${i}`,
+    track: `Track ${i}`,
+    artist: 'Artist',
+    clusterId: i % 2,
+  }));
+  const gemmaVectors = new Map(points.map((p, i) => [
+    p.songKey,
+    {
+      songKey: p.songKey,
+      embeddingModel: 'test-model',
+      dimensions: 8,
+      vector: mkVec((i / 119) * 1.4),
+      startVector: mkVec((i / 119) * 1.4),
+      endVector: mkVec(0),
+    },
+  ]));
+
+  const prevPoint = points[0];
+  const closestInfo = describeGalaxyTrackAndTransition(points[1], {
+    prevPoint,
+    cluster: { label: 'Cluster', songs: points },
+    gemmaVectors,
+    points,
+  });
+  const medianInfo = describeGalaxyTrackAndTransition(points[60], {
+    prevPoint,
+    cluster: { label: 'Cluster', songs: points },
+    gemmaVectors,
+    points,
+  });
+  const farthestInfo = describeGalaxyTrackAndTransition(points[119], {
+    prevPoint,
+    cluster: { label: 'Cluster', songs: points },
+    gemmaVectors,
+    points,
+  });
+
+  assert.equal(closestInfo.transition.soundMatchIsPercentile, true);
+  assert.equal(closestInfo.transition.seamMatchIsPercentile, true);
+  assert.equal(closestInfo.transition.soundMatchPct, 100);
+  assert.equal(closestInfo.transition.seamMatchPct, 100);
+  assert.ok(medianInfo.transition.soundMatchPct >= 45 && medianInfo.transition.soundMatchPct <= 55);
+  assert.ok(farthestInfo.transition.soundMatchPct <= 2);
+  assert.ok(closestInfo.transition.soundMatchPct > medianInfo.transition.soundMatchPct);
+  assert.ok(medianInfo.transition.soundMatchPct > farthestInfo.transition.soundMatchPct);
+});
+
+test('computeGalaxyTasteOverlay spreads focusPct and similarityPct up to 100 with no 99 ceiling', () => {
+  const mkVec = angle => [Math.cos(angle), Math.sin(angle), 0, 0, 0, 0, 0, 0];
+  const songs = Array.from({ length: 120 }, (_, i) => ({
+    songKey: `s${i}`,
+    track: `Song ${i}`,
+    artist: i < 60 ? 'Artist A' : 'Artist B',
+    driveFileId: `d${i}`,
+  }));
+  const gemmaVectors = new Map(songs.map((s, i) => [
+    s.songKey,
+    { songKey: s.songKey, embeddingModel: 'test-model', dimensions: 8, vector: mkVec((i / 119) * 1.4) },
+  ]));
+  const galaxy = buildGalaxy(songs, { minAudioSongs: 2, gemmaVectors });
+  const now = Date.now();
+  const overlay = computeGalaxyTasteOverlay(galaxy.points, {
+    mode: 'audio',
+    gemmaVectors,
+    playbackEvents: [{ songKey: 's1', eventType: 'playback-replay', positionSeconds: 180, durationSeconds: 180, createdAt: now - 1000 }],
+    likedSongKeys: ['s1'],
+    currentSong: songs[0],
+    now,
+  });
+
+  assert.equal(overlay.hasSignal, true);
+  assert.equal(overlay.metricsByKey.get('s0').focusPct, 100);
+  assert.equal(overlay.metricsByKey.get('s1').similarityPct, 100);
+  assert.equal(overlay.metricsByKey.get('s1').matchPct, 100);
+  assert.equal(formatNextPathValue({ metric: overlay.metricsByKey.get('s1'), highlightMode: 'focus', hasSignal: true }), '100th pct');
+  const midPct = overlay.metricsByKey.get('s60').similarityPct;
+  const farPct = overlay.metricsByKey.get('s119').similarityPct;
+  assert.ok(midPct >= 45 && midPct <= 55, `expected median around 50, got ${midPct}`);
+  assert.ok(farPct <= 2, `expected farthest near 0, got ${farPct}`);
 });
 
 test('describeGalaxyTrackAndTransition hides missing energy while preserving real numeric zero', () => {
@@ -298,7 +384,7 @@ test('next-path metrics hide fake scores without signal, use real cosine similar
   assert.ok(matchPcts[0] < 99);
   assert.equal(
     formatNextPathValue({ metric: withCurrent.metricsByKey.get('near'), highlightMode: 'focus', hasSignal: true }),
-    `${matchPcts[0]}%`,
+    '83rd pct',
   );
 
   const orderedShift = selectNextConstellationSongs({

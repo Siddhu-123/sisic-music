@@ -67,6 +67,7 @@ import {
   dedupeDuplicateSongs,
   dedupeReadySongs,
 } from './services/libraryStats.js';
+import { parseFiniteNumber } from './services/matchCalibration.js';
 import { EMBEDDING_DIMENSIONS } from './services/tasteEmbeddingService.js';
 import {
   GEMMA2_DIMENSIONS,
@@ -219,10 +220,12 @@ function syncRetryDelayMs(attempts) {
   return Math.min(5 * 60 * 1000, 30 * 1000 * (2 ** Math.max(0, attempts - 1)));
 }
 
-function formatBytes(bytes = 0) {
-  if (!bytes) return '0 MB';
+function formatBytes(bytes) {
+  const num = parseFiniteNumber(bytes);
+  if (num === null) return '—';
+  if (num <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let value = Number(bytes) || 0;
+  let value = num;
   let unitIndex = 0;
   while (value >= 1024 && unitIndex < units.length - 1) {
     value /= 1024;
@@ -1675,8 +1678,10 @@ function App() {
         const found = await driveService.findSongFile(resolved, DRIVE_FOLDER_ID);
         if (found) {
           if (found.similarity?.confidence === 'medium') {
+            const confidenceScore = parseFiniteNumber(found.similarity?.score);
+            const confidenceLine = confidenceScore !== null ? `\nConfidence: ${Math.round(confidenceScore * 100)}%` : '';
             const confirmed = await confirmAction(
-              `Use this Drive file for "${resolved.track}" by ${resolved.artist}?\n\nMatched file: ${found.name}\nConfidence: ${(found.similarity.score * 100).toFixed(0)}%`
+              `Use this Drive file for "${resolved.track}" by ${resolved.artist}?\n\nMatched file: ${found.name}${confidenceLine}`
             );
             if (!confirmed) return null;
           }
@@ -2810,15 +2815,22 @@ function App() {
           </div>
           <div className={missingRequiredSongs.length > 0 ? 'drive-summary__warn' : ''}>
             <span className="drive-summary__label">Playlist coverage</span>
-            <strong>{missingRequiredSongs.length.toLocaleString()} missing</strong>
+            <strong>{missingRequiredSongs.length.toLocaleString()} {missingRequiredSongs.length === 1 ? 'playlist song not in Drive' : 'playlist songs not in Drive'}</strong>
           </div>
           <div className={deletedRequiredSongs.length > 0 ? 'drive-summary__warn' : ''}>
             <span className="drive-summary__label">Deleted history</span>
-            <strong>{driveDeletedSongs.length.toLocaleString()} songs</strong>
+            <strong>{driveDeletedSongs.length.toLocaleString()} {driveDeletedSongs.length === 1 ? 'deleted song' : 'deleted songs'}</strong>
           </div>
           <div>
             <span className="drive-summary__label">Account free</span>
-            <strong>{driveQuota?.limitBytes > 0 ? formatBytes(Math.max(0, driveQuota.limitBytes - driveQuota.usageBytes)) : (driveIndexesLoaded ? 'Unknown' : 'Loading…')}</strong>
+            <strong>{(() => {
+              const limitBytes = parseFiniteNumber(driveQuota?.limitBytes);
+              const usageBytes = parseFiniteNumber(driveQuota?.usageBytes);
+              if (limitBytes !== null && limitBytes > 0 && usageBytes !== null) {
+                return formatBytes(Math.max(0, limitBytes - usageBytes));
+              }
+              return driveIndexesLoaded ? 'Unknown' : 'Loading…';
+            })()}</strong>
           </div>
           <button className="drive-summary__button" onClick={() => setShowStoragePanel(true)}>
             <BarChart3 size={16} />
@@ -3101,8 +3113,14 @@ function App() {
                     ? `${filteredDuplicateSongs.length.toLocaleString()} of ${libraryStats.duplicates.toLocaleString()} duplicates`
                     : `${libraryStats.duplicates.toLocaleString()} ${libraryStats.duplicates === 1 ? 'duplicate' : 'duplicates'}`}
                   {removableDuplicateSongs.length > 0 && (
-                    <button type="button" className="panel-action-btn library-count__action" onClick={handleRemoveAllDuplicates} disabled={isRemovingDuplicates}>
-                      {isRemovingDuplicates ? 'Removing duplicates…' : `Remove duplicates (${removableDuplicateSongs.length.toLocaleString()})`}
+                    <button
+                      type="button"
+                      className="panel-action-btn library-count__action"
+                      onClick={handleRemoveAllDuplicates}
+                      disabled={isRemovingDuplicates}
+                      title={`Remove ${removableDuplicateSongs.length.toLocaleString()} duplicate ${removableDuplicateSongs.length === 1 ? 'track' : 'tracks'} stored in Drive`}
+                    >
+                      {isRemovingDuplicates ? 'Removing duplicates…' : `Remove ${removableDuplicateSongs.length.toLocaleString()} removable ${removableDuplicateSongs.length === 1 ? 'duplicate' : 'duplicates'}`}
                     </button>
                   )}
                 </div>
@@ -3146,9 +3164,19 @@ function App() {
             </div>
             <div className="storage-metrics">
               <div><span title="Indexed audio file sizes">Folder used (indexed)</span><strong>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</strong></div>
-              <div><span>Account used</span><strong>{driveQuota && Number.isFinite(Number(driveQuota.usageBytes)) ? formatBytes(driveQuota.usageBytes) : (driveIndexesLoaded ? 'Unknown' : 'Loading…')}</strong></div>
-              <div><span>Account free</span><strong>{driveQuota?.limitBytes > 0 ? formatBytes(Math.max(0, driveQuota.limitBytes - driveQuota.usageBytes)) : (driveIndexesLoaded ? 'Unknown' : 'Loading…')}</strong></div>
-              <div><span>Ready loose</span><strong>{readyFolderSongs.length.toLocaleString()}</strong></div>
+              <div><span>Account used</span><strong>{(() => {
+                const usageBytes = parseFiniteNumber(driveQuota?.usageBytes);
+                return usageBytes !== null ? formatBytes(usageBytes) : (driveIndexesLoaded ? 'Unknown' : 'Loading…');
+              })()}</strong></div>
+              <div><span>Account free</span><strong>{(() => {
+                const limitBytes = parseFiniteNumber(driveQuota?.limitBytes);
+                const usageBytes = parseFiniteNumber(driveQuota?.usageBytes);
+                if (limitBytes !== null && limitBytes > 0 && usageBytes !== null) {
+                  return formatBytes(Math.max(0, limitBytes - usageBytes));
+                }
+                return driveIndexesLoaded ? 'Unknown' : 'Loading…';
+              })()}</strong></div>
+              <div><span>Ready tracks not in a playlist</span><strong>{readyFolderSongs.length.toLocaleString()}</strong></div>
               <div><span>Missing playlists</span><strong>{missingRequiredSongs.length.toLocaleString()}</strong></div>
               <div><span>Deleted blocked</span><strong>{deletedRequiredSongs.length.toLocaleString()}</strong></div>
               <div><span>Duplicates</span><strong>{libraryStats.duplicates.toLocaleString()}</strong></div>

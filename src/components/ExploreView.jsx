@@ -199,8 +199,15 @@ export function ExploreView({
           <span>Genres</span>
           <button type="button" className={!genre ? 'explore-chip is-active' : 'explore-chip'} aria-pressed={!genre} onClick={() => setGenre('')}>All</button>
           {genres.map(facet => (
-            <button key={facet.label} type="button" className={genre === facet.label ? 'explore-chip is-active' : 'explore-chip'} aria-pressed={genre === facet.label} onClick={() => { setGenre(current => current === facet.label ? '' : facet.label); setActiveMixId(''); }}>
-              {facet.label}<small>{facet.count}</small>
+            <button
+              key={facet.label}
+              type="button"
+              className={genre === facet.label ? 'explore-chip is-active' : 'explore-chip'}
+              aria-pressed={genre === facet.label}
+              title={`${facet.count.toLocaleString()} ${facet.count === 1 ? 'song' : 'songs'} in ${facet.label}`}
+              onClick={() => { setGenre(current => current === facet.label ? '' : facet.label); setActiveMixId(''); }}
+            >
+              {facet.label}<small>{facet.count.toLocaleString()}<span className="navigation-sr-only"> {facet.count === 1 ? 'song' : 'songs'} in this genre</span></small>
             </button>
           ))}
         </div>
@@ -208,8 +215,15 @@ export function ExploreView({
           <span>Moods</span>
           <button type="button" className={!mood ? 'explore-chip is-active' : 'explore-chip'} aria-pressed={!mood} onClick={() => setMood('')}>All</button>
           {moods.map(facet => (
-            <button key={facet.label} type="button" className={mood === facet.label ? 'explore-chip is-active' : 'explore-chip'} aria-pressed={mood === facet.label} onClick={() => { setMood(current => current === facet.label ? '' : facet.label); setActiveMixId(''); }}>
-              {facet.label}<small>{facet.count}</small>
+            <button
+              key={facet.label}
+              type="button"
+              className={mood === facet.label ? 'explore-chip is-active' : 'explore-chip'}
+              aria-pressed={mood === facet.label}
+              title={`${facet.count.toLocaleString()} ${facet.count === 1 ? 'song' : 'songs'} with ${facet.label} mood`}
+              onClick={() => { setMood(current => current === facet.label ? '' : facet.label); setActiveMixId(''); }}
+            >
+              {facet.label}<small>{facet.count.toLocaleString()}<span className="navigation-sr-only"> {facet.count === 1 ? 'song' : 'songs'} with this mood</span></small>
             </button>
           ))}
         </div>
