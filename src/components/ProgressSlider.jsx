@@ -1,11 +1,14 @@
+import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
 import { useEffect, useRef, useState } from 'react';
 
-export function ProgressSlider({ player, progress = player.progress }) {
+export function ProgressSlider({ player, progress: previewProgress }) {
+  const { progress: liveProgress, duration, buffered } = usePlaybackProgress(player);
+  const progress = previewProgress ?? liveProgress;
   const [preview, setPreview] = useState(null);
   const inputRef = useRef(null);
   const dragRef = useRef(null);
   const committedRef = useRef(null);
-  const { duration, isPlaying, buffered, seek, audioRef, currentSongKey } = player;
+  const { isPlaying, seek, audioRef, currentSongKey } = player;
   const displayed = preview ?? progress;
 
   useEffect(() => {

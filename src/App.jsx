@@ -1,5 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import React, { lazy, Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { BarChart3, Home, Search, Library, Music2, RefreshCw, TrendingUp, X, FolderOpen, HardDriveDownload, FileDown, Sliders, Sparkles, Compass, Copy, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
 import {
   addSongToPlaylist,
@@ -8,7 +7,7 @@ import {
   clearSongPlayable,
   enqueueSyncOutbox,
   claimSyncOutbox,
-  getLibrarySnapshot,
+  useLibrarySnapshot,
   getPlaylistSnapshotForDrive,
   markSongPlayable,
   removeSongFromPlaylist,
@@ -44,7 +43,7 @@ import { GEMMA2_DIMENSIONS, GEMMA2_MODEL, getSongVectors, importGemmaVectors, sy
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
 import { GemmaServicePanel } from './components/GemmaServicePanel.jsx';
 import { useAdaptiveDjMode } from './hooks/useAdaptiveDjMode.js';
-import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS, buildListeningMemory } from './services/listeningMemory.js';
+import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS, blockedForAppPick, buildListeningMemory } from './services/listeningMemory.js';
 import { getActiveRadio } from './services/infiniteRadio.js';
 import {
   formatDurationSeconds,
@@ -70,6 +69,12 @@ const VIEWS = { HOME: 'home', EXPLORE: 'explore', LIBRARY: 'library', DUPLICATES
 const EMPTY_LIBRARY = { songs: [], playlists: [], downloadJobs: [], importJobs: [], embeddingJobs: [], syncOutbox: [], playbackEvents: [], error: '' };
 const AUTO_QUEUE_LIMIT = 10;
 const LISTENING_HISTORY_KEY = 'listening history';
+function useEventCallback(handler) {
+  const ref = useRef(handler);
+  useLayoutEffect(() => { ref.current = handler; }, [handler]);
+  return useCallback((...args) => ref.current(...args), []);
+}
+
 function sourceHash(value = '') {
   let hash = 2166136261;
   for (const character of String(value)) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619);
@@ -562,7 +567,7 @@ function App() {
   }, [catalogue.length, view]);
 
 
-  const libraryData = useLiveQuery(getLibrarySnapshot, [], EMPTY_LIBRARY);
+  const libraryData = useLibrarySnapshot();
   const safeLibraryData = libraryData || EMPTY_LIBRARY;
   const allSongs = safeLibraryData.songs;
   const allSongsRef = useRef(allSongs);
@@ -710,6 +715,9 @@ function App() {
               operation.payload.song || { songKey: operation.entityKey },
               operation.payload.updates || {},
             );
+          } else if (operation.entityType === 'playlist-index') {
+            const playlistsForDrive = await getPlaylistSnapshotForDrive({ excludePlaylistKeys: [LISTENING_HISTORY_KEY] });
+            await driveService.writePlaylistIndex(DRIVE_FOLDER_ID, playlistsForDrive);
           } else if (operation.entityType === 'playlist-delete') {
             const playlistsForDrive = await getPlaylistSnapshotForDrive({
               excludePlaylistKeys: [LISTENING_HISTORY_KEY, operation.entityKey],
@@ -973,12 +981,36 @@ function App() {
 
   const songInfo = rawSongInfo ? { ...rawSongInfo, ...(allSongsByKey.get(rawSongInfo.songKey) || catalogueByKey.get(rawSongInfo.songKey) || (!rawSongInfo.songKey ? player.currentSong : null) || {}) } : null;
 
+  const [optimisticLikes, setOptimisticLikes] = useState(() => new Map());
+  const optimisticLikesRef = useRef(new Map());
+  const likeWritesRef = useRef(new Map());
+  const updateLikeFeedback = useCallback((key, value, expected) => {
+    const previous = optimisticLikesRef.current;
+    if (expected && previous.get(key) !== expected) return;
+    const next = new Map(previous);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    optimisticLikesRef.current = next;
+    setOptimisticLikes(next);
+  }, []);
+  useEffect(() => {
+    for (const [key, feedback] of optimisticLikes) {
+      const stored = allSongsByKey.get(key);
+      const liked = Boolean(likedPlaylist && stored?.playlistKeys?.includes(likedPlaylist.playlistKey));
+      if (!feedback.pending && liked === feedback.liked) updateLikeFeedback(key, null, feedback);
+    }
+  }, [allSongsByKey, likedPlaylist, optimisticLikes, updateLikeFeedback]);
+
   const likedSongKeys = useMemo(() => {
-    if (!likedPlaylist) return [];
-    return exploreLibrarySongs
-      .filter(song => song.playlistKeys?.includes(likedPlaylist.playlistKey))
-      .map(song => song.songKey);
-  }, [exploreLibrarySongs, likedPlaylist]);
+    const keys = new Set(likedPlaylist ? exploreLibrarySongs
+      .filter(song => song.playlistKeys?.includes(likedPlaylist.playlistKey)).map(song => song.songKey) : []);
+    for (const [key, feedback] of optimisticLikes) {
+      if (feedback.liked) keys.add(key);
+      else keys.delete(key);
+    }
+    return [...keys];
+  }, [exploreLibrarySongs, likedPlaylist, optimisticLikes]);
+  const likedSongKeySet = useMemo(() => new Set(likedSongKeys), [likedSongKeys]);
 
   const recentlyAdded = useMemo(() => {
     return [...exploreLibrarySongs]
@@ -1380,79 +1412,94 @@ function App() {
     return { ...normalized, ...stored, downloadJob: jobBySongKey.get(normalized.songKey) || null };
   }, [allSongsByKey, jobBySongKey]);
 
+  const audioVerificationRef = useRef(new Map());
   const resolvePlayableSong = useCallback(async (song, { queueIfMissing = true, showToast = false } = {}) => {
-    const localSong = await ensureLocalSong(song, song.playlistName || '');
-    let resolved = { ...song, ...localSong, downloadJob: jobBySongKey.get(localSong.songKey) || localSong.downloadJob || null };
+    const knownSong = allSongsByKey.get(getSongKey(song));
+    const localSong = song.driveFileId ? { ...knownSong, ...song } : await ensureLocalSong(song, song.playlistName || '');
+    const resolved = { ...song, ...localSong, downloadJob: jobBySongKey.get(localSong.songKey) || localSong.downloadJob || null };
 
     if (isTestSession && resolved.isTestTrack) {
       return resolved;
     }
 
-    if (resolved.driveFileId) {
-      const metadata = await driveService.getAudioFileMetadata(resolved.driveFileId);
-      if (metadata) return resolved;
-      await clearSongPlayable(resolved.songKey);
-      resolved = {
-        ...resolved,
-        driveFileId: null,
-      };
-    }
-
-    if (DRIVE_FOLDER_ID) {
-      const found = await driveService.findSongFile(resolved, DRIVE_FOLDER_ID);
-      if (found) {
-        if (found.similarity?.confidence === 'medium') {
-          const confirmed = await confirmAction(
-            `Use this Drive file for "${resolved.track}" by ${resolved.artist}?\n\nMatched file: ${found.name}\nConfidence: ${(found.similarity.score * 100).toFixed(0)}%`
-          );
-          if (!confirmed) return null;
+    const resolveMissing = async resolved => {
+      if (DRIVE_FOLDER_ID) {
+        const found = await driveService.findSongFile(resolved, DRIVE_FOLDER_ID);
+        if (found) {
+          if (found.similarity?.confidence === 'medium') {
+            const confirmed = await confirmAction(
+              `Use this Drive file for "${resolved.track}" by ${resolved.artist}?\n\nMatched file: ${found.name}\nConfidence: ${(found.similarity.score * 100).toFixed(0)}%`
+            );
+            if (!confirmed) return null;
+          }
+          if (found.similarity?.confidence && found.similarity.confidence !== 'exact') {
+            await driveService.confirmSongIndexMatch(DRIVE_FOLDER_ID, resolved, found);
+          }
+          await markSongPlayable(resolved.songKey, found.id);
+          setDriveIndexSongs(prev => {
+            if (prev.some(item => item.songKey === resolved.songKey)) return prev;
+            return [...prev, {
+              songKey: resolved.songKey,
+              artist: resolved.artist,
+              track: resolved.track,
+              album: resolved.album || '',
+              driveFileId: found.id,
+              filename: found.name,
+              mimeType: found.mimeType || 'audio/mpeg',
+              size: Number(found.size || 0),
+              updatedAt: new Date().toISOString(),
+            }];
+          });
+          return { ...resolved, driveFileId: found.id };
         }
-        if (found.similarity?.confidence && found.similarity.confidence !== 'exact') {
-          await driveService.confirmSongIndexMatch(DRIVE_FOLDER_ID, resolved, found);
-        }
-        await markSongPlayable(resolved.songKey, found.id);
-        setDriveIndexSongs(prev => {
-          if (prev.some(item => item.songKey === resolved.songKey)) return prev;
-          return [...prev, {
-            songKey: resolved.songKey,
-            artist: resolved.artist,
-            track: resolved.track,
-            album: resolved.album || '',
-            driveFileId: found.id,
-            filename: found.name,
-            mimeType: found.mimeType || 'audio/mpeg',
-            size: Number(found.size || 0),
-            updatedAt: new Date().toISOString(),
-          }];
-        });
-        return { ...resolved, driveFileId: found.id };
       }
-    }
 
-    if (queueIfMissing) {
-      const result = await queueSongForDownload(resolved);
-      const status = result.job?.status || 'queued';
-      if (result.durationLimitExceeded) {
-        const message = result.message || durationLimitMessage(resolved, result.durationSeconds);
-        if (showToast) addToast(message);
-        return {
-          ...resolved,
-          downloadBlocked: true,
-          downloadPolicyMessage: message,
-        };
+      if (queueIfMissing) {
+        const result = await queueSongForDownload(resolved);
+        const status = result.job?.status || 'queued';
+        if (result.durationLimitExceeded) {
+          const message = result.message || durationLimitMessage(resolved, result.durationSeconds);
+          if (showToast) addToast(message);
+          return {
+            ...resolved,
+            downloadBlocked: true,
+            downloadPolicyMessage: message,
+          };
+        }
+        if (showToast) {
+          addToast(result.blocked
+            ? `"${resolved.track}" was previously deleted. Use Download to restore it.`
+            : result.queued
+            ? `Queued "${resolved.track}" for Mac preparation`
+            : `"${resolved.track}" is already ${status}`);
+        }
+        return null;
       }
-      if (showToast) {
-        addToast(result.blocked
-          ? `"${resolved.track}" was previously deleted. Use Download to restore it.`
-          : result.queued
-          ? `Queued "${resolved.track}" for Mac preparation`
-          : `"${resolved.track}" is already ${status}`);
-      }
+
       return null;
+    };
+
+    if (resolved.driveFileId) {
+      const fileId = resolved.driveFileId;
+      // Coalesce click/selection verification and keep the metadata request off the transport path.
+      if (Date.now() - (audioVerificationRef.current.get(fileId) || 0) < 60000) return resolved;
+      audioVerificationRef.current.set(fileId, Date.now());
+      window.setTimeout(() => {
+        if (!knownSong) ensureLocalSong(resolved, resolved.playlistName || '').catch(error => console.warn('Local audio record update failed:', error));
+        driveService.getAudioFileMetadata(fileId).then(async metadata => {
+          if (metadata) return;
+          const current = await db.songs.where('songKey').equals(resolved.songKey).first();
+          if (current?.driveFileId && current.driveFileId !== fileId) return;
+          if (current?.driveFileId === fileId) await clearSongPlayable(resolved.songKey);
+          setDriveIndexSongs(previous => previous.filter(item => item.songKey !== resolved.songKey || item.driveFileId !== fileId));
+          await resolveMissing({ ...resolved, driveFileId: null });
+        }).catch(error => console.warn('Background audio verification failed:', error));
+      }, 0);
+      return resolved;
     }
 
-    return null;
-  }, [addToast, ensureLocalSong, isTestSession, jobBySongKey, queueSongForDownload, confirmAction]);
+    return resolveMissing(resolved);
+  }, [addToast, allSongsByKey, ensureLocalSong, isTestSession, jobBySongKey, queueSongForDownload, confirmAction]);
 
   const handleGetRecommendations = useCallback(async ({ currentSong, manualQueue = [], signal }) => {
     return await buildUpNextRecommendations({
@@ -1470,42 +1517,47 @@ function App() {
     });
   }, [exploreLibrarySongs, gemmaVectors, librarySummary.playbackEvents, likedSongKeys]);
 
+  const memoryPanelOpen = showQueue || isTasteProfileOpen || Boolean(songInfo);
+  const listeningMemory = useMemo(() => {
+    // Opening a panel refreshes time-decayed penalties even if no new events arrived.
+    const now = Date.now();
+    return { panelOpen: memoryPanelOpen, now, memory: buildListeningMemory(librarySummary.playbackEvents, { now }) };
+  }, [librarySummary.playbackEvents, memoryPanelOpen]);
+  const isBlockedForAppPick = useCallback(key => blockedForAppPick(listeningMemory.memory, key), [listeningMemory]);
   useEffect(() => {
     configurePlayback({
       enabled: isAuthenticated || isTestSession,
       resolveSong: resolvePlayableSong,
       getRecommendations: handleGetRecommendations,
       getRadioExtension: getActiveRadio,
+      isBlockedForAppPick,
     });
-  }, [configurePlayback, handleGetRecommendations, isAuthenticated, isTestSession, resolvePlayableSong]);
+  }, [configurePlayback, handleGetRecommendations, isAuthenticated, isTestSession, resolvePlayableSong, isBlockedForAppPick]);
 
   useAdaptiveDjMode(player, exploreLibrarySongs, librarySummary.playbackEvents, likedSongKeys);
 
-  // One memory object for the panels that show it, built from the existing event log only while one is open.
-  const memoryPanelOpen = showQueue || isTasteProfileOpen || Boolean(songInfo);
-  const listeningMemoryView = useMemo(() => {
-    if (!memoryPanelOpen) return null;
-    const now = Date.now();
-    return { now, memory: buildListeningMemory(librarySummary.playbackEvents, { now }) };
-  }, [memoryPanelOpen, librarySummary.playbackEvents]);
+  const listeningMemoryView = listeningMemory.panelOpen ? listeningMemory : null;
 
-  // playCount counts real listens only: 30 s or half the song (whichever comes first), once per play.
-  // Progress already re-renders App via the player state, so this effect adds no renders of its own.
-  const playbackProgress = player.progress;
-  const playbackDuration = player.duration;
+  // Count each real listen directly from the progress subscription without rendering App.
+  const { progressStore, getPlaybackSnapshot } = player;
   useEffect(() => {
-    if (!currentSongKey || !isPlaying || !(playbackDuration > 0)) return;
-    const listened = playbackProgress / 100 * playbackDuration;
-    const counted = countedPlaybackRef.current;
-    if (counted.has(currentSongKey)) {
-      // Restarting the same song (repeat-one, replay) is a new play.
-      if (listened < 2) counted.delete(currentSongKey);
-      return;
-    }
-    if (listened < Math.min(REAL_LISTEN_SECONDS, playbackDuration * REAL_LISTEN_FRACTION)) return;
-    counted.add(currentSongKey);
-    touchSongPlayed(currentSongKey).catch(error => console.error('Play count update failed:', error));
-  }, [currentSongKey, isPlaying, playbackProgress, playbackDuration]);
+    const countListen = () => {
+      const { progress, duration } = progressStore.getSnapshot();
+      const { currentSongKey, isPlaying } = getPlaybackSnapshot();
+      if (!currentSongKey || !isPlaying || !(duration > 0)) return;
+      const listened = progress / 100 * duration;
+      const counted = countedPlaybackRef.current;
+      if (counted.has(currentSongKey)) {
+        if (listened < 2) counted.delete(currentSongKey);
+        return;
+      }
+      if (listened < Math.min(REAL_LISTEN_SECONDS, duration * REAL_LISTEN_FRACTION)) return;
+      counted.add(currentSongKey);
+      touchSongPlayed(currentSongKey).catch(error => console.error('Play count update failed:', error));
+    };
+    countListen();
+    return progressStore.subscribe(countListen);
+  }, [currentSongKey, isPlaying, progressStore, getPlaybackSnapshot]);
 
   useEffect(() => {
     const pending = (playbackEventQueue || []).filter(item => item?.id && !processedPlaybackEventIdsRef.current.has(item.id));
@@ -1766,38 +1818,40 @@ function App() {
     }
   }, [addToast, deletedSongKeySet, driveSongKeySet, ensureLocalSong, persistPlaylistIndex, playlistPicker, queueSongForDownload, visiblePlaylists, setSelectedPlaylistKey, setPlaylistPicker]);
 
-  const handleToggleLike = useCallback(async song => {
-    try {
-      const localSong = await ensureLocalSong(song, 'Liked Songs');
-      const existingLiked = likedPlaylist && song.playlistKeys?.includes(likedPlaylist.playlistKey);
-      if (existingLiked) {
-        await removeSongFromPlaylist(localSong.songKey, likedPlaylist.playlistKey);
-        await persistPlaylistIndex();
-        broadcastTabMessage('library-updated', { reason: 'song-unlike' });
-        player.event('song-unlike', localSong, { userInitiated: true });
-        addToast(`Removed "${localSong.track}" from liked songs`, {
-          duration: 6500,
-          actionLabel: 'Undo',
-          onAction: () => {
-            addSongToPlaylist(localSong, 'Liked Songs', 'sisic')
-              .then(() => persistPlaylistIndex())
-              .then(() => broadcastTabMessage('library-updated', { reason: 'song-like-undo' }))
-              .catch(err => addToast(errorMessage(err)));
-          },
-        });
-      } else {
-        await addSongToPlaylist(localSong, 'Liked Songs', 'sisic');
-        await persistPlaylistIndex();
-        broadcastTabMessage('library-updated', { reason: 'song-like' });
-        player.event('song-like', localSong, { userInitiated: true });
-        addToast(`Liked "${localSong.track}"`);
-      }
-    } catch (error) {
+  const setSongLiked = useCallback((song, liked, withUndo = true) => {
+    const key = getSongKey(song);
+    const feedback = { liked, pending: true };
+    updateLikeFeedback(key, feedback);
+    player.event(liked ? 'song-like' : 'song-unlike', song, { userInitiated: true });
+    addToast(liked ? `Liked "${song.track}"` : `Removed "${song.track}" from liked songs`, !liked && withUndo ? {
+      duration: 6500, actionLabel: 'Undo', onAction: () => setSongLiked(song, true, false),
+    } : undefined);
+
+    // Serialize local edits per song so fast toggles and Undo keep click order. Drive retries use the outbox.
+    const write = (likeWritesRef.current.get(key) || Promise.resolve()).then(async () => {
+      const localSong = await ensureLocalSong(song, '');
+      if (liked) await addSongToPlaylist(localSong, 'Liked Songs', 'sisic');
+      else await removeSongFromPlaylist(key, likedPlaylist?.playlistKey || 'liked songs');
+      updateLikeFeedback(key, { liked, pending: false }, feedback);
+      broadcastTabMessage('library-updated', { reason: liked ? 'song-like' : 'song-unlike' });
+      await enqueueSyncOutbox({ entityType: 'playlist-index', entityKey: 'playlists' });
+    }).catch(error => {
+      updateLikeFeedback(key, null, feedback);
       const message = errorMessage(error);
       setActionError(message);
       addToast(message);
-    }
-  }, [addToast, ensureLocalSong, likedPlaylist, persistPlaylistIndex, player]);
+    }).finally(() => {
+      if (likeWritesRef.current.get(key) === write) likeWritesRef.current.delete(key);
+    });
+    likeWritesRef.current.set(key, write);
+    return write;
+  }, [addToast, ensureLocalSong, likedPlaylist, player, updateLikeFeedback]);
+
+  const handleToggleLike = useCallback(song => {
+    const key = getSongKey(song);
+    const liked = optimisticLikesRef.current.get(key)?.liked ?? likedSongKeySet.has(key);
+    return setSongLiked(song, !liked);
+  }, [likedSongKeySet, setSongLiked]);
 
   const handleDeletePlaylist = useCallback(async (playlist) => {
     if (!playlist || !isDeletablePlaylist(playlist)) {
@@ -2026,6 +2080,23 @@ function App() {
     }
   }, [confirmAction]);
 
+  const cardPlay = useEventCallback(handlePlaySong);
+  const cardPrepare = useEventCallback(handlePrepare);
+  const cardQueue = useEventCallback(selected => { player.addToQueue(selected); addToast(`Added "${selected.track}" to queue`); });
+  const cardNext = useEventCallback(selected => { player.enqueueNext(selected); addToast(`Playing "${selected.track}" next`); });
+  const cardPlaylist = useEventCallback(openPlaylistPicker);
+  const cardArtist = useEventCallback(song => goToMetadata('artist', song));
+  const cardAlbum = useEventCallback(song => goToMetadata('album', song));
+  const cardGenre = useEventCallback(song => goToMetadata('genre', song));
+  const cardLike = useEventCallback(handleToggleLike);
+  const cardDelete = useEventCallback(handleDeleteReadySong);
+  const cardDuplicate = useEventCallback(handleMarkDuplicate);
+  const cardRestore = useEventCallback(handleRestoreDuplicate);
+  const cardInfo = useEventCallback(setSongInfo);
+  const cardReview = useEventCallback(setReviewSong);
+  const cardSimilar = useEventCallback(setRecommendationTarget);
+  const cardModels = useMemo(() => ({ deleted: deletedSongKeySet, duplicates: duplicateSongKeySet, cache: new WeakMap() }), [deletedSongKeySet, duplicateSongKeySet]);
+
   if (!isAuthenticated && !hasAuthorizedSession) {
     return <LoginScreen onLogin={login} error={authError} busy={isAuthorizing} setupStatus={setupStatus} />;
   }
@@ -2043,32 +2114,45 @@ function App() {
   const mobilePrimaryNavItems = navItems.filter(item => item.id !== VIEWS.DUPLICATES);
   const mobileMoreActive = view === VIEWS.DUPLICATES || isTasteProfileOpen || isEqOpen;
 
-  const renderSongCard = (song, list, options = {}) => (
-    <SongCard
-      key={song.songKey}
-      song={{ ...song, isDeleted: deletedSongKeySet.has(song.songKey), isDuplicate: duplicateSongKeySet.has(song.songKey), status: playableStatus({ ...song, isDeleted: deletedSongKeySet.has(song.songKey) }) }}
-      onPlay={(selected) => handlePlaySong(selected, list, options)}
-      onPrepare={handlePrepare}
-      onAddToQueue={(selected) => { player.addToQueue(selected); addToast(`Added "${selected.track}" to queue`); }}
-      onPlayNext={(selected) => { player.enqueueNext(selected); addToast(`Playing "${selected.track}" next`); }}
-      onAddToPlaylist={openPlaylistPicker}
-      onGoToArtist={song => goToMetadata('artist', song)}
-      onGoToAlbum={song => goToMetadata('album', song)}
-      onGoToGenre={song => goToMetadata('genre', song)}
-      onToggleLike={handleToggleLike}
-      isLiked={Boolean(likedPlaylist && song.playlistKeys?.includes(likedPlaylist.playlistKey))}
-      onReview={setReviewSong}
-      onInfo={setSongInfo}
-      onMoreLikeThis={(selected) => setRecommendationTarget(selected)}
-      onDeleteReady={handleDeleteReadySong}
-      onMarkDuplicate={!selectedPlaylistKey && view !== VIEWS.DUPLICATES ? handleMarkDuplicate : undefined}
-      onRestoreDuplicate={view === VIEWS.DUPLICATES ? handleRestoreDuplicate : undefined}
-      isReadyLoose={!selectedPlaylistKey && view === VIEWS.LIBRARY}
-      isCurrentSong={player.currentSongKey === song.songKey}
-      isPlaying={player.isPlaying}
-      isDownloading={downloadingKeys.has(song.songKey)}
-    />
-  );
+  const renderSongCard = (song, list, options = {}) => {
+    let model = cardModels.cache.get(song);
+    if (!model) {
+      const isDeleted = cardModels.deleted.has(song.songKey);
+      model = { ...song, isDeleted, isDuplicate: cardModels.duplicates.has(song.songKey), status: playableStatus({ ...song, isDeleted }) };
+      cardModels.cache.set(song, model);
+    }
+    return (
+      <SongCard
+        key={song.songKey}
+        song={model}
+        onPlay={cardPlay}
+        songList={list}
+        isSearch={options.isSearch}
+        sourceType={options.sourceType}
+        sourceId={options.sourceId}
+        searchText={options.searchText}
+        onPrepare={cardPrepare}
+        onAddToQueue={cardQueue}
+        onPlayNext={cardNext}
+        onAddToPlaylist={cardPlaylist}
+        onGoToArtist={cardArtist}
+        onGoToAlbum={cardAlbum}
+        onGoToGenre={cardGenre}
+        onToggleLike={cardLike}
+        isLiked={likedSongKeySet.has(song.songKey)}
+        onReview={cardReview}
+        onInfo={cardInfo}
+        onMoreLikeThis={cardSimilar}
+        onDeleteReady={cardDelete}
+        onMarkDuplicate={!selectedPlaylistKey && view !== VIEWS.DUPLICATES ? cardDuplicate : undefined}
+        onRestoreDuplicate={view === VIEWS.DUPLICATES ? cardRestore : undefined}
+        isReadyLoose={!selectedPlaylistKey && view === VIEWS.LIBRARY}
+        isCurrentSong={player.currentSongKey === song.songKey}
+        isPlaying={player.currentSongKey === song.songKey && player.isPlaying}
+        isDownloading={downloadingKeys.has(song.songKey)}
+      />
+    );
+  };
 
   return (
     <div className="app-shell">

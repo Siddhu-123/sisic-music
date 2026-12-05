@@ -46,6 +46,11 @@ export function TileFace({ song, statusText, statusTitle, title = song.track, su
 export const SongCard = memo(function SongCard({
   song,
   onPlay,
+  songList,
+  isSearch,
+  sourceType,
+  sourceId,
+  searchText,
   onPrepare,
   onAddToQueue,
   onPlayNext,
@@ -66,6 +71,7 @@ export const SongCard = memo(function SongCard({
   isPlaying = false,
   isDownloading,
 }) {
+  const playSong = selected => onPlay(selected, songList, { isSearch, sourceType, sourceId, searchText });
   const status = statusDetails(song);
   const statusText = [
     status.label,
@@ -295,7 +301,7 @@ export const SongCard = memo(function SongCard({
 
   const glyphs = { play: playGlyph, next: nextGlyph, queue: playlistIcon, playlist: plusIcon, like: likeGlyph, similar: similarIcon, info: infoGlyph, artist: infoGlyph, album: playlistIcon };
   const actionItems = [
-    ...songActions(song, { onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).map(item => ({ ...item, glyph: glyphs[item.slot] })),
+    ...songActions(song, { onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).map(item => ({ ...item, glyph: glyphs[item.slot] })),
     onPrepare && { label: song.driveFileId ? 'Ready to stream' : 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
     onMarkDuplicate && !onRestoreDuplicate && { label: 'Duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
     onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
@@ -334,12 +340,12 @@ export const SongCard = memo(function SongCard({
         ref={triggerRef}
         onClick={() => {
           if (pointerRef.current.swiped || longPressTriggeredRef.current) return;
-          onPlay(song);
+          playSong(song);
         }}
         onKeyDown={event => {
           if (event.target !== event.currentTarget) return;
           handleCardKeyDown(event);
-          if (!event.defaultPrevented && ['Enter', ' '].includes(event.key)) { event.preventDefault(); onPlay(song); }
+          if (!event.defaultPrevented && ['Enter', ' '].includes(event.key)) { event.preventDefault(); playSong(song); }
         }}
         aria-label={`${isCurrentSong ? 'Resume' : 'Play'} ${song.track} by ${song.artist}`}
         aria-haspopup="menu"

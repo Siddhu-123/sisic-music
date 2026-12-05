@@ -1,3 +1,4 @@
+import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
 import { songActions, songLinkProps } from './songActions.js';
 import { ProgressSlider } from './ProgressSlider.jsx';
 import { useEffect, useState } from 'react';
@@ -30,13 +31,12 @@ export function ExpandedPlayer({
   onMoreLikeThis,
   onSearchLibrary,
 }) {
+  const { progress, duration } = usePlaybackProgress(player);
   const {
     currentSong,
     isPlaying,
     isSpinningDown,
     isBuffering,
-    progress,
-    duration,
     shuffleMode,
     togglePlay,
     seek,

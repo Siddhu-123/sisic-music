@@ -57,6 +57,7 @@ test('playback events include persisted source, queue, and rolling session ident
   now += 20 * 60 * 1000 + 1;
   const rolled = c.event('test-event');
   assert.notEqual(rolled.sessionId, first.sessionId);
+  c.persist({ flush: true });
   const saved = JSON.parse(storage.getItem(QUEUE_STORAGE_KEY));
   assert.equal(saved.queueId, first.queueId);
   assert.equal(saved.sessionId, rolled.sessionId);
@@ -246,6 +247,7 @@ test('StrictMode cleanup and activation replace disposed native engines and rest
 
 test('saved shuffle, volume, mute and crossfade settings survive restoration', async t => {
   const { c, storage } = fixture(t); c.setQueueAndPlay(songs); await settle(); c.toggleShuffle(); c.changeVolume(.4); c.toggleMute(); c.setCrossfade(4);
+  c.persist({ flush: true });
   const saved = JSON.parse(storage.getItem(QUEUE_STORAGE_KEY));
   assert.equal(saved.volume, .4); assert.equal(saved.muted, true); assert.equal(saved.crossfadeSeconds, 4); assert.equal(saved.shuffleMode, 'shuffle'); assert.equal(saved.originalQueue.length, 4);
 });
@@ -1132,6 +1134,7 @@ test('controller voice: enabling persists and survives restore', async t => {
 
   c.setDjVoiceEnabled(false);
   assert.equal(c.state.djVoiceEnabled, false);
+  c.persist({ flush: true });
   const restoredDisabled = new PlaybackController({
     storage,
     createAudio: () => new FakeAudio(),
@@ -1307,6 +1310,7 @@ test('syncFromStorage syncs queue and EQ state into idle tab without starting pl
   await settle();
   assert.equal(tabB.state.isPlaying, false);
   tabA.addToQueue(songs[2]);
+  tabA.persist({ flush: true });
   assert.equal(tabB.syncFromStorage(), true);
   // Manual additions play next, so the mirrored queue is a, c, b, exactly as in tab A.
   assert.deepEqual(tabA.state.queue.map(s => s.songKey), ['a', 'c', 'b']);
@@ -1328,6 +1332,7 @@ test('after syncing to another track, Play in the idle tab loads the synced trac
 
   tabA.playNext();
   await settle();
+  tabA.persist({ flush: true });
   assert.equal(tabB.syncFromStorage(), true);
   assert.equal(tabB.state.currentSong.songKey, 'b');
   assert.equal(tabB.state.error, '');
@@ -1337,4 +1342,78 @@ test('after syncing to another track, Play in the idle tab loads the synced trac
   await settle();
   assert.equal(tabB.audio.src, 'b');
   assert.equal(tabB.state.isPlaying, true);
+});
+
+
+test('progress ticks notify leaf subscribers without rendering the App snapshot consumer', async t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay([songs[0]]);
+  await settle();
+  // Model useSyncExternalStore's render boundary: App observes only the transport snapshot.
+  const appSnapshot = c.getSnapshot();
+  let appRenders = 0;
+  let leafRenders = 0;
+  const unsubscribeApp = c.subscribe(() => { appRenders++; });
+  const unsubscribeLeaf = c.progressStore.subscribe(() => { leafRenders++; });
+  for (let tick = 1; tick <= 80; tick++) {
+    c.audio.currentTime = tick / 4;
+    c.audio.emit('timeupdate');
+    c.audio.emit('timeupdate'); // duplicate native/ticker notifications are deduplicated
+  }
+  assert.equal(appRenders, 0, '80 progress ticks must cause zero App snapshot renders');
+  assert.equal(leafRenders, 80);
+  assert.equal(c.getSnapshot(), appSnapshot);
+  assert.equal(c.progressStore.getSnapshot().progress, 20);
+  c.audio.duration = 120;
+  c.audio.emit('durationchange');
+  assert.equal(appRenders, 0);
+  assert.equal(c.progressStore.getSnapshot().duration, 120);
+  c.pause();
+  assert.ok(appRenders > 0, 'transport changes still render App');
+  unsubscribeApp(); unsubscribeLeaf();
+});
+
+test('queue persistence coalesces bursts, skips unchanged snapshots, and flushes the latest edit', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 1000;
+  let writes = 0;
+  const storage = { getItem: () => null, setItem: () => { writes++; } };
+  const { c } = fixture(t, { storage, now: () => now });
+  c.persist({ flush: true });
+  const initial = writes;
+  c.persist({ flush: true });
+  assert.equal(writes, initial, 'unchanged snapshots do not serialize/write again');
+  for (let i = 1; i <= 5; i++) {
+    c.update({ queue: songs.slice(0, i % 4 + 1), queueRevision: i });
+    c.persist();
+  }
+  assert.equal(writes, initial, 'burst edits wait for the trailing write');
+  now += 250;
+  t.mock.timers.tick(250);
+  assert.equal(writes, initial + 1);
+  c.update({ queue: songs });
+  c.persist();
+  c.dispose();
+  assert.equal(writes, initial + 2, 'dispose flushes the latest edit before the timer');
+  assert.equal(c.persistTimer, null);
+});
+
+test('infinite radio skips listening-memory cooldowns without blocking user selections', async t => {
+  const { buildListeningMemory, blockedForAppPick } = await import('./listeningMemory.js');
+  const now = Date.now();
+  const events = [0, 1].map(index => ({ songKey: 'b', eventType: 'user-skip', pickedBy: 'radio',
+    positionSeconds: 3, durationSeconds: 100, createdAt: new Date(now - (index + 1) * 60000).toISOString() }));
+  const memory = buildListeningMemory(events, { now });
+  assert.equal(blockedForAppPick(memory, 'b', { now }), true);
+  const { c } = fixture(t);
+  let candidates = [songs[1], songs[2], songs[1], songs[3]];
+  c.configurePlayback({ enabled: true, getRadioExtension: () => ({ next: () => candidates.shift() }),
+    isBlockedForAppPick: key => blockedForAppPick(memory, key, { now }) });
+  c.setQueueAndPlay([songs[0]], 0, { sourceType: 'radio', sourceId: 'infinite-radio' });
+  assert.deepEqual(c.state.queue.map(song => song.songKey), ['a', 'c', 'd']);
+  candidates = [songs[1]];
+  assert.equal(c.maybeRefillInfiniteRadio(), false);
+  c.setQueueAndPlay([songs[1]], 0, { sourceType: 'library' });
+  await settle();
+  assert.equal(c.state.currentSongKey, 'b');
 });

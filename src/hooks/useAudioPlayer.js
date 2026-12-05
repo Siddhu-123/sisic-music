@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { PlaybackController, QUEUE_STORAGE_KEY } from '../services/PlaybackController.js';
 import { resolvePlaybackUrl } from '../services/playbackSource.js';
 import { subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.js';
@@ -20,7 +20,7 @@ export function useAudioPlayer() {
   useEffect(() => {
     controller.activate();
     const onVisibility = () => controller.visibilityChanged(document.hidden);
-    const onPageHide = () => controller.persist();
+    const onPageHide = () => controller.persist({ flush: true });
     const timer = window.setInterval(controller.checkSleep, 1000);
     const unsubStorage = subscribeStorageKey(QUEUE_STORAGE_KEY, () => controller.syncFromStorage());
     const unsubTab = subscribeTabMessages(msg => {
@@ -42,18 +42,19 @@ export function useAudioPlayer() {
     const onKeyDown = event => {
       if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.target?.closest?.('input, textarea, select, button, [contenteditable="true"], [role="slider"], [role="dialog"]')) return;
+      const { progress, duration } = controller.progressStore.getSnapshot();
       const action = {
         ' ': controller.togglePlay, MediaPlayPause: controller.togglePlay, MediaStop: controller.stop,
         MediaTrackNext: () => controller.playNext({ reason: 'user-next' }), MediaTrackPrevious: controller.playPrev,
-        ArrowRight: () => controller.seek(state.progress + 5 / (state.duration || 1) * 100),
-        ArrowLeft: () => controller.seek(state.progress - 5 / (state.duration || 1) * 100),
+        ArrowRight: () => controller.seek(progress + 5 / (duration || 1) * 100),
+        ArrowLeft: () => controller.seek(progress - 5 / (duration || 1) * 100),
         m: controller.toggleMute,
       }[event.key];
       if (action) { event.preventDefault(); action(); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [controller, state.duration, state.progress]);
+  }, [controller]);
 
   useEffect(() => {
     const session = navigator.mediaSession;
@@ -86,13 +87,18 @@ export function useAudioPlayer() {
     const session = navigator.mediaSession;
     if (!session) return;
     session.playbackState = state.currentSong ? (state.isPlaying ? 'playing' : 'paused') : 'none';
-    try {
-      session.setPositionState?.(state.duration > 0 ? {
-        duration: state.duration, position: Math.min(state.duration, state.progress / 100 * state.duration),
-        playbackRate: (state.rpm / 45) * state.pitchModifier,
-      } : undefined);
-    } catch { /* position reporting is optional */ }
-  }, [state.currentSong, state.isPlaying, state.duration, state.progress, state.rpm, state.pitchModifier]);
+    const reportPosition = () => {
+      const { duration, progress } = controller.progressStore.getSnapshot();
+      try {
+        session.setPositionState?.(duration > 0 ? {
+          duration, position: Math.min(duration, progress / 100 * duration),
+          playbackRate: (state.rpm / 45) * state.pitchModifier,
+        } : undefined);
+      } catch { /* position reporting is optional */ }
+    };
+    reportPosition();
+    return controller.progressStore.subscribe(reportPosition);
+  }, [controller, state.currentSong, state.isPlaying, state.rpm, state.pitchModifier]);
 
-  return { ...state, audioRef: controller.audioRef, ...Object.fromEntries(ACTIONS.map(name => [name, controller[name]])) };
+  return useMemo(() => ({ ...state, progressStore: controller.progressStore, getPlaybackSnapshot: controller.getSnapshot, audioRef: controller.audioRef, ...Object.fromEntries(ACTIONS.map(name => [name, controller[name]])) }), [controller, state]);
 }
