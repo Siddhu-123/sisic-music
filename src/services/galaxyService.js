@@ -197,8 +197,15 @@ export function frameCoordinates(coords = []) {
   });
 }
 
+function parseOptionalNumber(value) {
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (typeof value === 'string' && !value.trim()) return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
 function energyLabel(energy) {
-  if (!Number.isFinite(energy)) return '';
+  if (energy === null || !Number.isFinite(energy)) return '';
   if (energy >= 0.7) return 'High energy';
   if (energy >= 0.42) return 'Mid-groove';
   return 'Low-key chill';
@@ -236,7 +243,7 @@ function describeCluster(songs) {
       .filter(Boolean);
     const year = Number(song.year || String(song.releaseDate || '').slice(0, 4));
     const era = Number.isInteger(year) && year >= 1000 ? `${Math.floor(year / 10) * 10}s` : '';
-    const energy = String(song.energy ?? '').trim() ? Number(song.energy) : NaN;
+    const energy = parseOptionalNumber(song.energy);
     tallyClusterLabels(facets, songFacets);
     tallyClusterLabels(leadArtists, artists.slice(0, 1));
     tallyClusterLabels(traits, [...songFacets, ...artists, energyLabel(energy), era]);
@@ -385,7 +392,15 @@ export function computeGalaxyTasteOverlay(points = [], {
   now = Date.now(),
 } = {}) {
   if (!points.length) {
-    return { metricsByKey: new Map(), edges: [], clusterSummary: new Map(), hasSignal: false };
+    return {
+      metricsByKey: new Map(),
+      edges: [],
+      clusterSummary: new Map(),
+      hasSignal: false,
+      anchorIndex: -1,
+      anchorSongKey: null,
+      anchorTrack: null,
+    };
   }
 
   const vectors = new Array(points.length);
@@ -427,12 +442,7 @@ export function computeGalaxyTasteOverlay(points = [], {
     return row;
   };
 
-  let latestEventMs = 0;
-  for (const event of playbackEvents || []) {
-    const parsed = typeof event?.createdAt === 'number' ? event.createdAt : Date.parse(event?.createdAt);
-    if (Number.isFinite(parsed) && parsed > latestEventMs) latestEventMs = parsed;
-  }
-  const refNow = latestEventMs > 0 ? Math.min(now, latestEventMs) : now;
+  const refNow = Number.isFinite(now) ? now : Date.now();
   const recentCutoff = refNow - (recentDays * DAY_MS);
 
   const baselineAcc = new Float32Array(dims || 1);
@@ -447,7 +457,9 @@ export function computeGalaxyTasteOverlay(points = [], {
     if (event.eventType === 'playback-start' || event.eventType === 'playback-replay') stat.plays += 1;
     if (event.eventType === 'user-skip') stat.skips += 1;
     const ts = typeof event?.createdAt === 'number' ? event.createdAt : Date.parse(event?.createdAt);
-    const eventTime = Number.isFinite(ts) ? ts : refNow;
+    const hasValidTs = Number.isFinite(ts);
+    const eventTime = hasValidTs ? ts : refNow;
+    const isRecent = hasValidTs && eventTime >= recentCutoff;
     if (eventTime > stat.lastAt) stat.lastAt = eventTime;
 
     const w = outcomeWeight(event);
@@ -456,18 +468,18 @@ export function computeGalaxyTasteOverlay(points = [], {
       const decay = Math.pow(0.5, Math.max(0, refNow - eventTime) / (21 * DAY_MS));
       const mass = w * decay;
       stat.positive += mass;
-      if (eventTime >= recentCutoff) stat.recentPositive += w;
+      if (isRecent) stat.recentPositive += w;
       if (vec && vec.length === dims) {
         addWeighted(baselineAcc, vec, mass);
         baselineMass += mass;
-        if (eventTime >= recentCutoff) {
+        if (isRecent) {
           addWeighted(recentAcc, vec, w);
           recentMass += w;
         }
       }
     } else if (w < 0) {
       stat.negative += Math.abs(w);
-      if (vec && vec.length === dims && eventTime >= recentCutoff) {
+      if (vec && vec.length === dims && isRecent) {
         addWeighted(recentAcc, vec, w * 0.45);
       }
     }
@@ -531,9 +543,11 @@ export function computeGalaxyTasteOverlay(points = [], {
     const isSkipped = Boolean(stat && stat.skips > 0 && stat.negative > stat.positive);
     const normFocus = hasSignal
       ? Math.max(0.06, Math.min(1, (rawFocus[i] - focusRange.lo) / (focusRange.hi - focusRange.lo)))
-      : 0.72;
-    const focus = isCurrent ? 1 : (isSkipped ? Math.min(0.22, normFocus * 0.4) : normFocus);
-    const delta = hasSignal ? Math.max(-1, Math.min(1, rawShift[i] / shiftMag)) : 0;
+      : null;
+    const focus = hasSignal
+      ? (isCurrent ? 1 : (isSkipped ? Math.min(0.22, normFocus * 0.4) : normFocus))
+      : null;
+    const delta = hasSignal ? Math.max(-1, Math.min(1, rawShift[i] / shiftMag)) : null;
 
     let status = 'core';
     if (isCurrent) status = 'playing';
@@ -542,13 +556,20 @@ export function computeGalaxyTasteOverlay(points = [], {
     else if (hasSignal && (delta > 0.24 || (stat?.recentPositive > 0 && focus >= 0.55))) status = 'rising';
     else if (hasSignal && delta < -0.26) status = 'fading';
 
-    const matchPct = Math.round(Math.max(5, Math.min(99, focus * 100)));
+    const focusPct = focus !== null ? Math.round(Math.max(5, Math.min(99, focus * 100))) : null;
+    const deltaPct = delta !== null ? Math.round(delta * 100) : null;
+    const canonicalPlays = parseOptionalNumber(point.playCount);
     const entry = {
       focus,
+      focusPct,
       delta,
+      deltaPct,
       status,
-      matchPct,
+      similarity: null,
+      similarityPct: null,
+      matchPct: null,
       plays: stat?.plays || 0,
+      canonicalPlays,
       skips: stat?.skips || 0,
       isLiked,
     };
@@ -559,10 +580,12 @@ export function computeGalaxyTasteOverlay(points = [], {
       summary = { sumFocus: 0, count: 0, risingCount: 0, coreCount: 0 };
       clusterSummary.set(point.clusterId, summary);
     }
-    summary.sumFocus += focus;
-    summary.count += 1;
+    if (focus !== null) {
+      summary.sumFocus += focus;
+      summary.count += 1;
+      if (focus >= 0.6) summary.coreCount += 1;
+    }
     if (status === 'rising') summary.risingCount += 1;
-    if (focus >= 0.6) summary.coreCount += 1;
   }
 
   // Constellation bridge links from current playing track (or strongest focus anchor) to top neighbors
@@ -575,8 +598,53 @@ export function computeGalaxyTasteOverlay(points = [], {
       if (f > bestF) { bestF = f; anchorIndex = i; }
     }
   }
-  const anchorVec = anchorIndex >= 0 ? vectors[anchorIndex] : null;
+  const anchorPoint = anchorIndex >= 0 ? points[anchorIndex] : null;
+  const anchorSongKey = anchorPoint ? anchorPoint.songKey : (currentKey || null);
+  const anchorTrack = anchorPoint?.track || currentSong?.track || null;
+  let anchorVec = anchorIndex >= 0 ? vectors[anchorIndex] : null;
+  if (!anchorVec && currentSong && dims) {
+    if (mode === 'audio') {
+      const resolvedAnchor = resolveSongAudioVector(currentSong, gemmaVectors);
+      if (resolvedAnchor?.vector?.length === dims && (!activeModel || resolvedAnchor.model === activeModel)) {
+        anchorVec = resolvedAnchor.vector;
+      }
+    } else {
+      const metaAnchor = getSongEmbedding(currentSong);
+      if (metaAnchor?.length === dims) anchorVec = metaAnchor;
+    }
+  }
+
   if (anchorVec && anchorVec.length === dims) {
+    const anchorG = mode === 'audio' && anchorSongKey ? gemmaVectors?.get?.(anchorSongKey) : null;
+    for (let i = 0; i < points.length; i++) {
+      const vec = vectors[i];
+      if (!vec || vec.length !== dims) continue;
+      const key = points[i].songKey;
+      const entry = metricsByKey.get(key);
+      if (!entry) continue;
+      if (key === anchorSongKey) {
+        entry.similarity = 1;
+        entry.similarityPct = 100;
+        entry.matchPct = 100;
+        continue;
+      }
+      let sim = dot(anchorVec, vec);
+      if (mode === 'audio' && anchorG?.endVector) {
+        const candG = gemmaVectors?.get?.(key);
+        if (
+          candG?.startVector
+          && anchorG.endVector.length === candG.startVector.length
+          && (!anchorG.embeddingModel || !candG.embeddingModel || anchorG.embeddingModel === candG.embeddingModel)
+        ) {
+          sim = (0.55 * sim) + (0.45 * dot(anchorG.endVector, candG.startVector));
+        }
+      }
+      const similarityPct = Math.round(Math.max(0, Math.min(1, sim)) * 100);
+      entry.similarity = sim;
+      entry.similarityPct = similarityPct;
+      entry.matchPct = similarityPct;
+    }
+
     const scoredNeighbors = [];
     for (let i = 0; i < points.length; i++) {
       if (i === anchorIndex || !vectors[i] || vectors[i].length !== dims) continue;
@@ -585,11 +653,64 @@ export function computeGalaxyTasteOverlay(points = [], {
     }
     scoredNeighbors.sort((a, b) => b.score - a.score);
     for (const nbr of scoredNeighbors.slice(0, 7)) {
-      edges.push([anchorIndex, nbr.index, Math.max(0.2, Math.min(1, nbr.score))]);
+      edges.push([anchorIndex >= 0 ? anchorIndex : 0, nbr.index, Math.max(0.2, Math.min(1, nbr.score))]);
     }
   }
 
-  return { metricsByKey, edges, clusterSummary, hasSignal, anchorIndex };
+  return {
+    metricsByKey,
+    edges,
+    clusterSummary,
+    hasSignal,
+    anchorIndex,
+    anchorSongKey,
+    anchorTrack,
+  };
+}
+
+export function selectNextConstellationSongs({
+  points = [],
+  metricsByKey = new Map(),
+  currentSong = null,
+  anchorSongKey = null,
+  selectedClusterId = -1,
+  highlightMode = 'focus',
+  hasSignal = false,
+  limit = 5,
+} = {}) {
+  const currentKey = currentSong ? (currentSong.songKey || getSongKey(currentSong)) : '';
+  const scope = points.filter(song => song.driveFileId
+    && song.songKey !== currentKey
+    && (highlightMode === 'shift' || !anchorSongKey || song.songKey !== anchorSongKey)
+    && (selectedClusterId < 0 || song.clusterId === selectedClusterId));
+
+  return [...scope]
+    .sort((a, b) => {
+      const ma = metricsByKey.get(a.songKey);
+      const mb = metricsByKey.get(b.songKey);
+      if (highlightMode === 'shift') {
+        const da = hasSignal && Number.isFinite(ma?.delta) ? ma.delta : -Infinity;
+        const db = hasSignal && Number.isFinite(mb?.delta) ? mb.delta : -Infinity;
+        return db - da;
+      }
+      const sa = Number.isFinite(ma?.similarity) ? ma.similarity : (hasSignal && Number.isFinite(ma?.focus) ? ma.focus : -Infinity);
+      const sb = Number.isFinite(mb?.similarity) ? mb.similarity : (hasSignal && Number.isFinite(mb?.focus) ? mb.focus : -Infinity);
+      if (sb !== sa) return sb - sa;
+      return (mb?.focus ?? 0) - (ma?.focus ?? 0);
+    })
+    .slice(0, limit);
+}
+
+export function formatNextPathValue({ metric, highlightMode = 'focus', hasSignal = false } = {}) {
+  if (!metric) return null;
+  if (highlightMode === 'shift') {
+    if (!hasSignal || !Number.isFinite(metric.delta)) return null;
+    const pct = Math.round(metric.delta * 100);
+    return pct > 0 ? `+${pct}%` : `${pct}%`;
+  }
+  if (Number.isFinite(metric.similarityPct)) return `${metric.similarityPct}%`;
+  if (hasSignal && Number.isFinite(metric.focusPct)) return `${metric.focusPct}%`;
+  return null;
 }
 
 /**
@@ -604,10 +725,10 @@ export function describeGalaxyTrackAndTransition(point, {
   if (!point) return null;
   const genres = getSongGenres(point).filter(label => !GENERIC_LABELS.has(label));
   const moods = getSongMoods(point).filter(label => !GENERIC_LABELS.has(label));
-  const energyVal = Number(point.energy);
-  const bpmVal = Number(point.bpm);
+  const energyVal = parseOptionalNumber(point.energy);
+  const bpmVal = parseOptionalNumber(point.bpm);
 
-  const energyFeel = energyLabel(energyVal);
+  const energyFeel = energyVal !== null ? energyLabel(energyVal) : '';
   const feelParts = [...moods.slice(0, 2)];
   if (energyFeel && !feelParts.some(m => m.toLowerCase().includes(energyFeel.split(' ')[0].toLowerCase()))) {
     feelParts.push(energyFeel);
@@ -637,8 +758,8 @@ export function describeGalaxyTrackAndTransition(point, {
       ? dot(prevG.endVector, curG.startVector)
       : null;
 
-    const prevBpm = Number(prevPoint.bpm);
-    const bpmDelta = (Number.isFinite(bpmVal) && bpmVal > 0 && Number.isFinite(prevBpm) && prevBpm > 0)
+    const prevBpm = parseOptionalNumber(prevPoint.bpm);
+    const bpmDelta = (bpmVal !== null && bpmVal > 0 && prevBpm !== null && prevBpm > 0)
       ? Math.round(bpmVal - prevBpm)
       : null;
 
@@ -647,7 +768,9 @@ export function describeGalaxyTrackAndTransition(point, {
       fromArtist: prevPoint.artist || '',
       sameCluster: prevPoint.clusterId === point.clusterId,
       soundMatchPct: soundCos !== null ? Math.round(Math.max(0, Math.min(99, ((soundCos + 1) / 2) * 100))) : null,
+      soundSpaceLabel: sameAudioModel ? curResolved.model : 'metadata tags',
       seamMatchPct: seamCos !== null ? Math.round(Math.max(0, Math.min(99, ((seamCos + 1) / 2) * 100))) : null,
+      seamModel: seamCos !== null ? (curG?.embeddingModel || prevG?.embeddingModel || 'audio boundary') : null,
       bpmDelta,
     };
   }
@@ -655,9 +778,9 @@ export function describeGalaxyTrackAndTransition(point, {
   return {
     genre: genres[0] || point.genre || 'Open format',
     feel: feelParts.join(' · ') || 'Atmospheric',
-    bpm: Number.isFinite(bpmVal) && bpmVal > 0 ? Math.round(bpmVal) : null,
+    bpm: bpmVal !== null && bpmVal > 0 ? Math.round(bpmVal) : null,
     musicalKey: point.musicalKey || '',
-    energyPct: Number.isFinite(energyVal) ? Math.round(Math.max(0, Math.min(100, energyVal * 100))) : null,
+    energyPct: energyVal !== null ? Math.round(Math.max(0, Math.min(100, energyVal * 100))) : null,
     clusterLabel: cluster?.label || 'Cluster',
     clusterSize: cluster?.songs?.length || 0,
     transition,

@@ -7,9 +7,11 @@ import {
   clusterVectors,
   computeGalaxyTasteOverlay,
   describeGalaxyTrackAndTransition,
+  formatNextPathValue,
   frameCoordinates,
   labelCluster,
   labelClusters,
+  selectNextConstellationSongs,
 } from './galaxyService.js';
 
 function audioVector(index, dims = 200) {
@@ -192,4 +194,148 @@ test('describeGalaxyTrackAndTransition extracts traits and seam/sound transition
   assert.equal(info.transition.bpmDelta, 8);
   assert.ok(info.transition.soundMatchPct > 90);
   assert.ok(info.transition.seamMatchPct > 90);
+  assert.equal(info.transition.soundSpaceLabel, 'embeddinggemma-2');
+});
+
+test('describeGalaxyTrackAndTransition hides missing energy while preserving real numeric zero', () => {
+  const missingNull = describeGalaxyTrackAndTransition({ songKey: 'n1', track: 'T1', artist: 'A', energy: null });
+  const missingBlank = describeGalaxyTrackAndTransition({ songKey: 'n2', track: 'T2', artist: 'A', energy: '   ' });
+  const missingUndef = describeGalaxyTrackAndTransition({ songKey: 'n3', track: 'T3', artist: 'A' });
+  assert.equal(missingNull.energyPct, null);
+  assert.equal(missingBlank.energyPct, null);
+  assert.equal(missingUndef.energyPct, null);
+  assert.ok(!missingNull.feel.includes('Low-key chill'));
+  assert.ok(!missingBlank.feel.includes('Low-key chill'));
+
+  const realZero = describeGalaxyTrackAndTransition({ songKey: 'z1', track: 'T4', artist: 'A', energy: 0 });
+  const stringZero = describeGalaxyTrackAndTransition({ songKey: 'z2', track: 'T5', artist: 'A', energy: '0' });
+  assert.equal(realZero.energyPct, 0);
+  assert.equal(stringZero.energyPct, 0);
+  assert.ok(realZero.feel.includes('Low-key chill'));
+  assert.ok(stringZero.feel.includes('Low-key chill'));
+});
+
+test('computeGalaxyTasteOverlay anchors 7-day recent window to now rather than stale latest event', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = 1_800_000_000_000;
+  const songs = Array.from({ length: 8 }, (_, i) => ({
+    songKey: `s${i}`,
+    track: `Song ${i}`,
+    artist: i < 4 ? 'Artist A' : 'Artist B',
+    driveFileId: `drive-${i}`,
+  }));
+  const galaxy = buildGalaxy(songs);
+  const staleEvents = [
+    { songKey: 's0', eventType: 'playback-replay', positionSeconds: 180, durationSeconds: 180, createdAt: now - 14 * DAY },
+    { songKey: 's1', eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: now - 10 * DAY },
+  ];
+
+  const overlay = computeGalaxyTasteOverlay(galaxy.points, {
+    mode: galaxy.mode,
+    playbackEvents: staleEvents,
+    now,
+  });
+  assert.equal(overlay.hasSignal, true);
+  const s0 = overlay.metricsByKey.get('s0');
+  assert.equal(s0.delta, 0);
+  assert.notEqual(s0.status, 'rising');
+});
+
+test('next-path metrics hide fake scores without signal, use real cosine similarity in match mode, and signed delta in shifts mode', () => {
+  const mkVec = angle => [Math.cos(angle), Math.sin(angle), 0, 0, 0, 0, 0, 0];
+  const songs = [
+    { songKey: 'cur', track: 'Current', artist: 'A', driveFileId: 'd0' },
+    { songKey: 'near', track: 'Near', artist: 'A', driveFileId: 'd1' },
+    { songKey: 'mid', track: 'Mid', artist: 'A', driveFileId: 'd2' },
+    { songKey: 'far', track: 'Far', artist: 'B', driveFileId: 'd3' },
+  ];
+  const gemmaVectors = new Map([
+    ['cur', { songKey: 'cur', embeddingModel: 'test-model', dimensions: 8, vector: mkVec(0.0) }],
+    ['near', { songKey: 'near', embeddingModel: 'test-model', dimensions: 8, vector: mkVec(0.25) }],
+    ['mid', { songKey: 'mid', embeddingModel: 'test-model', dimensions: 8, vector: mkVec(0.65) }],
+    ['far', { songKey: 'far', embeddingModel: 'test-model', dimensions: 8, vector: mkVec(1.1) }],
+  ]);
+  // Force metadata mode so 4 songs all build cleanly with 8D gemmaVectors mapped in overlay or test audio mode with minAudioSongs=2
+  const galaxy = buildGalaxy(songs, { minAudioSongs: 2, gemmaVectors });
+  assert.equal(galaxy.mode, 'audio');
+
+  const noSignal = computeGalaxyTasteOverlay(galaxy.points, { mode: 'audio', gemmaVectors });
+  assert.equal(noSignal.hasSignal, false);
+  const noSigMetric = noSignal.metricsByKey.get('near');
+  assert.equal(noSigMetric.focus, null);
+  assert.equal(noSigMetric.focusPct, null);
+  assert.equal(noSigMetric.matchPct, null);
+  assert.equal(formatNextPathValue({ metric: noSigMetric, highlightMode: 'focus', hasSignal: false }), null);
+  assert.equal(formatNextPathValue({ metric: noSigMetric, highlightMode: 'shift', hasSignal: false }), null);
+
+  const now = Date.now();
+  const events = [
+    { songKey: 'far', eventType: 'playback-replay', positionSeconds: 180, durationSeconds: 180, createdAt: now - 1000 * 60 },
+    { songKey: 'far', eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: now - 1000 * 120 },
+    { songKey: 'far', eventType: 'playback-replay', positionSeconds: 180, durationSeconds: 180, createdAt: now - 1000 * 180 },
+    { songKey: 'mid', eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: now - 1000 * 60 * 60 * 24 * 10 },
+  ];
+  const withCurrent = computeGalaxyTasteOverlay(galaxy.points, {
+    mode: 'audio',
+    gemmaVectors,
+    playbackEvents: events,
+    likedSongKeys: ['near', 'mid', 'far'],
+    currentSong: songs[0],
+    now,
+  });
+
+  const orderedMatch = selectNextConstellationSongs({
+    points: galaxy.points,
+    metricsByKey: withCurrent.metricsByKey,
+    currentSong: songs[0],
+    anchorSongKey: withCurrent.anchorSongKey,
+    highlightMode: 'focus',
+    hasSignal: withCurrent.hasSignal,
+  });
+  assert.deepEqual(orderedMatch.map(s => s.songKey), ['near', 'mid', 'far']);
+  const matchPcts = orderedMatch.map(s => withCurrent.metricsByKey.get(s.songKey).matchPct);
+  assert.ok(matchPcts[0] > matchPcts[1] && matchPcts[1] > matchPcts[2]);
+  assert.ok(matchPcts[0] < 99);
+  assert.equal(
+    formatNextPathValue({ metric: withCurrent.metricsByKey.get('near'), highlightMode: 'focus', hasSignal: true }),
+    `${matchPcts[0]}%`,
+  );
+
+  const orderedShift = selectNextConstellationSongs({
+    points: galaxy.points,
+    metricsByKey: withCurrent.metricsByKey,
+    currentSong: songs[0],
+    anchorSongKey: withCurrent.anchorSongKey,
+    highlightMode: 'shift',
+    hasSignal: withCurrent.hasSignal,
+  });
+  const shiftDeltas = orderedShift.map(s => withCurrent.metricsByKey.get(s.songKey).delta);
+  assert.ok(shiftDeltas[0] >= shiftDeltas[1] && shiftDeltas[1] >= shiftDeltas[2]);
+  const topDeltaPct = Math.round(shiftDeltas[0] * 100);
+  const expectedShiftStr = topDeltaPct > 0 ? `+${topDeltaPct}%` : `${topDeltaPct}%`;
+  assert.equal(
+    formatNextPathValue({
+      metric: withCurrent.metricsByKey.get(orderedShift[0].songKey),
+      highlightMode: 'shift',
+      hasSignal: true,
+    }),
+    expectedShiftStr,
+  );
+  assert.match(expectedShiftStr, /^[+-]?\d+%$/);
+
+  const withoutCurrent = computeGalaxyTasteOverlay(galaxy.points, {
+    mode: 'audio',
+    gemmaVectors,
+    playbackEvents: events,
+    likedSongKeys: ['mid'],
+    now,
+  });
+  const seedShift = selectNextConstellationSongs({
+    points: galaxy.points,
+    metricsByKey: withoutCurrent.metricsByKey,
+    anchorSongKey: withoutCurrent.anchorSongKey,
+    highlightMode: 'shift',
+    hasSignal: withoutCurrent.hasSignal,
+  });
+  assert.equal(seedShift[0].songKey, 'far');
 });
