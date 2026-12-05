@@ -6,6 +6,7 @@ import {
 } from './tasteEmbeddingService.js';
 import { buildInterests, interestAffinity } from './tasteInterests.js';
 import { createSessionSteer, outcomeWeight } from './behaviourLearning.js';
+import { buildListeningMemory, isCoolingDown, memoryPenalty, recentlyStartedKeys } from './listeningMemory.js';
 
 export const PLAYBACK_SESSION_GAP_MS = 20 * 60 * 1000;
 export function currentSessionEvents(events = [], gapMs = PLAYBACK_SESSION_GAP_MS) {
@@ -21,6 +22,7 @@ export function currentSessionEvents(events = [], gapMs = PLAYBACK_SESSION_GAP_M
 export const PLAYBACK_START_EVENT_TYPES = Object.freeze(['playback-start', 'playback-resume']);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const APP_PICKERS = ['autoplay', 'dj', 'radio'];
 // How quickly "what you were just listening to" fades into long-term taste.
 const SEQUENCE_HALF_LIFE_MS = 6 * 60 * 60 * 1000;
 // A time-of-day vector starts from long-term taste and moves toward that
@@ -125,9 +127,12 @@ function addEventToTrack(track, event) {
 
   if (PLAYBACK_START_EVENT_TYPES.includes(eventType)) {
     track.starts += 1;
-    track.positiveWeight += eventType === 'playback-resume' ? 0.32 : 0.38;
+    // A start the app chose (Up Next, DJ, radio) says nothing about taste; only the user's own starts count.
+    if (!APP_PICKERS.includes(event.pickedBy)) track.positiveWeight += eventType === 'playback-resume' ? 0.32 : 0.38;
   }
-  if (eventType === 'playback-complete') {
+  // The DJ logs dj-transition, not playback-complete, when it crossfades out of a song near its end.
+  const djCompletion = eventType === 'dj-transition' && completionRatio(event) >= 0.8;
+  if (eventType === 'playback-complete' || djCompletion) {
     track.completeCount += 1;
     track.positiveWeight += 1;
   } else if (eventType === 'playback-pause') {
@@ -435,12 +440,6 @@ function recencyPenalty(lastPlayedAt, now) {
   return Math.max(0, 0.26 * (1 - Math.min(1, ageDays / 14)));
 }
 
-function skipPenalty(lastSkippedAt, now) {
-  if (!lastSkippedAt) return 0;
-  const ageDays = Math.max(0, (now - lastSkippedAt) / DAY_MS);
-  return Math.max(0, 0.3 * (1 - Math.min(1, ageDays / 7)));
-}
-
 function lookup(mapOrObject, key) {
   return mapOrObject instanceof Map ? mapOrObject.get(key) : mapOrObject?.[key];
 }
@@ -451,6 +450,10 @@ export function rankContextualSongs(songs = [], options = {}) {
   const excluded = new Set(options.excludeSongKeys || []);
   const playCountByKey = options.playCountByKey || new Map();
   const now = timestampValue(options.now, Date.now());
+  // Short-term memory of what the user rejected recently (replaces the flat 7-day skip penalty).
+  const memory = options.listeningMemory
+    || (profile?.sessions?.length ? buildListeningMemory(profile.sessions.flatMap(session => session.events || []), { now }) : null);
+  const appPick = options.appPick !== false;
   // Stale sessions hand their weight back to long-term taste instead of
   // steering today's picks with what was played weeks ago.
   const sequenceWeight = Number.isFinite(profile?.sequenceWeight) ? Math.min(1, Math.max(0, profile.sequenceWeight)) : 1;
@@ -483,7 +486,7 @@ export function rankContextualSongs(songs = [], options = {}) {
       const popularityBoost = Math.min(0.14, Math.log1p(plays) * 0.045);
       const discoveryBoost = plays === 0 ? (profile?.hasSignal ? 0.035 : 0.05) : 0;
       const recentPenalty = recencyPenalty(lookup(profile?.lastPlayedAtByKey, key), now)
-        + skipPenalty(lookup(profile?.lastSkippedAtByKey, key), now);
+        + (memory ? memoryPenalty(memory, key) : 0);
       const score = (tasteAffinity * tasteWeight)
         + (sequenceAffinity * 0.3 * sequenceWeight)
         - (skipAffinity * 0.28)
@@ -501,7 +504,9 @@ export function rankContextualSongs(songs = [], options = {}) {
         plays,
       };
     })
-    .filter(item => item.key && !excluded.has(item.key));
+    .filter(item => item.key && !excluded.has(item.key)
+      // A cooldown only ever stops app picks; it expires on its own after six hours.
+      && !(appPick && memory && isCoolingDown(memory, item.key, now)));
 
   const limit = Math.floor(Math.max(0, finiteNumber(options.limit, scored.length)));
   const selected = [];
@@ -640,6 +645,8 @@ export function validateAndNormalizeVector(vector, expectedDimensions = EMBEDDIN
  * with strict space separation (never mixing metadata and audio vectors) and honest fallback
  * to contextual playback signals when absent or incompatible.
  */
+const UP_NEXT_POOL_SIZE = 300;
+
 export async function buildUpNextRecommendations({
   currentSong,
   librarySongs = [],
@@ -652,7 +659,10 @@ export async function buildUpNextRecommendations({
   getEmbedding,
   gemmaVectors: gemmaVectorsOption,
   sessionSteer,
+  listeningMemory: memoryOption,
+  now: nowOption,
 } = {}) {
+  const now = timestampValue(nowOption, Date.now());
   // An empty map means "no Gemma vectors yet": keep the old MusiCNN/metadata path untouched.
   const gemmaVectors = gemmaVectorsOption?.size ? gemmaVectorsOption : null;
   if (!currentSong || !Array.isArray(librarySongs) || librarySongs.length === 0) return [];
@@ -660,8 +670,11 @@ export async function buildUpNextRecommendations({
   if (!currentKey) return [];
 
   // 1. Build exclusion sets: current track, recent history, manual queue
-  const recentKeys = new Set(recentlyPlayedKeys);
+  // Songs started in the last three hours come from the event log, so a reload does not forget them.
+  const recentKeys = recentlyStartedKeys(playbackEvents, { now });
+  for (const key of recentlyPlayedKeys || []) recentKeys.add(key);
   recentKeys.add(currentKey);
+  const memory = memoryOption || buildListeningMemory(playbackEvents, { now });
   const manualKeys = new Set((manualQueue || []).map(s => s?.songKey || getSongKey(s)).filter(Boolean));
 
   const hasDriveFiles = librarySongs.some(s => s?.driveFileId);
@@ -681,8 +694,6 @@ export async function buildUpNextRecommendations({
 
     seenCandidateKeys.add(key);
     candidates.push(song);
-    // Bounded candidate pool: cap at 80 candidate tracks to keep recommendation computation fast
-    if (candidates.length >= 80) break;
   }
 
   if (candidates.length === 0) return [];
@@ -740,14 +751,30 @@ export async function buildUpNextRecommendations({
     targetDimensions: currentMeta?.dimensions || gemmaDimensions || EMBEDDING_DIMENSIONS,
     gemmaVectors,
     likedSongKeys,
-    now: Date.now(),
+    now,
   });
+
+  // Cheap contextual score over every candidate, then keep only the best for the vector step.
+  const candidateByKey = new Map(candidates.map(song => [song.songKey || getSongKey(song), song]));
+  const rankedContextual = rankContextualSongs(candidates, {
+    profile,
+    likedSongKeys,
+    excludeSongKeys: Array.from(recentKeys),
+    limit: UP_NEXT_POOL_SIZE,
+    gemmaVectors,
+    sessionSteer: activeSteer,
+    listeningMemory: memory,
+    appPick: true,
+    now,
+  });
+  if (rankedContextual.length === 0) return [];
+  const shortlist = rankedContextual.map(item => candidateByKey.get(item.songKey || getSongKey(item)) || item);
 
   // 4. Rank candidates using embedding similarity when available and compatible, with honest fallback.
   const hasEmbedding = Boolean(currentVector && currentMeta);
 
   const scored = [];
-  for (const candidate of candidates) {
+  for (const candidate of shortlist) {
     const candKey = candidate.songKey || getSongKey(candidate);
     let candMeta = null;
     let candVector = null;
@@ -797,18 +824,6 @@ export async function buildUpNextRecommendations({
     });
   }
 
-  // Rank with contextual signals (play counts, skip affinity, sequence affinity, liked boost, recency penalty, artist diversity)
-  const rankedContextual = rankContextualSongs(
-    scored.map(s => s.candidate),
-    {
-      profile,
-      likedSongKeys,
-      excludeSongKeys: Array.from(recentKeys),
-      limit: candidates.length,
-      gemmaVectors,
-      sessionSteer: activeSteer,
-    }
-  );
   const contextualScoreByKey = new Map(rankedContextual.map((item, idx) => [
     item.songKey || getSongKey(item),
     item.recommendationScore ?? (1 - idx / Math.max(1, rankedContextual.length)),

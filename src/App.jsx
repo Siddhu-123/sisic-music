@@ -1379,7 +1379,6 @@ function App() {
       playbackEvents: librarySummary.playbackEvents,
       ...(gemmaVectors.size ? { gemmaVectors } : {}),
       likedSongKeys,
-      recentlyPlayedKeys: Array.from(countedPlaybackRef.current || []),
       manualQueue,
       limit: 6,
       signal,
@@ -1400,12 +1399,23 @@ function App() {
 
   useAdaptiveDjMode(player, exploreLibrarySongs, librarySummary.playbackEvents, likedSongKeys);
 
+  // playCount counts real listens only: 30 s or half the song (whichever comes first), once per play.
+  // Progress already re-renders App via the player state, so this effect adds no renders of its own.
+  const playbackProgress = player.progress;
+  const playbackDuration = player.duration;
   useEffect(() => {
-    if (!currentSongKey || !isPlaying) return;
-    if (countedPlaybackRef.current.has(currentSongKey)) return;
-    countedPlaybackRef.current.add(currentSongKey);
+    if (!currentSongKey || !isPlaying || !(playbackDuration > 0)) return;
+    const listened = playbackProgress / 100 * playbackDuration;
+    const counted = countedPlaybackRef.current;
+    if (counted.has(currentSongKey)) {
+      // Restarting the same song (repeat-one, replay) is a new play.
+      if (listened < 2) counted.delete(currentSongKey);
+      return;
+    }
+    if (listened < Math.min(30, playbackDuration * 0.5)) return;
+    counted.add(currentSongKey);
     touchSongPlayed(currentSongKey).catch(error => console.error('Play count update failed:', error));
-  }, [currentSongKey, isPlaying]);
+  }, [currentSongKey, isPlaying, playbackProgress, playbackDuration]);
 
   useEffect(() => {
     const pending = (playbackEventQueue || []).filter(item => item?.id && !processedPlaybackEventIdsRef.current.has(item.id));
