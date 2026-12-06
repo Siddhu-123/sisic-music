@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import { useState } from 'react';
 import { CheckCircle2, Clock3, ExternalLink, Link2, Play, RefreshCw, ShieldAlert, Square, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
@@ -113,7 +114,7 @@ export function SongReviewPanel({
         </div>
 
         <div className="song-review-panel__song">
-          <strong>{song.track}</strong>
+          <strong>{cleanTrackTitle(song.track)}</strong>
           <span>{song.artist}{song.album ? ` · ${song.album}` : ''}</span>
         </div>
 

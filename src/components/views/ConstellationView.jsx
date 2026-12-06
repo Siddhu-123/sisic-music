@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../../services/titleClean.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, Gauge, Hand, ListPlus, LocateFixed, Navigation, Play, Rotate3d, SlidersHorizontal, Sparkles } from 'lucide-react';
 import {
@@ -1460,7 +1461,7 @@ export function ConstellationView({
         />
         {keyboardActive && focusedPoint && <span ref={ringRef} className="galaxy-focus-ring" aria-hidden="true" />}
         <span id="galaxy-focus-announcement" className="navigation-sr-only" aria-live="polite" aria-atomic="true">
-          {keyboardActive && focusedPoint ? `${focusedPoint.track} by ${focusedPoint.artist}` : ''}
+          {keyboardActive && focusedPoint ? `${cleanTrackTitle(focusedPoint.track)} by ${focusedPoint.artist}` : ''}
         </span>
         {points.length === 0 && (
           <p className="constellation-empty" role="status">
@@ -1566,7 +1567,7 @@ export function ConstellationView({
                 <div className="constellation-now-playing">
                   <Rotate3d size={15} />
                   <span>
-                    Now playing: <strong>{currentPoint.track}</strong>
+                    Now playing: <strong>{cleanTrackTitle(currentPoint.track)}</strong>
                     {currentPoint.artist && (
                       <>
                         {' · '}
@@ -1663,7 +1664,7 @@ export function ConstellationView({
               </span>
               {trackProfile.bpm && <span className="constellation-hud-mono">{trackProfile.bpm} BPM</span>}
             </div>
-            <div className="constellation-hud-title">{currentPoint.track}</div>
+            <div className="constellation-hud-title">{cleanTrackTitle(currentPoint.track)}</div>
             {currentPoint.artist && (
               <div className="constellation-hud-meta" style={{ marginBottom: 4 }}>
                 <span><a {...songLinkProps('artist', currentPoint, onGoToArtist)}>{currentPoint.artist}</a></span>
@@ -1769,7 +1770,7 @@ export function ConstellationView({
                   >
                     <span className="constellation-next-path__idx">{idx + 1}.</span>
                     <span className="constellation-next-path__dot" style={{ background: clusterColor(song.clusterId) }} />
-                    <span className="constellation-next-path__track">{song.track}</span>
+                    <span className="constellation-next-path__track">{cleanTrackTitle(song.track)}</span>
                     {valueLabel !== null && <span className="constellation-next-path__pct">{valueLabel}</span>}
                   </button>
                 );
@@ -1779,7 +1780,7 @@ export function ConstellationView({
         )}
         {hoveredSong && (
           <div className="constellation-tooltip" style={{ left: `${tooltipPos.x + 14}px`, top: `${tooltipPos.y + 14}px` }}>
-            <div className="tooltip-title">{hoveredSong.track || 'Unknown Track'}</div>
+            <div className="tooltip-title">{cleanTrackTitle(hoveredSong.track) || 'Unknown Track'}</div>
             <div className="tooltip-artist">{hoveredSong.artist || 'Unknown Artist'}</div>
             {hoveredCluster && (
               <div className="tooltip-artist">

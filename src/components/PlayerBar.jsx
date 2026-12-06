@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import { Suspense } from 'react';
 import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
 import { createPortal } from 'react-dom';
@@ -71,11 +72,11 @@ export function PlayerBar({
               type="button"
               className="player-song-info__open"
               onClick={() => setIsExpanded(true)}
-              aria-label={`Open player for ${currentSong.track} by ${currentSong.artist}`}
+              aria-label={`Open player for ${cleanTrackTitle(currentSong.track)} by ${currentSong.artist}`}
             >
               <AsyncArtworkImage defaultCover song={currentSong} className="player-thumb" fallbackSize={16} size={96} sizes="64px" priority />
               <span className="player-meta">
-                <span className="player-track">{currentSong.track}</span>
+                <span className="player-track">{cleanTrackTitle(currentSong.track)}</span>
                 <span className="player-artist">{currentSong.artist}</span>
               </span>
             </button>
@@ -154,7 +155,7 @@ export function PlayerBar({
       </div>
 
       {actionsOpen && currentSong && createPortal(<div className="modal-backdrop navigation-actions-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closePanel('actions'); }}>
-        <section ref={actionsRef} className="navigation-actions" role="dialog" aria-modal="true" aria-label={`Actions for ${currentSong.track}`} tabIndex={-1}>
+        <section ref={actionsRef} className="navigation-actions" role="dialog" aria-modal="true" aria-label={`Actions for ${cleanTrackTitle(currentSong.track)}`} tabIndex={-1}>
           <button data-dialog-autofocus className="panel-action-btn" onClick={() => closePanel('actions')}>Close actions</button>
           {actions.map(action => <button key={action.slot} className="panel-action-btn" disabled={action.disabled} onClick={() => action.action(currentSong)}>{action.label}</button>)}
         </section>

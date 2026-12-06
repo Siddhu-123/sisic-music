@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
 import { songLinkProps } from './songActions.js';
 import { ProgressSlider } from './ProgressSlider.jsx';
@@ -143,7 +144,7 @@ export function ExpandedPlayer({
             <Turntable
               showCrate={false}
               currentSong={currentSong}
-              artwork={<AsyncArtworkImage defaultCover song={currentSong} alt={`${currentSong.track} cover`} className="turntable__art" fallbackSize={28} size={400} priority />}
+              artwork={<AsyncArtworkImage defaultCover song={currentSong} alt={`${cleanTrackTitle(currentSong.track)} cover`} className="turntable__art" fallbackSize={28} size={400} priority />}
               isPlaying={isPlaying}
               isBraking={isSpinningDown}
               isBuffering={isBuffering}
@@ -190,7 +191,7 @@ export function ExpandedPlayer({
                   </button>
                 </div>
               </div>
-              <h2 id="expanded-player-title" className="expanded-player__title">{currentSong.track}</h2>
+              <h2 id="expanded-player-title" className="expanded-player__title">{cleanTrackTitle(currentSong.track)}</h2>
               <p className="expanded-player__artist"><a {...songLinkProps('artist', currentSong, onGoToArtist)}>{currentSong.artist}</a></p>
               {(() => {
                 const parts = [];
@@ -335,13 +336,13 @@ export function ExpandedPlayer({
                     onClick={() => playQueueItem(position)}
                   >
                     <div className="crate-card__art-wrap">
-                      <AsyncArtworkImage defaultCover song={song} alt={`${song.track} cover`} className="crate-card__art" fallbackSize={22} size={260} />
+                      <AsyncArtworkImage defaultCover song={song} alt={`${cleanTrackTitle(song.track)} cover`} className="crate-card__art" fallbackSize={22} size={260} />
                       <span className="crate-card__play-badge" aria-hidden="true">
                         <Play size={16} fill="currentColor" />
                       </span>
                     </div>
                     <div className="crate-card__meta">
-                      <strong className="crate-card__track">{song.track}</strong>
+                      <strong className="crate-card__track">{cleanTrackTitle(song.track)}</strong>
                       <span className="crate-card__artist"><a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a></span>
                     </div>
                   </div>

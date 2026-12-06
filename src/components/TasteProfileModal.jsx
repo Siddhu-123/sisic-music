@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import { useMemo, useRef, useState } from 'react';
 import { Download, X, Music, Clock, Users, Shield, Lock, Activity, Info, Sparkles, Layers, Upload, Play, Merge } from 'lucide-react';
 import {
@@ -517,7 +518,7 @@ export function TasteProfileModal({
                 {memorySections.cooling.length === 0 && <span className="empty-subtext" style={{ color: 'var(--text-muted)' }}>Nothing is resting.</span>}
                 {memorySections.cooling.slice(0, 8).map(item => (
                   <div key={item.song.songKey} className="memory-row">
-                    <a className="memory-row__title" href={`#/?panel=info&info-songKey=${encodeURIComponent(item.song.songKey)}`} title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></a>
+                    <a className="memory-row__title" href={`#/?panel=info&info-songKey=${encodeURIComponent(item.song.songKey)}`} title={cleanTrackTitle(item.song.track)}>{cleanTrackTitle(item.song.track)}<small>{item.song.artist}</small></a>
                     <span className="memory-row__meta">until {item.untilLabel}{item.reason ? ` · ${item.reason}` : ''}</span>
                   </div>
                 ))}
@@ -527,7 +528,7 @@ export function TasteProfileModal({
                 {memorySections.fading.length === 0 && <span className="empty-subtext" style={{ color: 'var(--text-muted)' }}>No recent skips are counting against songs.</span>}
                 {memorySections.fading.slice(0, 8).map(item => (
                   <div key={item.song.songKey} className="memory-row">
-                    <a className="memory-row__title" href={`#/?panel=info&info-songKey=${encodeURIComponent(item.song.songKey)}`} title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></a>
+                    <a className="memory-row__title" href={`#/?panel=info&info-songKey=${encodeURIComponent(item.song.songKey)}`} title={cleanTrackTitle(item.song.track)}>{cleanTrackTitle(item.song.track)}<small>{item.song.artist}</small></a>
                     <span className="memory-bar" role="img" aria-label={`Penalty ${Math.round(item.penalty * 100)} percent`}>
                       <span className="memory-bar__fill" style={{ width: `${Math.min(100, Math.round(item.share * 100))}%` }} />
                     </span>
@@ -540,7 +541,7 @@ export function TasteProfileModal({
                 {memorySections.forgiven.length === 0 && <span className="empty-subtext" style={{ color: 'var(--text-muted)' }}>No completions or picks of yours in the last day.</span>}
                 {memorySections.forgiven.slice(0, 8).map(item => (
                   <div key={item.song.songKey} className="memory-row">
-                    <a className="memory-row__title" href={`#/?panel=info&info-songKey=${encodeURIComponent(item.song.songKey)}`} title={item.song.track}>{item.song.track}<small>{item.song.artist}</small></a>
+                    <a className="memory-row__title" href={`#/?panel=info&info-songKey=${encodeURIComponent(item.song.songKey)}`} title={cleanTrackTitle(item.song.track)}>{cleanTrackTitle(item.song.track)}<small>{item.song.artist}</small></a>
                     <span className="memory-row__meta">{item.kind}</span>
                   </div>
                 ))}

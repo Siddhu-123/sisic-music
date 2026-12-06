@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import { Laptop, RefreshCw } from 'lucide-react';
 import { workerTaskStatus } from './componentUtils.jsx';
 
@@ -49,7 +50,7 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
             <div className="mac-worker-task" key={job.jobId || task.songKey}>
               <div className="mac-worker-task__status" data-tone={status.tone}>{status.label}</div>
               <div className="mac-worker-task__copy">
-                <strong>{task.track || job.track || 'Untitled'}</strong>
+                <strong>{cleanTrackTitle(task.track || job.track) || 'Untitled'}</strong>
                 <span>{task.artist || job.artist || 'Unknown artist'}</span>
                 <small>{job.sourceFileId ? `Imported source${job.sourceFileName ? ` · ${job.sourceFileName}` : ''}` : 'yt-dlp source'}{job.expectedFilename ? ` · ${job.expectedFilename}` : ''}</small>
                 {job.lastError && <small className="mac-worker-task__error">{job.lastError}</small>}
