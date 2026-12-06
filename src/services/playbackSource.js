@@ -2,6 +2,7 @@ import { driveService } from './GoogleDriveService.js';
 import { getDriveAppBaseUrl, getDriveStreamWorkerUrl, isAudioStreamResponse, isDriveStreamWorker, streamFailureMessage } from './driveStream.js';
 import { isAgentTestSessionActive } from './agentTestAuth.js';
 import { createSynthWavUrl } from './testLibrarySeed.js';
+import { getOfflinePlaybackUrl } from './offlineService.js';
 
 export function isRealListen({ playedSeconds, duration }, seconds, fraction) {
   return duration > 0 && Number.isFinite(playedSeconds)
@@ -134,6 +135,9 @@ export async function resolvePlaybackUrl(song, signal) {
     return createSynthWavUrl(song.testFreqHz || 220);
   }
   if (!song?.driveFileId) throw new Error(`"${song?.track || 'This song'}" is queued for Mac preparation.`);
+  const offlineUrl = await getOfflinePlaybackUrl(song).catch(() => null);
+  signal?.throwIfAborted();
+  if (offlineUrl) return offlineUrl;
   if (!driveService.isAuthenticated && driveService.hasAuthorizedSession) {
     await driveService.refreshTokenSilently?.().catch(() => false);
     signal?.throwIfAborted();
