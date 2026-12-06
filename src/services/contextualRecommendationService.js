@@ -19,6 +19,7 @@ import {
   outcomeWeight,
   pairTransitionStats,
   predictSkip,
+  queueReplaceSignals,
   transitionPenalty,
 } from './behaviourLearning.js';
 import { buildListeningMemory, exposurePenalty, isCompletion, isCoolingDown, memoryPenalty, recentlyStartedKeys } from './listeningMemory.js';
@@ -130,6 +131,7 @@ function createTrackRecord(songKey, timestamp) {
     starts: 0,
     completeCount: 0,
     skipCount: 0,
+    lastSkipAt: null,
     shortEndCount: 0,
     errorCount: 0,
     pauseCount: 0,
@@ -168,8 +170,8 @@ function addEventToTrack(track, event) {
   }
   if (eventType === 'user-skip') {
     track.skipCount += 1;
-    // Honour skip position/duration so instant <10s skips outweigh late 2m+ listens.
-    track.negativeWeight += Math.max(0.05, Math.abs(outcomeWeight(event)) || 1);
+    track.lastSkipAt = timestampValue(event.createdAt, track.lastEventAt);
+    track.negativeWeight += -outcomeWeight(event);
   } else if (eventType === 'playback-short-ended') {
     track.shortEndCount += 1;
     if (completionRatio(event) >= 0.8) track.positiveWeight += 0.8;
@@ -307,6 +309,7 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
   const recentAccumulator = new Float32Array(targetDimensions);
   const lastPlayedAtByKey = new Map();
   const lastSkippedAtByKey = new Map();
+  const skipCountByKey = new Map();
   // Net evidence per song (recency-decayed), kept whether or not the song has a
   // vector so portable "anchor" tracks can be derived independent of any embedding.
   const songSignal = new Map();
@@ -362,6 +365,10 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
     let sessionHadVector = false;
 
     session.tracks.forEach((track, trackIndex) => {
+      if (track.skipCount) {
+        skipCountByKey.set(track.songKey, (skipCountByKey.get(track.songKey) || 0) + track.skipCount);
+        lastSkippedAtByKey.set(track.songKey, Math.max(lastSkippedAtByKey.get(track.songKey) || 0, track.lastSkipAt));
+      }
       const song = songByKey.get(track.songKey);
       if (!song) return;
       const vector = getCompatibleVector(song);
@@ -384,9 +391,6 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
         if (vector) addWeightedVector(negativeAccumulator, vector, negativeWeight * sessionWeight);
         bumpSignal(track.songKey, song, 'negative', negativeWeight * sessionWeight);
         negativeSignalCount += 1;
-        if (track.status === 'skipped') {
-          lastSkippedAtByKey.set(track.songKey, Math.max(lastSkippedAtByKey.get(track.songKey) || 0, track.lastEventAt));
-        }
       }
 
       if (sessionIndex === sessions.length - 1 && track.status !== 'skipped' && vector) {
@@ -414,10 +418,10 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
     const totalExplicit = likeWeight + playlistWeight + playWeight;
     if (!totalExplicit) return;
     bumpSignal(key, song, 'positive', totalExplicit);
+    explicitSignalCount += 1;
     const vector = getCompatibleVector(song);
     if (!vector) return;
     addWeightedVector(positiveAccumulator, vector, totalExplicit);
-    explicitSignalCount += 1;
   });
 
   const longTerm = normaliseVector(positiveAccumulator);
@@ -458,6 +462,9 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
 
   const recentSession = sessions.at(-1);
   const sequenceWeight = recentSession ? 2 ** (-Math.max(0, now - recentSession.endedAt) / SEQUENCE_HALF_LIFE_MS) : 0;
+  const metadataProfile = targetSpace === 'metadata' ? null : buildContextualTasteProfile(songs, playbackEvents, {
+    ...options, targetSpace: 'metadata', targetModel: null, targetDimensions: EMBEDDING_DIMENSIONS, gemmaVectors: null,
+  });
   return {
     vector: longTerm,
     interests,
@@ -477,6 +484,8 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
     recentSongKeys: recentSession?.trackKeys || [],
     lastPlayedAtByKey,
     lastSkippedAtByKey,
+    skipCountByKey,
+    metadataProfile,
     targetSpace,
     spaceMeta,
   };
@@ -594,6 +603,22 @@ function resolveCandidateVector(song, key, profile, gemmaVectors) {
   return getSongVector(song);
 }
 
+// Audio indexes cannot retrieve songs that have no compatible audio vector.
+function metadataFallbackKeys(songs, profile, gemmaVectors, limit, currentSong = null) {
+  const fallback = profile?.metadataProfile;
+  if (!fallback) return [];
+  const current = currentSong ? getSongVector({ ...currentSong, vector: undefined }) : null;
+  const references = [fallback.vector, fallback.recentVector, current].filter(Boolean);
+  if (!references.length) return [];
+  return songs.flatMap(song => {
+    const key = song.songKey || getSongKey(song);
+    if (resolveCandidateVector(song, key, profile, gemmaVectors)) return [];
+    const vector = getSongVector({ ...song, vector: undefined });
+    const score = Math.max(...references.map(reference => cosineSimilarity(reference, vector)));
+    return [{ key, score }];
+  }).sort((a, b) => b.score - a.score).slice(0, limit).map(item => item.key);
+}
+
 /** Extracts the aligned feature vector shared between training and serving. */
 export function extractContextualCandidateFeatures(song, ctx = {}) {
   const key = song?.songKey || getSongKey(song);
@@ -609,12 +634,16 @@ export function extractContextualCandidateFeatures(song, ctx = {}) {
         tau: 10.0,
       }) ?? interestAffinity(vector, ctx.profile.interests)))
     : null;
-  const baseTaste = multiInterest ?? ((ctx.profile?.vector && vector) ? cosineSimilarity(ctx.profile.vector, vector) : 0);
+  const metadata = !vector ? ctx.profile?.metadataProfile : null;
+  const metadataVector = metadata ? getSongVector({ ...song, vector: undefined }) : null;
+  // Same -1..1 cosine scale as the audio-vector features, so learned and prior weights keep their meaning.
+  const metadataSimilarity = reference => reference && metadataVector ? cosineSimilarity(reference, metadataVector) : 0;
+  const baseTaste = multiInterest ?? ((ctx.profile?.vector && vector) ? cosineSimilarity(ctx.profile.vector, vector) : metadataSimilarity(metadata?.vector));
   const contextBlendWeight = ctx.contextBlendWeight ?? 0;
-  const contextFit = (ctx.contextEntry?.vector && vector) ? cosineSimilarity(ctx.contextEntry.vector, vector) : 0;
+  const contextFit = (ctx.contextEntry?.vector && vector) ? cosineSimilarity(ctx.contextEntry.vector, vector) : metadataSimilarity(metadata?.contextVectors?.[ctx.profile?.currentContext?.timeBucket]?.vector);
   const tasteAffinity = (baseTaste * (1 - 0.25 * contextBlendWeight)) + (contextFit * (0.25 * contextBlendWeight));
-  const sequenceAffinity = (ctx.profile?.recentVector && vector) ? cosineSimilarity(ctx.profile.recentVector, vector) : 0;
-  const skipAffinity = (ctx.profile?.negativeVector && vector) ? cosineSimilarity(ctx.profile.negativeVector, vector) : 0;
+  const sequenceAffinity = (ctx.profile?.recentVector && vector) ? cosineSimilarity(ctx.profile.recentVector, vector) : metadataSimilarity(metadata?.recentVector);
+  const skipAffinity = (ctx.profile?.negativeVector && vector) ? cosineSimilarity(ctx.profile.negativeVector, vector) : metadataSimilarity(metadata?.negativeVector);
   const liked = ctx.likedSongKeys?.has?.(key) ? 1 : 0;
   const popularity = Math.min(0.14, Math.log1p(plays) * 0.045) / 0.14;
   const discovery = plays === 0 ? (ctx.profile?.hasSignal ? 0.7 : 1.0) : 0;
@@ -754,6 +783,7 @@ export function rankContextualSongs(songs = [], options = {}) {
         ...likedSongKeys,
         ...recentPlayedKeys.slice(0, 200),
         ...collabBoostKeys,
+        ...metadataFallbackKeys(songs, profile, options.gemmaVectors, options.stage1Limit ?? DEFAULT_STAGE1_LIMIT),
         ...(options.alwaysIncludeKeys || []),
       ];
       const stage1 = selectStage1Candidates(songs, {
@@ -1082,7 +1112,19 @@ export async function buildUpNextRecommendations({
   const gemmaModel = gemmaCurrent?.embeddingModel || GEMMA2_MODEL;
   if (!sessionSteer && gemmaVectors) {
     // Steer from the current listening session only, not the whole history.
-    for (const event of currentSessionEvents(playbackEvents)) {
+    const sessionEvents = currentSessionEvents(playbackEvents);
+    const vectorOf = key => {
+      const row = gemmaVectors.get(key);
+      return row?.vector && (row.embeddingModel || GEMMA2_MODEL) === gemmaModel ? row.vector : null;
+    };
+    for (let index = 0; index < sessionEvents.length; index++) {
+      const event = sessionEvents[index];
+      if (event.eventType === 'queue-replaced') {
+        const previous = sessionEvents.slice(0, index).filter(item => item.eventType !== 'queue-replaced');
+        const replacement = queueReplaceSignals([...previous, event], vectorOf)[0];
+        if (replacement) activeSteer.applyQueueReplace(replacement.direction, replacement.weight);
+        continue;
+      }
       const row = gemmaVectors.get(event.songKey);
       const weight = outcomeWeight(event);
       if (row?.vector && weight && (row.embeddingModel || GEMMA2_MODEL) === gemmaModel) activeSteer.observe(row.vector, weight);
@@ -1178,7 +1220,7 @@ export async function buildUpNextRecommendations({
         queryVectors,
         targetSize: stage1Limit,
         fullScanBelow,
-        alwaysIncludeKeys: [...likedSongKeys, ...collabBoostKeys],
+        alwaysIncludeKeys: [...likedSongKeys, ...collabBoostKeys, ...metadataFallbackKeys(candidates, profile, gemmaVectors, stage1Limit, currentSong)],
         indexOptions: {
           getVector: (song, key) => resolveCandidateVector(song, key, profile, gemmaVectors),
           vectorSource: gemmaVectors || candidates,
@@ -1286,20 +1328,21 @@ export async function buildUpNextRecommendations({
     item.songKey || getSongKey(item),
     item.recommendationScore ?? (1 - idx / Math.max(1, rankedContextual.length)),
   ]));
+  const contextualValues = scored.map(item => contextualScoreByKey.get(item.candKey) ?? 0);
+  const minContext = Math.min(...contextualValues);
+  const maxContext = Math.max(...contextualValues);
+  const currentMetadata = getSongVector({ ...currentSong, vector: undefined });
 
   // Combine scores: boundary-aware embedding similarity (when compatible) + contextual affinity
   const finalScored = scored.map(item => {
-    const contextualScore = contextualScoreByKey.get(item.candKey) ?? 0;
+    const rawContext = contextualScoreByKey.get(item.candKey) ?? 0;
+    const contextualScore = maxContext > minContext ? (rawContext - minContext) / (maxContext - minContext) : 0.5;
     const hasEmbeddingMatch = typeof item.embeddingSimilarity === 'number' && item.isCompatible;
     const badTransition = transStats ? transitionPenalty(transStats, currentKey, item.candKey) : 0;
 
-    let finalScore;
-    if (hasEmbeddingMatch) {
-      finalScore = (item.embeddingSimilarity * 0.55) + (contextualScore * 0.45) - (badTransition * 0.18);
-    } else {
-      // Honest fallback: contextual score without pretending to have an embedding
-      finalScore = contextualScore - (badTransition * 0.18);
-    }
+    const similarity = hasEmbeddingMatch ? (item.embeddingSimilarity + 1) / 2
+      : (cosineSimilarity(currentMetadata, getSongVector({ ...item.candidate, vector: undefined })) + 1) / 2;
+    const finalScore = (similarity * 0.55) + (contextualScore * 0.45) - (badTransition * 0.18);
 
     return {
       song: item.candidate,

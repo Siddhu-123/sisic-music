@@ -27,11 +27,11 @@ const same = (a, b, epsilon = 1e-10) => assert.ok(Math.abs(a - b) < epsilon, `${
 test('outcome weights cover skip thresholds and engagement events', () => {
   const skip = positionSeconds => outcomeWeight(event('user-skip', { positionSeconds, durationSeconds: 200 }));
   assert.equal(skip(9.9), -1);
-  assert.equal(skip(10), -0.5);
-  assert.equal(skip(60), -0.5);
-  assert.equal(skip(60.1), -0.15);
-  assert.equal(skip(159.9), -0.15);
-  assert.equal(skip(160), -0.05);
+  assert.equal(skip(10), -0.8);
+  assert.equal(skip(60), -0.25);
+  assert.equal(skip(60.1), -0.25);
+  assert.equal(skip(159.9), -0.25);
+  assert.equal(skip(160), 0);
   assert.equal(outcomeWeight(event('playback-complete')), WEIGHTS.complete);
   assert.equal(outcomeWeight(event('user-prev')), 0);
   assert.equal(outcomeWeight(event('playback-replay')), WEIGHTS.replay);
@@ -43,6 +43,13 @@ test('outcome weights cover skip thresholds and engagement events', () => {
   assert.equal(outcomeWeight(event('playback-start', { sourceType: 'search' })), 0);
   assert.equal(outcomeWeight(event('playback-start', { sourceType: 'queue' })), 0);
   assert.equal(outcomeWeight(event('unknown')), 0);
+});
+
+test('skip outcomes use the listening memory position tiers and app multiplier', () => {
+  for (const [positionSeconds, expected] of [[5, -1], [10, -0.8], [30, -0.6], [60, -0.25], [160, 0]]) {
+    assert.equal(outcomeWeight(event('user-skip', { positionSeconds, durationSeconds: 200 })) || 0, expected);
+    assert.equal(outcomeWeight(event('user-skip', { positionSeconds, durationSeconds: 200, pickedBy: 'dj' })) || 0, expected * 1.25 || 0);
+  }
 });
 
 test('user-prev ends a listen without creating a skip or negative affinity', () => {
@@ -72,7 +79,7 @@ test('affinities decay by half-life and daily buckets span 30 days', () => {
     recent,
     aged,
   ], { now, halfLifeDays: 21 });
-  same(affinities.get('song').score, 0.25);
+  same(affinities.get('song').score, -0.05);
   assert.equal(affinities.get('song').plays, 1);
   assert.equal(affinities.get('song').skips, 1);
   assert.equal(affinities.get('song').lastAt, now.toISOString());
