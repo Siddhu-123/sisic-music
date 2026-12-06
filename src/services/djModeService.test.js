@@ -22,6 +22,16 @@ const distant = { songKey: 'distant', track: 'Distant', artist: 'Artist C', genr
 let sequence = 0;
 const event = (eventType, songKey, positionSeconds, extra = {}) => ({ id: `event-${++sequence}`, eventType, songKey, positionSeconds, durationSeconds: 180, createdAt: new Date(1788854400000 + sequence * 1000).toISOString(), ...extra });
 
+test('DJ ranking excludes recent playback works after reload and restores expired works', () => {
+  const now = 1788854400000;
+  const played = { ...compatible, songKey: 'played', track: 'Hit', artist: 'Singer' };
+  const version = { ...compatible, songKey: 'version', track: 'Hit (Remix)', artist: 'Singer' };
+  const events = [{ eventType: 'playback-start', songKey: 'played', createdAt: new Date(now - 2 * 3600000).toISOString() }];
+  const rank = time => rankDjCandidates({ source, songs: [source, played, version, distant], playbackEvents: events, history: { candidateKeys: ['played', 'version'] }, now: time });
+  assert.deepEqual(rank(now).map(item => item.song.songKey), ['distant']);
+  assert.ok(rank(now + 2 * 3600000).some(item => item.song.songKey === 'played' || item.song.songKey === 'version'));
+});
+
 test('normalises standard musical keys and scores compatible transitions', () => {
   assert.deepEqual(normaliseMusicalKey('Dbm'), { notation: 'C# minor', root: 1, mode: 'minor' });
   assert.deepEqual(normaliseMusicalKey('8B'), normaliseMusicalKey('C MAJOR'));
@@ -68,7 +78,7 @@ test('fallback uses contextual order and recent fallbacks are excluded before ra
     { song: distant, contextualRank: 0, score: .2, transition: { acceptable: false } },
   ]);
   assert.equal(choice.song.songKey, 'distant');
-  const ranked = rankDjCandidates({ source, songs: [source, compatible, distant], history: { candidateKeys: ['distant'] } });
+  const ranked = rankDjCandidates({ source, songs: [source, compatible, distant], playbackEvents: [{ eventType: 'playback-start', songKey: 'distant', createdAt: new Date().toISOString() }] });
   assert.ok(ranked.every(item => item.song.songKey !== 'distant'));
 });
 

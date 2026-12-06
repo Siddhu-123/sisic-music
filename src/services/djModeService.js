@@ -20,7 +20,7 @@ import {
   tempoMatch,
 } from './djBeatMath.js';
 import { cosineSimilarity, getSongEmbedding } from './tasteEmbeddingService.js';
-import { buildListeningMemory } from './listeningMemory.js';
+import { buildListeningMemory, recentlyStartedKeys } from './listeningMemory.js';
 
 export const DJ_METADATA_VERSION = 2;
 export const DJ_SKIP_HORIZON_SECONDS = 18;
@@ -291,14 +291,16 @@ function startSkipProbability(observations, songKey) {
   return Math.min(track.samples < 4 ? 0.49 : 1, (track.skips + prior) / (track.samples + 1));
 }
 
-export function rankDjCandidates({ source, songs = [], similarityFor = styleSimilarity, playbackEvents = [], likedSongKeys = [], transitionScores = new Map(), history = {}, positionSeconds, now = Date.now(), listeningMemory, currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent), rankerWeights, observations = buildSkipObservations(playbackEvents), songByKey = new Map(songs.map(song => [keyOf(song), song])), sessionSteer = buildDjSessionSteer(playbackEvents, songByKey) } = {}) {
+export function rankDjCandidates({ source, songs = [], similarityFor = styleSimilarity, playbackEvents = [], likedSongKeys = [], transitionScores = new Map(), positionSeconds, now = Date.now(), listeningMemory, currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent), rankerWeights, observations = buildSkipObservations(playbackEvents), songByKey = new Map(songs.map(song => [keyOf(song), song])), sessionSteer = buildDjSessionSteer(playbackEvents, songByKey) } = {}) {
   const sourceKey = keyOf(source);
   const profile = buildContextualTasteProfile(songs, playbackEvents, { now, currentContext, likedSongKeys });
   const memory = listeningMemory || buildListeningMemory(playbackEvents, { now });
   const contextual = rankContextualSongs(songs.filter(song => song.driveFileId), {
     profile,
     likedSongKeys,
-    excludeSongKeys: [sourceKey, ...(history.candidateKeys || [])],
+    excludeSongKeys: [sourceKey, ...recentlyStartedKeys(playbackEvents, { now })],
+    playbackEvents,
+    currentSong: source,
     now,
     limit: 60,
     rankerWeights,

@@ -3,6 +3,8 @@ import { getSongKey } from '../songIdentity.js';
 import { barBeatsOf, beatSeconds } from './djBeatMath.js';
 import { scoreDjTransition } from './djModeService.js';
 import { planSet } from './djSetPlanner.js';
+import { workKey } from './songIdentity.js';
+import { DJ_NEAR_TIE_DELTA } from './djModeService.js';
 
 export const CAMELOT_TABLE = {
   // Minor keys (A)
@@ -125,19 +127,28 @@ export function planNextSet(options) {
   const startSong = toPlannerSong(source, { energy: source.energy, taste: source.taste });
   if (!startSong) return null;
 
-  const candidatePool = ranked.slice(0, 60);
+  const recent = new Set(options.history?.candidateKeys || []);
+  const topScore = ranked[0]?.score;
+  const nearTies = Number.isFinite(topScore) ? ranked.filter(item => item.score >= topScore - DJ_NEAR_TIE_DELTA).slice(0, 3) : [];
+  const hasNovelTie = nearTies.some(item => !recent.has(item.song?.songKey || item.song?.id || getSongKey(item.song)));
+  const staleTies = new Set(hasNovelTie ? nearTies.filter(item => recent.has(item.song?.songKey || item.song?.id || getSongKey(item.song))) : []);
+  const candidatePool = ranked.slice(0, 60).filter(item => !staleTies.has(item));
   const candidateSongs = [];
   const candidateMap = new Map();
   const rawSongById = new Map();
 
   rawSongById.set(startSong.id, source);
+  const seenWorks = new Set([workKey(source)]);
 
   for (const item of candidatePool) {
     if (item?.skipRisk >= DJ_SKIP_THRESHOLD) continue;
     const rawSong = item?.song || item;
+    const work = workKey(rawSong);
+    if (seenWorks.has(work)) continue;
     const itemTaste = item?.contextualScore ?? item?.score ?? rawSong?.tasteScore ?? rawSong?.taste;
     const plannerSong = toPlannerSong(rawSong, { energy: rawSong?.energy, taste: itemTaste });
     if (plannerSong && plannerSong.id !== startSong.id) {
+      seenWorks.add(work);
       candidateSongs.push(plannerSong);
       candidateMap.set(plannerSong.id, { item, plannerSong });
       rawSongById.set(plannerSong.id, rawSong);

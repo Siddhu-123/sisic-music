@@ -25,6 +25,29 @@ function fixture(countPerCluster = 6) {
 const keys = songs => songs.map(song => song.songKey);
 const majority = (songs, prefix) => songs.filter(song => song.songKey.startsWith(prefix)).length;
 
+test('infinite mix excludes versions of current and recent works and keeps works unique in its window', () => {
+  const now = Date.now();
+  const songs = [
+    { songKey: 'seed', artist: 'A', track: 'Seed' }, { songKey: 'seed-v', artist: 'A', track: 'Seed (Remix)' },
+    { songKey: 'recent', artist: 'B', track: 'Recent' }, { songKey: 'recent-v', artist: 'B', track: 'Recent (Remix)' },
+    { songKey: 'x', artist: 'C', track: 'X' }, { songKey: 'x-v', artist: 'C', track: 'X (Remix)' },
+    { songKey: 'y', artist: 'D', track: 'Y' }, { songKey: 'z', artist: 'E', track: 'Z' },
+  ];
+  const gemmaVectors = new Map(songs.map(song => [song.songKey, { vector: [1, 0] }]));
+  const mix = createInfiniteMix({ songs, gemmaVectors, now, events: [{ eventType: 'playback-start', songKey: 'recent', createdAt: new Date(now - 1000).toISOString() }] }, { seedKey: 'seed', rng: () => 0 });
+  const picks = Array.from({ length: 3 }, () => mix.next());
+  assert.ok(picks.every(Boolean));
+  assert.ok(picks.every(song => !['seed-v', 'recent', 'recent-v'].includes(song.songKey)));
+  assert.ok(picks.filter(song => ['x', 'x-v'].includes(song.songKey)).length <= 1);
+  assert.ok(mix.next(), 'radio continues when some works are excluded by playback history');
+});
+
+test('infinite mix excludes the seed work even when the seed has no vector', () => {
+  const songs = [{ songKey: 'seed', artist: 'A', track: 'Hit' }, { songKey: 'version', artist: 'A', track: 'Hit (Remix)' }, { songKey: 'other', artist: 'B', track: 'Other' }];
+  const gemmaVectors = new Map(songs.slice(1).map(song => [song.songKey, { vector: [1, 0] }]));
+  assert.equal(createInfiniteMix({ songs, gemmaVectors }, { seedKey: 'seed', rng: () => 0 }).next()?.songKey, 'other');
+});
+
 test('artist, decade, genre, mood and text mixes expand around their matching Gemma cluster', () => {
   const ctx = fixture();
   assert.ok(majority(buildArtistMix('Artist A', ctx), 'c0-') >= 5);
@@ -130,4 +153,15 @@ test('generated finite mixes contain one version of each work', () => {
   for (const songs of [buildDevilMix(ctx), buildTextMix([1, 0, 0], ctx), ...buildDailyMixes(ctx).map(mix => mix.songs)]) {
     assert.ok(songs.filter(s => s.songKey === version.songKey || s.songKey === ctx.songs[0].songKey).length <= 1);
   }
+});
+
+test('infinite mix keeps going when every song was played in the last 3 hours', () => {
+  const ctx = fixture(2);
+  const now = Date.now();
+  ctx.now = now;
+  ctx.events = ctx.songs.map((song, i) => ({ eventType: 'playback-start', songKey: song.songKey, createdAt: new Date(now - (i + 1) * 60000).toISOString() }));
+  const mix = createInfiniteMix(ctx, { seedKey: ctx.songs[0].songKey, rng: () => 0 });
+  const picks = [mix.next(), mix.next(), mix.next()];
+  assert.ok(picks.every(Boolean));
+  for (let i = 1; i < picks.length; i++) assert.notEqual(picks[i].songKey, picks[i - 1].songKey);
 });

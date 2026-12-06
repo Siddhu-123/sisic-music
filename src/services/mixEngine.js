@@ -1,4 +1,5 @@
 import { workKey } from './songIdentity.js';
+import { recentlyStartedKeys } from './listeningMemory.js';
 // ExploreView does not load Gemma rows yet; collections are exposed through buildExploreMixes options.
 import { computeAffinities, createSessionSteer, outcomeWeight, pairTransitionStats, pickWithExploration, transitionPenalty } from './behaviourLearning.js';
 import { orderForFlow, nextFlowPick, transitionCost } from './flowPath.js';
@@ -246,19 +247,31 @@ export function createInfiniteMix(ctx = {}, { seedKey, rng = Math.random } = {})
   const songs = vectorSongs(ctx);
   const items = songs.map(song => flowItem(ctx, song)).filter(Boolean);
   const byId = new Map(items.map(item => [item.id, item]));
+  const songById = new Map((ctx.songs || []).map(song => [keyOf(song), song]));
   const history = [];
   const steer = ctx.sessionSteer || createSessionSteer();
   const random = typeof rng === 'function' ? rng : Math.random;
   let current = byId.get(seedKey) || null;
-  if (current) history.push(current.id);
+  let unscoredSeed = current ? null : songById.get(seedKey);
+  if (current || unscoredSeed) history.push(seedKey);
   const opts = flowOptions(ctx);
   return {
     next() {
       if (!items.length) return null;
-      // Small libraries cannot fill a 50-song no-repeat window; shrink it so radio keeps going.
-      const window = Math.max(0, Math.min(50, items.length - 1));
-      const recent = new Set(window ? history.slice(-window) : []);
-      let candidates = items.filter(item => !recent.has(item.id));
+      const recent = new Set();
+      for (const key of recentlyStartedKeys(ctx.events || [], { now: ctx.now ?? Date.now() })) {
+        const song = songById.get(key);
+        if (song) recent.add(workKey(song));
+      }
+      // Shrink the window to the number of works still available after playback exclusions.
+      const availableWorks = new Set(items.map(item => workKey(item.song)).filter(key => !recent.has(key)));
+      const window = Math.max(0, Math.min(50, availableWorks.size - 1));
+      for (const id of (window ? history.slice(-window) : [])) recent.add(workKey(songById.get(id)));
+      if (current) recent.add(workKey(current.song));
+      if (unscoredSeed) recent.add(workKey(unscoredSeed));
+      let candidates = items.filter(item => !recent.has(workKey(item.song)));
+      // Tiny libraries: repeating an older song beats stopping the mix; never repeat the current work.
+      if (!candidates.length) candidates = items.filter(item => !current || workKey(item.song) !== workKey(current.song));
       if (!candidates.length) return null;
       const base = current ? nextFlowPick(current, candidates, { history, avoidRecent: window, opts, rng: random }) : candidates[0];
       const ranked = candidates.map(item => ({ ...item, vector: item.vector, baseScore: current ? -transitionCost(current, item, opts) : 0 }));
@@ -268,6 +281,7 @@ export function createInfiniteMix(ctx = {}, { seedKey, rng = Math.random } = {})
       const picked = pickWithExploration(steered, { epsilon: 0.1, rng: random, pool: Math.min(30, steered.length) });
       current = byId.get(picked?.id || selected?.id);
       if (!current) return null;
+      unscoredSeed = null;
       history.push(current.id);
       return current.song;
     },

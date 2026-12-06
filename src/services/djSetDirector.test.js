@@ -698,3 +698,24 @@ test('set planning excludes candidates with high predicted early-skip probabilit
   assert.deepEqual(planNextSet({ source, ranked, count: 1, seed: 1 }).keys, ['accepted']);
   assert.equal(planNextSet({ source, ranked: ranked.slice(0, 1), count: 1 }), null);
 });
+
+test('set planning prefers novel near ties from DJ history', () => {
+  const ranked = [
+    { ...item(mk('old'), 0.8), score: 0.8 },
+    { ...item(mk('fresh'), 0.78), score: 0.78 },
+  ];
+  for (let seed = 1; seed <= 20; seed++) {
+    const set = planNextSet({ source: mk('src'), ranked, count: 1, seed, rng: () => 0, history: { candidateKeys: ['old'] }, transitionScorer: good });
+    assert.deepEqual(set.keys, ['fresh']);
+  }
+});
+
+test('set planning selects only one version of a work and excludes the source work', () => {
+  const source = mk('src', 'Band', { track: 'Source' });
+  const ranked = [item(mk('src-remix', 'Band', { track: 'Source (Remix)' })),
+    item(mk('a', 'Singer', { track: 'Song' })), item(mk('b', 'Singer', { track: 'Song (Acoustic)' })),
+    item(mk('c', 'Other', { track: 'Else' }))];
+  const set = planNextSet({ source, ranked, count: 4, seed: 1, transitionScorer: good });
+  assert.equal(set.keys.includes('src-remix'), false);
+  assert.equal(set.keys.filter(key => ['a', 'b'].includes(key)).length, 1);
+});

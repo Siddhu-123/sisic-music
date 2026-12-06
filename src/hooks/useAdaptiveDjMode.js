@@ -3,7 +3,8 @@ import { cacheDjTransitionScores, getDjTransitionScores } from '../db.js';
 import { getSongKey } from '../songIdentity.js';
 import { commentaryFor } from '../services/djCommentary.js';
 import { explainPick } from '../services/contextualRecommendationService.js';
-import { blockedForAppPick, buildListeningMemory } from '../services/listeningMemory.js';
+import { blockedForAppPick, buildListeningMemory, recentlyStartedKeys } from '../services/listeningMemory.js';
+import { workKey } from '../services/songIdentity.js';
 import {
   factsFor,
   nextFromSet,
@@ -67,7 +68,8 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
       busy = true;
       try {
         const memoryNow = Date.now();
-        const cacheInputs = [p.currentSongKey, skipPredicted, state.songs, state.playbackEvents, state.likedSongKeys, state.rankerWeights, p.djHistory];
+        const recentKeys = recentlyStartedKeys(state.playbackEvents, { now: memoryNow });
+        const cacheInputs = [p.currentSongKey, skipPredicted, state.songs, state.playbackEvents, state.likedSongKeys, state.rankerWeights, p.djHistory, JSON.stringify([...recentKeys])];
         let cachedRanking = rankingCache.current;
         if (!cachedRanking || !cacheInputs.every((value, index) => Object.is(value, cachedRanking.inputs[index]))) {
           // IndexedDB is an optional optimization; unavailable storage must not stop DJ mode.
@@ -86,6 +88,11 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         }
         const { ranked, rankPosition, sessionSteer, listeningMemory, risks } = cachedRanking;
         const findSong = key => state.songByKey.get(key);
+        const recentWorks = new Set([workKey(source)]);
+        for (const key of recentKeys) {
+          const song = findSong(key);
+          if (song) recentWorks.add(workKey(song));
+        }
         if (playedRef.current.at(-1)?.key !== p.currentSongKey) playedRef.current = [...playedRef.current, { key: p.currentSongKey, artist: source.artist }].slice(-4);
 
         let candidate = null;
@@ -118,6 +125,8 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         // A planned set may have been built before the user rejected one of its songs.
         const usableInSet = (key, { allowRecent = false } = {}) => {
           const song = findSong(key);
+          // Recently played works are skipped, except in the tiny-library fallback below.
+          if (!allowRecent && song && recentWorks.has(workKey(song))) return false;
           // Avoid going back to a song DJ mode has just worked from (the last 4 sources).
           if (!allowRecent && playedRef.current.some(entry => entry.key === key)) return false;
           if (!song || blockedForAppPick(listeningMemory, key, { now: memoryNow, maxPenalty: SET_MAX_PENALTY })) return false;
@@ -146,7 +155,7 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
 
         if (!candidate) {
           const count = 3 + Math.floor(Math.random() * 3);
-          const newSet = planNextSet({ source, ranked: eligibleRanked(), count, rng: Math.random, recentArtists: playedRef.current.slice(0, -1).map(entry => entry.artist) });
+          const newSet = planNextSet({ source, ranked: eligibleRanked(), count, rng: Math.random, history: { candidateKeys: [...recentKeys] }, recentArtists: playedRef.current.slice(0, -1).map(entry => entry.artist) });
           if (newSet?.keys?.length) {
             djSetRef.current = newSet;
             const firstKey = nextFromSet(newSet, p.currentSongKey);
@@ -163,7 +172,7 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
 
         let choice = null;
         if (!candidate) {
-          choice = chooseDjCandidate(eligibleRanked(), { history: p.djHistory });
+          choice = chooseDjCandidate(eligibleRanked(), { history: { candidateKeys: [...recentKeys] } });
           if (choice) {
             candidate = choice.song;
             isFallback = Boolean(choice.fallback);
