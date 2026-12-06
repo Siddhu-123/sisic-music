@@ -102,3 +102,33 @@ test('zero band gain keeps native playback without building an AudioContext', t 
   engine.setBandGain(0, 0);
   assert.equal(engine.graph.audioContext, null);
 });
+
+test('handoff mute preserves volume changes and existing mute on native output', t => {
+  const engine = nativeFixture(t);
+  engine.setVolume(0.6);
+  engine.setHandoffMuted(true);
+  assert.equal(engine.element.muted, true);
+  engine.setVolume(0.3);
+  assert.equal(engine.element.muted, true);
+  engine.setHandoffMuted(false);
+  assert.equal(engine.element.muted, false);
+  assert.equal(engine.element.volume, 0.3);
+  engine.setVolume(0);
+  engine.setHandoffMuted(true);
+  engine.setHandoffMuted(false);
+  assert.equal(engine.element.muted, true);
+});
+
+test('handoff mute gates attached graph and restores its latest volume', t => {
+  const engine = nativeFixture(t);
+  const volumes = [];
+  engine.graph.isAttachedTo = () => true;
+  engine.graph.setVolume = value => volumes.push(value);
+  engine.setVolume(0.7);
+  engine.setHandoffMuted(true);
+  engine.setVolume(0.4);
+  engine.setHandoffMuted(false);
+  assert.deepEqual(volumes, [0.7, 0, 0, 0.4]);
+  assert.equal(engine.element.volume, 1);
+  assert.equal(engine.element.muted, false);
+});

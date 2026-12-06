@@ -1339,7 +1339,7 @@ test('locked/backgrounded playback reuses the unlocked primary deck instead of p
   const primary = c.audio;
   const standby = c.standby;
   let standbyPlayAttempts = 0;
-  standby.play = async () => {
+  if (standby) standby.play = async () => {
     standbyPlayAttempts += 1;
     throw Object.assign(new Error('gesture required'), { name: 'NotAllowedError' });
   };
