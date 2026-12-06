@@ -2,6 +2,48 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { escapeDriveQuery, GoogleDriveService, isAudioFileMetadata, normalizeStorageQuota, uniqueSongsByKey, SCOPES, SOURCE_FEEDBACK_FILENAME } from './GoogleDriveService.js';
 
+test('index update merges a concurrent write from another device instead of losing it', async () => {
+  const service = new GoogleDriveService();
+  service.indexFileCache = new Map();
+  service.findJsonIndexFile = async () => ({ id: 'index' });
+  let version = 1;
+  let remote = { songs: [{ songKey: 'a' }] };
+  let reads = 0;
+  let writes = 0;
+  service.authorizedFetch = async (url, options) => {
+    if (options.method === 'PATCH') {
+      writes++;
+      remote = JSON.parse(options.body);
+      version++;
+      return Response.json({ id: 'index' });
+    }
+    if (url.includes('alt=media')) {
+      const body = remote;
+      // Another device (the Mac worker) writes right after our read.
+      if (++reads === 1) { version++; remote = { songs: [{ songKey: 'a' }, { songKey: 'remote' }] }; }
+      return Response.json(body);
+    }
+    return Response.json({ id: 'index', version: String(version) });
+  };
+  await service.mutateJsonIndex('folder', 'index.json', 'songs', [], songs => [...songs, { songKey: 'local' }]);
+  assert.equal(writes, 1);
+  assert.deepEqual(remote.songs.map(song => song.songKey).sort(), ['a', 'local', 'remote']);
+});
+
+test('index requests retry rate limits and leave other 403 errors alone', async () => {
+  const service = new GoogleDriveService();
+  let calls = 0;
+  service.authorizedFetch = async () => {
+    calls++;
+    return calls === 1 ? Response.json({ error: { errors: [{ reason: 'rateLimitExceeded' }] } }, { status: 403 }) : new Response('{}');
+  };
+  assert.equal((await service.indexFetch('url', {}, 'index')).status, 200);
+  assert.equal(calls, 2);
+  service.authorizedFetch = async () => { calls++; return new Response('permission denied', { status: 403 }); };
+  assert.equal((await service.indexFetch('url', {}, 'index')).status, 403);
+  assert.equal(calls, 3);
+});
+
 test('song-index rebuild keeps newer DJ analysis instead of stale cached metadata', async () => {
   const service = new GoogleDriveService();
   service.listAudioFiles = async () => [{ id: 'audio', name: 'Artist - Track.mp3', mimeType: 'audio/mpeg',

@@ -12,6 +12,7 @@ import { tokenExpiryFromResponse } from './driveAuth.js';
 import { getKnownDurationSeconds } from './downloadPolicy.js';
 import { getDriveAudioStreamUrl } from './driveStream.js';
 import { sanitizeRhythm } from './djBeatMath.js';
+import { mergeDriveIndexes } from './driveIndexMerge.js';
 import {
   isAuthBackendAvailable,
   isAuthWorkerConfigured,
@@ -765,37 +766,93 @@ export class GoogleDriveService {
     return file;
   }
 
+  async indexFetch(url, options, label) {
+    for (let attempt = 0; ; attempt++) {
+      const resp = await this.authorizedFetch(url, options, label);
+      let rateLimited = resp.status === 429;
+      if (resp.status === 403) {
+        const details = await resp.clone().text();
+        rateLimited = /rateLimitExceeded|userRateLimitExceeded/i.test(details);
+      }
+      if (!rateLimited || attempt >= 2) return resp;
+      await new Promise(resolve => setTimeout(resolve, (100 * 2 ** attempt) + Math.random() * 100));
+    }
+  }
+
+  async indexMetadata(fileId) {
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,version,headRevisionId&supportsAllDrives=true`;
+    const resp = await this.indexFetch(url, {}, 'Drive index metadata');
+    if (!resp.ok) throw new Error(`Drive index metadata failed: ${resp.status} ${await resp.text()}`);
+    const metadata = await resp.json();
+    if (!metadata.version) throw new Error('Drive index metadata did not include a version');
+    return { version: String(metadata.version) };
+  }
+
+  async readIndexContent(fileId, label) {
+    const resp = await this.indexFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {}, label);
+    if (!resp.ok) throw new Error(`Drive index read failed: ${resp.status} ${await resp.text()}`);
+    return await resp.json();
+  }
+
   async updateJsonIndexFile(fileId, body) {
     const params = new URLSearchParams({
       uploadType: 'media',
       fields: 'id,name,modifiedTime,appProperties',
       supportsAllDrives: 'true',
     });
-    const resp = await this.authorizedFetch(`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?${params.toString()}`, {
+    const resp = await this.indexFetch(`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?${params.toString()}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': JOB_MIME_TYPE,
       },
       body: JSON.stringify(body, null, 2),
     }, 'Drive index update');
-    if (!resp.ok) throw new Error(`Drive index update failed: ${resp.status} ${await resp.text()}`);
+    if (!resp.ok) {
+      const error = new Error(`Drive index update failed: ${resp.status} ${await resp.text()}`);
+      error.status = resp.status;
+      throw error;
+    }
     return await resp.json();
   }
 
   async readJsonIndex(folderId, filename, defaultBody = {}) {
     const file = await this.findJsonIndexFile(folderId, filename);
     if (!file) return defaultBody;
-    return await this.readJsonFile(file.id, filename);
+    const metadata = await this.indexMetadata(file.id);
+    const body = await this.readIndexContent(file.id, filename);
+    this.indexSnapshots ||= new WeakMap();
+    this.indexSnapshots.set(body, { ...metadata, fileId: file.id, body: structuredClone(body) });
+    this.latestIndexSnapshots ||= new Map();
+    this.latestIndexSnapshots.set(`${folderId}:${filename}`, this.indexSnapshots.get(body));
+    return body;
   }
 
-  async writeJsonIndex(folderId, filename, body) {
+  async writeJsonIndex(folderId, filename, body, source) {
     const file = await this.findJsonIndexFile(folderId, filename);
     if (!file) {
       return await this.createJsonIndexFile(folderId, filename, body);
     }
-    const updatedFile = await this.updateJsonIndexFile(file.id, body);
-    this.indexFileCache.set(`${folderId}:${filename}`, updatedFile);
-    return updatedFile;
+    const cacheKey = `${folderId}:${filename}`;
+    let snapshot = (source && this.indexSnapshots?.get(source)) || this.latestIndexSnapshots?.get(cacheKey);
+    let candidate = body;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const metadata = await this.indexMetadata(file.id);
+      if (!snapshot || snapshot.fileId !== file.id || snapshot.version !== metadata.version) {
+        const remote = await this.readIndexContent(file.id, filename);
+        candidate = mergeDriveIndexes(remote, candidate, snapshot?.body);
+      }
+      try {
+        const updatedFile = await this.updateJsonIndexFile(file.id, candidate);
+        this.indexFileCache.set(cacheKey, updatedFile);
+        if (candidate !== body) Object.assign(body, candidate);
+        this.latestIndexSnapshots?.delete(cacheKey);
+        return updatedFile;
+      } catch (error) {
+        if (![409, 412].includes(error.status) || attempt === 2) throw error;
+        snapshot = { ...snapshot, fileId: file.id, version: null };
+        await new Promise(resolve => setTimeout(resolve, (100 * 2 ** attempt) + Math.random() * 100));
+      }
+    }
   }
 
   async mutateJsonIndex(folderId, filename, key, defaultValues, mutator) {
@@ -803,7 +860,7 @@ export class GoogleDriveService {
     const currentValues = Array.isArray(current[key]) ? current[key] : [];
     const nextValues = await mutator([...currentValues], current);
     const body = indexBody(key, Array.isArray(nextValues) ? nextValues : [], current);
-    await this.writeJsonIndex(folderId, filename, body);
+    await this.writeJsonIndex(folderId, filename, body, current);
     if (filename === SONG_INDEX_FILENAME) this.songIndexCache = body;
     return body;
   }
