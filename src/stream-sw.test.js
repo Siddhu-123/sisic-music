@@ -81,3 +81,28 @@ test('requestDriveToken waits for throttled background client replies past 350ms
   assert.equal(resolved, true);
   assert.ok(messages.includes('SISIC_DRIVE_TOKEN_REQUEST'));
 });
+
+test('rejected range refreshes once and retries the identical byte range', async () => {
+  const requests = [];
+  const context = workerContext();
+  Object.assign(context, { Response, Headers, Request });
+  context.self.clients = { matchAll: async () => [] };
+  context.fetch = async (url, options) => {
+    if (String(url).includes('/api/auth/refresh')) {
+      return new Response(JSON.stringify({ access_token: 'renewed' }), { status: 200 });
+    }
+    if (String(url).includes('fields=size')) {
+      return new Response(JSON.stringify({ size: '1000', mimeType: 'audio/mpeg' }), { status: 200 });
+    }
+    requests.push({ range: options.headers.Range, auth: options.headers.Authorization });
+    return requests.length === 1
+      ? new Response('expired', { status: 403 })
+      : new Response(new Uint8Array(100), { status: 206 });
+  };
+  vm.runInContext("self.location.href = 'https://example.test/stream-sw.js'; driveAccessToken = 'old'; driveTokenVersion = 'old-version';", context);
+  context.request = new Request('https://example.test/stream/file', { headers: { Range: 'bytes=200-299' } });
+  const response = await vm.runInContext("streamDriveFile('file', request)", context);
+  assert.equal(response.status, 206);
+  assert.deepEqual(requests.map(item => item.range), ['bytes=200-299', 'bytes=200-299']);
+  assert.deepEqual(requests.map(item => item.auth), ['Bearer old', 'Bearer renewed']);
+});

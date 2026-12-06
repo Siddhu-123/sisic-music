@@ -107,6 +107,7 @@ export function useAuth() {
     : (readInitialAuthError() || missingConfigMessage()
       || ((driveService.hasAuthorizedSession || DEV_UI_PREVIEW || Boolean(getStoredRefreshToken())) && !driveService.isAuthenticated ? RECONNECT_MESSAGE : ''))));
   const hasSyncedOnMount = useRef(false);
+  const librarySyncPromise = useRef(null);
 
   useEffect(() => {
     try {
@@ -213,18 +214,13 @@ export function useAuth() {
         isAuthenticated: driveService.isAuthenticated,
         tokenVersion: driveService.tokenVersion,
       });
-      if (action === 'sync-token') {
+      if (event.data?.type === 'SISIC_DRIVE_TOKEN_REFRESH') {
+        const refreshed = await driveService.refreshTokenSilently().catch(() => false);
+        if (refreshed) driveService.syncTokenToServiceWorker(event.source);
+      } else if (action === 'sync-token') {
         driveService.syncTokenToServiceWorker(event.source);
-      } else if (action === 'reauthorize') {
-        const refreshed = navigator.onLine !== false
-          ? await driveService.refreshTokenSilently().catch(() => false)
-          : false;
-        if (refreshed && driveService.isAuthenticated) {
-          setIsAuthenticated(true);
-          setError('');
-          driveService.syncTokenToServiceWorker(event.source);
-          return;
-        }
+      } else if (action === 'reauthorize' || (event.data?.type === 'SISIC_DRIVE_AUTH_ERROR'
+        && (!event.data.tokenVersion || event.data.tokenVersion === driveService.tokenVersion))) {
         driveService.requireAuthentication(new Error(event.data.message || 'Google Drive authorization ended.'));
       } else if (event.data?.type === 'SISIC_DRIVE_TOKEN_REQUEST' && driveService.hasAuthorizedSession && navigator.onLine !== false) {
         const refreshed = await driveService.refreshTokenSilently().catch(() => false);
@@ -289,23 +285,28 @@ export function useAuth() {
     window.addEventListener('online', handleOnline);
 
     let timer;
-    if (isAuthenticated && driveService.tokenExpiry) {
-      const timeUntilExpiry = driveService.tokenExpiry - Date.now();
-      const delay = Math.max(0, timeUntilExpiry - 60_000 + 250);
+    let stopped = false;
+    const scheduleRefresh = () => {
+      if (stopped || !driveService.tokenExpiry) return;
+      const delay = Math.max(1000, driveService.tokenExpiry - Date.now() - 120_000);
       timer = window.setTimeout(async () => {
-        const refreshed = await driveService.refreshTokenSilently();
+        const refreshed = await driveService.refreshTokenSilently().catch(() => false);
+        if (stopped) return;
         if (refreshed) {
           setIsAuthenticated(true);
           setError('');
-          return;
-        }
-        if (!driveService.isAuthenticated && navigator.onLine !== false) {
+          scheduleRefresh();
+        } else if (!driveService.isAuthenticated && navigator.onLine !== false) {
           driveService.requireAuthentication(new Error('Google Drive authorization ended.'));
+        } else {
+          timer = window.setTimeout(scheduleRefresh, 30_000);
         }
       }, delay);
-    }
+    };
+    if (isAuthenticated) scheduleRefresh();
 
     return () => {
+      stopped = true;
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleOnline);
       window.removeEventListener('online', handleOnline);
@@ -313,7 +314,9 @@ export function useAuth() {
     };
   }, [isAuthenticated]);
 
-  const syncLibrary = useCallback(async () => {
+  const syncLibrary = useCallback(() => {
+    if (librarySyncPromise.current) return librarySyncPromise.current;
+    const run = (async () => {
     setError('');
     if (!SPOTIFY_JSON_FILE_ID) {
       setError('Missing required config: VITE_SPOTIFY_JSON_FILE_ID.');
@@ -357,6 +360,10 @@ export function useAuth() {
     } finally {
       setIsSyncing(false);
     }
+    })();
+    librarySyncPromise.current = run;
+    run.finally(() => { if (librarySyncPromise.current === run) librarySyncPromise.current = null; });
+    return run;
   }, []);
 
   const login = useCallback(async () => {
@@ -385,6 +392,7 @@ export function useAuth() {
       // A user-initiated reconnect may need an account picker or consent;
       // silent mode is reserved for the automatic refresh restore above.
       await driveService.requestToken({ prompt: driveService.hasAuthorizedSession ? 'select_account' : 'consent' });
+      hasSyncedOnMount.current = true;
       setIsAuthenticated(true);
       setHasAuthorizedSession(true);
       setError('');

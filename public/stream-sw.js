@@ -85,6 +85,25 @@ async function requestDriveToken() {
   return await tokenRequestPromise;
 }
 
+async function refreshRejectedToken(failedVersion) {
+  if (failedVersion !== driveTokenVersion && driveAccessToken) return true;
+  if (await refreshTokenViaSessionCookie()) return true;
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (!clients.length) return false;
+  return await new Promise(resolve => {
+    let timeout;
+    const waiter = available => {
+      if (available && driveTokenVersion === failedVersion) return;
+      clearTimeout(timeout);
+      tokenWaiters.delete(waiter);
+      resolve(available);
+    };
+    tokenWaiters.add(waiter);
+    timeout = setTimeout(() => { tokenWaiters.delete(waiter); resolve(false); }, TOKEN_REQUEST_TIMEOUT_MS);
+    clients.forEach(client => client.postMessage({ type: 'SISIC_DRIVE_TOKEN_REFRESH', tokenVersion: failedVersion }));
+  });
+}
+
 async function notifyDriveAuthFailure(message, failedVersion = driveTokenVersion) {
   // An old in-flight request must not revoke a freshly refreshed token.
   if (failedVersion !== driveTokenVersion) return;
@@ -236,13 +255,17 @@ async function streamDriveFile(fileId, request) {
     let requestVersion = driveTokenVersion;
     let upstream = await fetchDriveRange(fileId, start, end, request.signal);
 
-    if (upstream.status === 401 && await refreshTokenViaSessionCookie()) {
+    if ((upstream.status === 401 || upstream.status === 403) && await refreshRejectedToken(requestVersion)) {
       requestVersion = driveTokenVersion;
       upstream = await fetchDriveRange(fileId, start, end, request.signal);
     }
 
     if (!upstream.ok && upstream.status !== 206) {
       const message = await upstream.text();
+      fileMetadataCache.delete(fileId);
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      clients.forEach(client => client.postMessage({ type: 'SISIC_DRIVE_FILE_FAILURE', fileId }));
+      // 403 can be a rate limit or file permission; only 401 means the sign-in is gone.
       if (upstream.status === 401) await notifyDriveAuthFailure(message || 'Google Drive access expired.', requestVersion);
       return streamError(message || `Drive stream failed: ${upstream.status}`, upstream.status, upstream.statusText);
     }
@@ -270,6 +293,11 @@ async function streamDriveFile(fileId, request) {
       headers: responseHeaders,
     });
   } catch (error) {
+    if (error?.name !== 'AbortError') {
+      fileMetadataCache.delete(fileId);
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      clients.forEach(client => client.postMessage({ type: 'SISIC_DRIVE_FILE_FAILURE', fileId }));
+    }
     const candidateStatus = Number(error?.status);
     const status = Number.isInteger(candidateStatus) && candidateStatus >= 400 && candidateStatus <= 599
       ? candidateStatus
@@ -298,7 +326,7 @@ async function getFileMetadata(fileId, signal) {
     }
   );
 
-  if (response.status === 401 && await refreshTokenViaSessionCookie()) {
+  if ((response.status === 401 || response.status === 403) && await refreshRejectedToken(requestVersion)) {
     requestVersion = driveTokenVersion;
     response = await fetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=size,mimeType`,
@@ -314,7 +342,7 @@ async function getFileMetadata(fileId, signal) {
 
   if (!response.ok) {
     const message = await response.text();
-    if (response.status === 401) {
+    if (response.status === 401 || response.status === 403) {
       await notifyDriveAuthFailure(message || 'Google Drive access expired.', requestVersion);
     }
     const error = new Error(message || `Drive metadata failed: ${response.status}`);
