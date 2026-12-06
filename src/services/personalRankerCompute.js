@@ -435,6 +435,8 @@ function evaluateHoldoutMetrics({
 
   const summarize = bucket => ({
     queries: bucket.queries,
+    hits10: bucket.hits10,
+    hits60: bucket.hits60,
     hitAt10: bucket.queries ? bucket.hits10 / bucket.queries : 0,
     hitAt60: bucket.queries ? bucket.hits60 / bucket.queries : 0,
     ndcgAt10: bucket.queries ? bucket.ndcg10 / bucket.queries : 0,
@@ -585,13 +587,7 @@ export function fitAndEvaluatePersonalRanker({
   });
 
   const { baseline, learned } = holdout.ranking;
-  const rankerImproved = learned.queries >= minHoldoutOutcomes && (
-    learned.hitAt10 > baseline.hitAt10 + 1e-9
-    || (Math.abs(learned.hitAt10 - baseline.hitAt10) < 1e-9 && (
-      learned.hitAt60 > baseline.hitAt60 + 1e-9
-      || learned.ndcgAt10 > baseline.ndcgAt10 + 0.002
-    ))
-  );
+  const rankerImproved = rankerBeatsBaseline(baseline, learned, minHoldoutOutcomes);
 
   const { baselineAuc, learnedAuc, evalSamples } = holdout.skip;
   const skipImproved = holdoutSkipModel.trained
@@ -779,3 +775,16 @@ export function fitAndEvaluatePersonalRanker({
   };
 }
 
+// Promote the learned ranker only on real evidence: several top-10 hits and a clear win,
+// never on a single extra hit or a hit@60/NDCG tie-break (one hit in 93 once switched it on).
+export const RANKER_MIN_HITS10 = 3;
+export const RANKER_MIN_HIT_MARGIN = 2;
+export function rankerBeatsBaseline(baseline = {}, learned = {}, minQueries = 5) {
+  const hits = (bucket, rate) => Number.isFinite(bucket[rate === 'hitAt10' ? 'hits10' : 'hits60'])
+    ? bucket[rate === 'hitAt10' ? 'hits10' : 'hits60']
+    : Math.round((bucket[rate] || 0) * (bucket.queries || 0));
+  const learnedHits = hits(learned, 'hitAt10');
+  return (learned.queries || 0) >= minQueries
+    && learnedHits >= RANKER_MIN_HITS10
+    && learnedHits - hits(baseline, 'hitAt10') >= RANKER_MIN_HIT_MARGIN;
+}

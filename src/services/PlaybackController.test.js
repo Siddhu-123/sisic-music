@@ -1660,3 +1660,11 @@ test('picking another queued song persists its index without a queue change', as
   assert.equal(c.state.queue, queueBefore);
   assert.equal(JSON.parse(storage.getItem(QUEUE_STORAGE_KEY)).queueIndex, 2);
 });
+
+test('a DJ fade in the end-of-song window is logged as a completed play', async () => {
+  const { isEarlyDjCut } = await import('./PlaybackController.js');
+  // The 5 Dec pattern: 160 of 166 DJ transitions fired with exactly 4 s left.
+  assert.equal(isEarlyDjCut({ remaining: 4, duration: 210, currentTime: 206, crossfadeSeconds: 4 }), false);
+  assert.equal(isEarlyDjCut({ remaining: 15, duration: 210, currentTime: 195, crossfadeSeconds: 4 }), false);
+  assert.equal(isEarlyDjCut({ remaining: 90, duration: 210, currentTime: 120, crossfadeSeconds: 4 }), true);
+});

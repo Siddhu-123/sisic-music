@@ -232,3 +232,22 @@ test('ranker gate follows trainer outcomes and invalidates changed vector spaces
   assert.equal(shouldFitRanker(cached, 20, false, 'a:3'), true);
   assert.equal(shouldFitRanker(cached, 20, false, 'a:2'), false);
 });
+
+test('ranker is not promoted on one extra hit, only on several clear top-10 hits', async () => {
+  const { rankerBeatsBaseline } = await import('./personalRankerCompute.js');
+  // 5 Dec: hit@10 0 vs 0, hit@60 0 vs 1 in 93 queries -> previously promoted.
+  assert.equal(rankerBeatsBaseline({ queries: 93, hits10: 0, hits60: 0 }, { queries: 93, hits10: 0, hits60: 1 }), false);
+  assert.equal(rankerBeatsBaseline({ queries: 93, hits10: 1 }, { queries: 93, hits10: 2 }), false);
+  assert.equal(rankerBeatsBaseline({ queries: 93, hits10: 2 }, { queries: 93, hits10: 3 }), false);
+  assert.equal(rankerBeatsBaseline({ queries: 93, hits10: 0 }, { queries: 93, hits10: 2 }), false);
+  assert.equal(rankerBeatsBaseline({ queries: 93, hits10: 1 }, { queries: 93, hits10: 4 }), true);
+  assert.equal(rankerBeatsBaseline({ queries: 93, hitAt10: 1 / 93 }, { queries: 93, hitAt10: 4 / 93 }), true);
+  assert.equal(rankerBeatsBaseline({ queries: 4, hits10: 0 }, { queries: 4, hits10: 4 }), false);
+});
+
+test('a ranker saved under the old promotion rule is refit once', async () => {
+  const { shouldFitRanker, RANKER_RULES_VERSION } = await import('./personalRanker.js');
+  const cached = { outcomeCount: 100, vectorSpace: 'gemma:256' };
+  assert.equal(shouldFitRanker(cached, 100, false, `gemma:256:${RANKER_RULES_VERSION}`), true);
+  assert.equal(shouldFitRanker({ ...cached, vectorSpace: `gemma:256:${RANKER_RULES_VERSION}` }, 100, false, `gemma:256:${RANKER_RULES_VERSION}`), false);
+});

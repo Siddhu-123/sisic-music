@@ -12,6 +12,8 @@ let pendingFit = null;
 export function countRankerOutcomes(events = []) {
   return events.filter(event => event && outcomeWeight(event) !== 0).length;
 }
+export const RANKER_RULES_VERSION = 'r2';
+
 export function shouldFitRanker(cached, outcomeCount, force = false, vectorSpace) {
   return force || !cached || !Number.isFinite(cached.outcomeCount) || outcomeCount < cached.outcomeCount || outcomeCount - cached.outcomeCount >= 10 || (vectorSpace !== undefined && cached.vectorSpace !== vectorSpace);
 }
@@ -89,7 +91,8 @@ export async function refreshPersonalRanker({
 } = {}) {
   const cached = await loadPersonalRankerState();
   const outcomeCount = countRankerOutcomes(playbackEvents);
-  const vectorSpace = `${vectorModel}:${vectorDimensions}`;
+  // The rules suffix forces one refit when the promotion rule changes, dropping rankers promoted on noise.
+  const vectorSpace = `${vectorModel}:${vectorDimensions}:${RANKER_RULES_VERSION}`;
   if (!shouldFitRanker(cached, outcomeCount, force, vectorSpace)) {
     applyPersonalRankerState(cached);
     return cached;

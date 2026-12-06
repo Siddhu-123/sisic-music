@@ -65,6 +65,12 @@ const shuffle = songs => {
 
 // One synchronous owner for transport intent, async requests and queue identity.
 // React observes snapshots; no queue mutation waits for an effect to update a ref.
+// True when a DJ transition cuts the song early, rather than fading at its natural end.
+export function isEarlyDjCut({ remaining, duration, currentTime, crossfadeSeconds = 0 }) {
+  if (!(duration > 0)) return true;
+  return remaining > crossfadeSeconds + 1 && currentTime < duration * 0.9;
+}
+
 export class PlaybackController {
   constructor({ resolveUrl, createAudio = () => new VinylAudioEngine(), storage, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), getRecommendations, getRadioExtension, followTimers, createVoice = createDjVoice } = {}) {
     this.sleep = sleep;
@@ -943,7 +949,9 @@ export class PlaybackController {
         const song = this.state.queue[index];
         if (index >= 0 && sameSource(song, this.preloaded) && (!djDue || keyOf(song) === keyOf(this.djPlan.candidate))) {
           const djPickedByUser = djDue && this.djPlan.candidate?._pickedBy === 'user';
-          this.event(djDue ? 'dj-transition' : 'playback-complete', this.state.currentSong, { expectedFullPlay: !djDue, message: djDue ? 'Adaptive DJ crossfaded before a predicted skip.' : 'Crossfaded into the next track.' });
+          // A DJ fade inside the normal end-of-song window is a completed play, not an early cut.
+          const djEarlyCut = djDue && isEarlyDjCut({ remaining, duration, currentTime: this.audio.currentTime, crossfadeSeconds: Math.max(this.state.crossfadeSeconds || 0, this.djPlan.crossfadeSeconds || 0) });
+          this.event(djEarlyCut ? 'dj-transition' : 'playback-complete', this.state.currentSong, { expectedFullPlay: !djEarlyCut, message: djEarlyCut ? 'Adaptive DJ crossfaded before a predicted skip.' : djDue ? 'Adaptive DJ crossfaded at the end of the track.' : 'Crossfaded into the next track.' });
           this.select(index, { keepAudio: true, autoLoad: false, startedBy: djDue ? (djPickedByUser ? 'user-pick' : 'dj') : 'auto-advance' });
           this.transitioning = true;
           this.loadAndPlay(song, { crossfade: requestedFade, ...(djDue ? { mix: this.djPlan } : (isSynced ? { mix: this.djPlan } : {})) });
