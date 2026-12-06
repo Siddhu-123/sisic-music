@@ -53,6 +53,7 @@ export class VinylAudioEngine {
     this.rpm = 45;
     this.pitchModifier = 1;
     this.volume = 1;
+    this.handoffMuted = false;
     this.isPlaying = false;
     this.isStopping = false;
     this.isScratching = false;
@@ -148,7 +149,7 @@ export class VinylAudioEngine {
 
   _applyOutputVolume() {
     if (!this.element) return;
-    const volume = this.needleLifted ? 0 : this.volume;
+    const volume = this.needleLifted || this.handoffMuted ? 0 : this.volume;
     this.element.muted = volume === 0;
     if (this.graph.isAttachedTo(this.element)) {
       this.element.volume = 1;
@@ -676,6 +677,11 @@ export class VinylAudioEngine {
 
   setVolume(volume) {
     this.volume = Math.max(0, Math.min(1, Number(volume) || 0));
+    this._applyOutputVolume();
+  }
+
+  setHandoffMuted(muted) {
+    this.handoffMuted = Boolean(muted);
     this._applyOutputVolume();
   }
 

@@ -135,6 +135,9 @@ export class PlaybackController {
     this.preloadAbort = null;
     this.preloaded = null;
     this.preloadPending = null;
+    this.gapless = null;
+    this.lastTimeupdateAt = null;
+    this.timeupdateInterval = 0.25;
     this.smartNextKey = null;
     this.djPlan = null;
     this.fadeTimer = null;
@@ -417,6 +420,7 @@ export class PlaybackController {
     return playbackEvent;
   };
   cancelLoad() {
+    this.cancelGapless();
     this.sequence += 1;
     this.loadAbort?.abort();
     this.loadAbort = null;
@@ -430,12 +434,68 @@ export class PlaybackController {
     this.transitioning = false;
   }
   cancelPreload() {
+    this.cancelGapless();
     this.preloadSequence += 1;
     this.preloadAbort?.abort();
     this.preloadAbort = null;
     this.preloadPending = null;
     this.preloaded = null;
     this.standby?.clear();
+  }
+  cancelGapless() {
+    const pending = this.gapless;
+    if (!pending) return;
+    this.gapless = null;
+    clearTimeout(pending.timer);
+    pending.incoming.pause({ immediate: true });
+    pending.incoming.setHandoffMuted(false);
+    pending.incoming.seek(0);
+  }
+  gaplessIndex(pending) {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    if (hidden || !this.desiredPlaying || this.audio !== pending.outgoing || this.loading || this.transitioning
+      || this.audio.isScratching || this.audio.needleLifted || this.audio.element?.seeking
+      || this.state.sleepTimer?.mode === 'track' || this.state.crossfadeSeconds > 0 || this.djPlan) return -1;
+    const index = this.state.repeatMode === 'one' ? this.state.queueIndex : this.nextIndex();
+    return index >= 0 && sameSource(this.state.queue[index], pending.song) ? index : -1;
+  }
+  startGapless(song, index, remaining) {
+    const incoming = this.standby;
+    if (this.gapless || !incoming?.setHandoffMuted) return;
+    const pending = { incoming, outgoing: this.audio, song, index, ready: false, timer: null };
+    this.gapless = pending;
+    this.applySettings(incoming);
+    incoming.setHandoffMuted(true);
+    const check = () => {
+      if (this.gapless !== pending) return;
+      if (this.gaplessIndex(pending) < 0 || (this.audio.paused && this.audio.currentTime < this.audio.duration)) {
+        this.cancelGapless(); return;
+      }
+      const left = (this.audio.duration - this.audio.currentTime) / Math.max(0.0625, this.audio.targetMotorRate || 1);
+      if (left <= 0 && pending.ready) this.finishGapless(pending);
+      else if (left > 0) pending.timer = setTimeout(check, Math.max(1, left * 1000));
+    };
+    pending.timer = setTimeout(check, Math.max(1, remaining * 1000));
+    incoming.play().then(() => {
+      if (this.gapless !== pending) return;
+      pending.ready = true;
+      if (pending.outgoing.currentTime >= pending.outgoing.duration) this.finishGapless(pending);
+    }).catch(() => { if (this.gapless === pending) this.cancelGapless(); });
+  }
+  finishGapless(pending) {
+    if (this.gapless !== pending || !pending.ready) return false;
+    const index = this.gaplessIndex(pending);
+    if (index < 0) { this.cancelGapless(); return false; }
+    this.gapless = null;
+    clearTimeout(pending.timer);
+    pending.incoming.seek(0);
+    this.applySettings(pending.incoming);
+    pending.incoming.setHandoffMuted(false);
+    this.event('playback-complete', this.state.currentSong, { expectedFullPlay: true, message: 'Audio ended normally.' });
+    this.loadedSong = null;
+    this.select(index, { keepAudio: true, autoLoad: false, startedBy: 'auto-advance' });
+    this.loadAndPlay(pending.song);
+    return true;
   }
   // After a beat-synced mix the new track keeps the tempo it was matched to, then eases back to the user's
   // own pitch setting over several seconds, like sliding a pitch fader home. Jumping back would be heard
@@ -648,7 +708,7 @@ export class PlaybackController {
         const inDownbeat = mix.candidateRhythm?.firstDownbeat != null ? mix.candidateRhythm.firstDownbeat : 0;
         incoming.seek(inDownbeat);
       }
-      if (this.desiredPlaying) {
+      if (this.desiredPlaying && incoming.paused) {
         try {
           await incoming.play();
         } catch (playError) {
@@ -859,11 +919,12 @@ export class PlaybackController {
   }
   preloadNext = () => {
     if (!this.active || this.loading || !this.loadedSong || this.retiring) return;
-    const index = this.state.repeatMode === 'one' ? -1 : this.nextIndex();
+    const index = this.state.repeatMode === 'one' ? this.state.queueIndex : this.nextIndex();
     const song = this.djPlan?.candidate || this.state.queue[index];
-    if (!song || sameSource(song, this.loadedSong)) { this.cancelPreload(); return; }
+    if (!song || (sameSource(song, this.loadedSong) && this.state.repeatMode !== 'one' && index !== this.state.queueIndex)) { this.cancelPreload(); return; }
     if (sameSource(song, this.preloadSong) && (this.preloadPending || this.preloaded)) return;
     this.cancelPreload();
+    if (!this.standby && typeof document !== 'undefined' && document.hidden) return;
     this.standby ||= this.makeAudio();
     const standby = this.standby;
     const request = this.preloadSequence;
@@ -890,6 +951,14 @@ export class PlaybackController {
   };
   handleAudioEvent(type, event) {
     if (type === 'timeupdate' || type === 'durationchange' || type === 'progress') {
+      if (type === 'timeupdate') {
+        const now = this.now();
+        if (this.lastTimeupdateAt != null) {
+          const interval = (now - this.lastTimeupdateAt) / 1000;
+          if (interval > 0 && interval <= 1) this.timeupdateInterval = interval;
+        }
+        this.lastTimeupdateAt = now;
+      }
       if (this.retiring && this.now() >= this.fadeDeadline) { this.finishFade({ glide: true }); this.preloadNext(); }
       if (this.checkSleep()) return;
       const duration = this.audio.duration || 0;
@@ -936,6 +1005,15 @@ export class PlaybackController {
       const standbyReady = this.standby?.element?.readyState >= 3
         || (djDue && remaining <= 1.0 && this.standby?.element?.readyState >= 1);
       const hidden = typeof document !== 'undefined' && Boolean(document.hidden);
+      if (type === 'timeupdate' && !hidden && !djDue && !this.djPlan && this.state.crossfadeSeconds === 0
+        && duration > 0 && remaining > 0 && remaining <= Math.max(0.05, this.timeupdateInterval)
+        && this.preloaded && standbyReady && this.desiredPlaying && !this.loading && !this.transitioning
+        && !this.audio.paused && !this.audio.isScratching && !this.audio.needleLifted && !this.audio.element?.seeking
+        && this.audio.element?.readyState >= 3 && this.state.sleepTimer?.mode !== 'track') {
+        const index = this.state.repeatMode === 'one' ? this.state.queueIndex : this.nextIndex();
+        const song = this.state.queue[index];
+        if (index >= 0 && sameSource(song, this.preloaded)) this.startGapless(song, index, remaining);
+      }
       const allowOverlap = djDue || (!hidden && remaining <= Math.min(this.state.crossfadeSeconds, duration / 2));
       if (duration > 0 && remaining > 0 && allowOverlap
         && this.preloaded && this.desiredPlaying && !this.loading && !this.transitioning && !this.audio.isScratching
@@ -949,7 +1027,7 @@ export class PlaybackController {
           index = queueIndex + 1;
         }
         const song = this.state.queue[index];
-        if (index >= 0 && sameSource(song, this.preloaded) && (!djDue || keyOf(song) === keyOf(this.djPlan.candidate))) {
+        if (index >= 0 && index !== this.state.queueIndex && sameSource(song, this.preloaded) && (!djDue || keyOf(song) === keyOf(this.djPlan.candidate))) {
           const djPickedByUser = djDue && this.djPlan.candidate?._pickedBy === 'user';
           // A DJ fade inside the normal end-of-song window is a completed play, not an early cut.
           const djEarlyCut = djDue && isEarlyDjCut({ remaining, duration, currentTime: this.audio.currentTime, crossfadeSeconds: Math.max(this.state.crossfadeSeconds || 0, this.djPlan.crossfadeSeconds || 0) });
@@ -962,6 +1040,8 @@ export class PlaybackController {
       return;
     }
     if (type === 'ended') {
+      if (this.gapless?.ready && this.finishGapless(this.gapless)) return;
+      this.cancelGapless();
       if (this.loading) return;
       this.update({ isPlaying: false, isBuffering: false });
       const pendingDj = this.djPlan
@@ -1028,6 +1108,7 @@ export class PlaybackController {
   };
   pause = (options = {}) => {
     const source = typeof options?.source === 'string' ? options.source : 'app';
+    this.cancelGapless();
     this.voice?.cancel?.();
     this.desiredPlaying = false;
     this.finishFade();
@@ -1063,6 +1144,7 @@ export class PlaybackController {
     };
   }
   seek = pct => {
+    this.cancelGapless();
     this.voice?.cancel?.();
     if (!this.audio?.duration || !Number.isFinite(Number(pct))) return;
     this.finishFade();
@@ -1356,7 +1438,7 @@ export class PlaybackController {
   changeVolume = value => { this.update({ volume: bounded(value, 1), muted: false }); this.applyVolume(); };
   toggleMute = () => { this.update({ muted: !this.state.muted }); this.applyVolume(); };
   applyVolume() { for (const audio of [this.audio, this.retiring]) audio?.setVolume(this.state.muted ? 0 : this.state.volume); this.persist(); }
-  setCrossfade = value => { this.finishFade(); this.update({ crossfadeSeconds: bounded(value, 12) }); this.preloadNext(); this.persist(); };
+  setCrossfade = value => { this.cancelGapless(); this.finishFade(); this.update({ crossfadeSeconds: bounded(value, 12) }); this.preloadNext(); this.persist(); };
   setDjModeEnabled = enabled => {
     const djModeEnabled = Boolean(enabled);
     if (!djModeEnabled) this.clearDjPlan({ persist: false });
@@ -1498,7 +1580,7 @@ export class PlaybackController {
   setEqEnabled = enabled => { this.audio?.setEqEnabled?.(enabled); this.update({ eqEnabled: enabled !== false }); this.persist(); };
   clearError = () => this.update({ error: '' });
   setPlayerError = message => this.update({ error: message || '', isBuffering: false });
-  visibilityChanged = hidden => { this.audio?.handleVisibilityChange(hidden); this.retiring?.handleVisibilityChange(hidden); this.checkSleep(); this.persist({ flush: true }); };
+  visibilityChanged = hidden => { if (hidden) this.cancelGapless(); this.audio?.handleVisibilityChange(hidden); this.retiring?.handleVisibilityChange(hidden); if (!hidden) this.preloadNext(); this.checkSleep(); this.persist({ flush: true }); };
   dispose = () => {
     this.voice?.cancel?.();
     this.djPlan = null;
