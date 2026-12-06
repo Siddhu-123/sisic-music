@@ -131,6 +131,14 @@ async function shellCache() {
   return caches.open(activeShellName);
 }
 
+// Serve the cached app shell only for the app's own routes (root, index.html,
+// extensionless paths). Other documents such as offline.html go to the network.
+function isShellNavigation(url) {
+  if (url.origin !== self.location.origin) return false;
+  const last = url.pathname.split('/').pop();
+  return last === '' || last === 'index.html' || !last.includes('.');
+}
+
 function indexUrl() {
   return new URL('./index.html', self.location.href).href;
 }
@@ -264,7 +272,7 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (event.request.method !== 'GET') return;
-  if (event.request.mode === 'navigate' || url.href === indexUrl()) {
+  if ((event.request.mode === 'navigate' && isShellNavigation(url)) || url.href === indexUrl()) {
     const shell = shellResponse();
     event.respondWith(shell.response);
     event.waitUntil(shell.done);

@@ -74,6 +74,21 @@ test('shell uses stale index, updates in background, and serves hashed assets ca
   assert.equal(calls, 1);
 });
 
+test('shell is served for app routes but not for other documents', async () => {
+  const { context, listeners } = setup();
+  context.fetch = async () => new Response('shell');
+  const answered = url => {
+    let used = false;
+    listeners.fetch({ request: { url, method: 'GET', mode: 'navigate' }, respondWith() { used = true; }, waitUntil() {} });
+    return used;
+  };
+  assert.equal(answered('https://example.test/app/'), true);
+  assert.equal(answered('https://example.test/app/index.html'), true);
+  assert.equal(answered('https://example.test/app/library'), true);
+  assert.equal(answered('https://example.test/app/offline.html'), false);
+  assert.equal(answered('https://example.test/app/tests/e2e/recommendations.html'), false);
+});
+
 test('a failed shell asset fetch keeps the previously working index', async () => {
   const { context, caches } = setup();
   const cache = await caches.open('sisic-app-shell-v1');

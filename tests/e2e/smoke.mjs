@@ -86,11 +86,17 @@ try {
   });
   await check('recommendations loading and missing seed vector', async () => {
     const modalPage = await page.context().newPage(); pages.push(modalPage);
-    await modalPage.route('**/src/services/gemmaVectors.js*', route => route.fulfill({
-      contentType: 'text/javascript',
-      body: `export function loadPreferredSongVectors() { return new Promise(resolve => { window.resolveVectors = resolve; }); }
-        export function gemmaNeighbors() { return []; }`,
-    }));
+    await modalPage.route('**/src/services/gemmaVectors.js*', async route => {
+      // Keep the real module's other exports; override only the two functions under test.
+      const original = await (await route.fetch()).text();
+      const body = original
+        .replace(/export\s+async\s+function\s+loadPreferredSongVectors\b/, 'async function realLoadPreferredSongVectors')
+        .replace(/export\s+function\s+gemmaNeighbors\b/, 'function realGemmaNeighbors')
+        + `\nexport function loadPreferredSongVectors() { return new Promise(resolve => { window.resolveVectors = resolve; }); }
+export function gemmaNeighbors() { return []; }\n`;
+      assert.ok(body.includes('realLoadPreferredSongVectors') && body.includes('realGemmaNeighbors'), 'gemmaVectors stub did not apply');
+      await route.fulfill({contentType: 'text/javascript', body});
+    });
     await modalPage.goto(`${base}/tests/e2e/recommendations.html`);
     const dialog = modalPage.getByRole('dialog', {name: 'More Like This'});
     await dialog.getByRole('status').getByText('Finding similar songs…').waitFor();
