@@ -246,6 +246,15 @@ test('standby element is disposed and released on last song, stop, clearQueue an
   }
   {
     const { c } = fixture(t);
+    const { incoming } = await stage(c);
+    c.clearQueue();
+    assert.equal(c.gapless, null);
+    assert.equal(incoming.disposed, true);
+    assert.equal(c.standby, null);
+    assert.equal(c.state.queue.length, 0);
+  }
+  {
+    const { c } = fixture(t);
     c.setQueueAndPlay(songs.slice(0, 2)); await settle();
     const standby = c.standby;
     c.configurePlayback({ enabled: false });

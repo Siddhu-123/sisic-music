@@ -25,6 +25,8 @@ const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).sli
 const SESSION_TIMEOUT_MS = 20 * 60 * 1000;
 const REPLAY_WINDOW_MS = 10 * 60 * 1000;
 const IMPRESSION_WINDOW_MS = 60 * 1000;
+const GAPLESS_SEEK_READY_MAX_SECONDS = 0.002;
+const GAPLESS_SEEK_TIMEOUT_MS = 150;
 const SOURCE_TYPES = new Set(['mix', 'playlist', 'search', 'autoplay', 'library', 'queue', 'dj', 'radio', '']);
 const PICKERS = new Set(['user', 'context', 'autoplay', 'dj', 'radio']);
 const withPicker = (song, pickedBy) => ({ ...song, _pickedBy: pickedBy });
@@ -136,6 +138,7 @@ export class PlaybackController {
     this.preloaded = null;
     this.preloadPending = null;
     this.gapless = null;
+    this.pendingGaplessUnmute = null;
     this.lastTimeupdateAt = null;
     this.timeupdateInterval = 0.25;
     this.smartNextKey = null;
@@ -236,6 +239,13 @@ export class PlaybackController {
     for (const type of ['play', 'pause', 'ended', 'error', 'timeupdate', 'durationchange', 'waiting', 'playing', 'seeking', 'seeked', 'progress']) {
       audio.addEventListener(type, event => {
         if (!this.active) return;
+        if (this.pendingGaplessUnmute?.audio === audio) {
+          if (type === 'error') this.clearGaplessUnmute({ unmute: true });
+          else if ((type === 'seeked' && !audio.element?.seeking)
+            || (type === 'timeupdate' && this.isGaplessSeekReady(audio))) {
+            this.completeGaplessUnmute(audio);
+          }
+        }
         if (this.audio === audio) this.handleAudioEvent(type, event);
         else if (this.standby === audio && type === 'error') this.handleStandbyError(audio);
       });
@@ -437,6 +447,7 @@ export class PlaybackController {
   }
   cancelLoad() {
     this.cancelGapless();
+    this.clearGaplessUnmute({ unmute: true });
     this.sequence += 1;
     this.loadAbort?.abort();
     this.loadAbort = null;
@@ -467,6 +478,40 @@ export class PlaybackController {
     pending.incoming.pause({ immediate: true });
     pending.incoming.seek(0);
     pending.incoming.setHandoffMuted(false);
+  }
+  isGaplessSeekReady(audio) {
+    return !audio?.element?.seeking && (Number(audio?.currentTime) || 0) < GAPLESS_SEEK_READY_MAX_SECONDS;
+  }
+  clearGaplessUnmute({ unmute = false } = {}) {
+    const pending = this.pendingGaplessUnmute;
+    if (!pending) return;
+    this.pendingGaplessUnmute = null;
+    clearTimeout(pending.timer);
+    if (unmute && this.gapless?.incoming !== pending.audio) pending.audio.setHandoffMuted?.(false);
+  }
+  completeGaplessUnmute(audio) {
+    if (this.pendingGaplessUnmute?.audio !== audio) return;
+    const isCurrent = this.audio === audio || this.pendingAudio === audio;
+    this.clearGaplessUnmute({ unmute: isCurrent });
+  }
+  // Keep the handed-off deck muted until its seek to 0 settles so buffered pre-roll frames or
+  // mid-seek stalls are never heard at the boundary, with a short fallback if seeked never fires.
+  waitGaplessSeekUnmute(audio) {
+    this.clearGaplessUnmute({ unmute: true });
+    if (!this.active || !audio || (this.audio !== audio && this.pendingAudio !== audio)) return;
+    if (this.isGaplessSeekReady(audio)) {
+      audio.setHandoffMuted?.(false);
+      return;
+    }
+    this.isSeeking = Boolean(audio.element?.seeking);
+    this.lastObservedTime = 0;
+    const pending = {
+      audio,
+      timer: setTimeout(() => {
+        if (this.pendingGaplessUnmute === pending) this.completeGaplessUnmute(audio);
+      }, GAPLESS_SEEK_TIMEOUT_MS),
+    };
+    this.pendingGaplessUnmute = pending;
   }
   gaplessIndex(pending) {
     const hidden = typeof document !== 'undefined' && document.hidden;
@@ -522,10 +567,10 @@ export class PlaybackController {
     }
     pending.incoming.seek(0);
     this.applySettings(pending.incoming);
-    pending.incoming.setHandoffMuted(false);
     this.loadedSong = null;
     this.select(latestIndex, { keepAudio: true, autoLoad: false, startedBy: 'auto-advance' });
     this.loadAndPlay(nextSong);
+    this.waitGaplessSeekUnmute(pending.incoming);
     return true;
   }
   // After a beat-synced mix the new track keeps the tempo it was matched to, then eases back to the user's
@@ -1191,6 +1236,7 @@ export class PlaybackController {
   }
   seek = pct => {
     this.cancelGapless();
+    this.clearGaplessUnmute({ unmute: true });
     this.voice?.cancel?.();
     if (!this.audio?.duration || !Number.isFinite(Number(pct))) return;
     this.finishFade();
