@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   TONEARM_LIFTED_ANGLE,
@@ -855,7 +856,7 @@ export function Turntable({
                   onClick={() => onLoadSong?.(song)}
                 >
                   <span className="turntable__jacket-art">{song.track?.charAt(0) || '♪'}</span>
-                  <span><strong>{song.track}</strong><small>{song.artist}</small></span>
+                  <span><strong>{cleanTrackTitle(song.track)}</strong><small>{song.artist}</small></span>
                 </button>
               );
             })}

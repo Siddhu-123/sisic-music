@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import { createResultCache } from '../services/exploreCache.js';
 import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Activity, Cpu, Database, Play, Search, Sparkles } from 'lucide-react';
@@ -261,8 +262,8 @@ function PrecisionTracklist({ title, songs, getMatchPercent, onPlaySong, isQueue
           onClick={() => onPlaySong?.(song, songs)}
         >
           <span className="precision-row__idx">{index + 1}</span>
-          <span className="precision-row__name" title={`${song.track} — ${song.artist}`}>
-            <strong>{song.track}</strong>
+          <span className="precision-row__name" title={`${cleanTrackTitle(song.track)} — ${song.artist}`}>
+            <strong>{cleanTrackTitle(song.track)}</strong>
             <small>{song.artist}</small>
           </span>
           <span className="precision-row__metrics">

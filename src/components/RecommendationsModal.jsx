@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles, Play, Plus, X, ListPlus } from 'lucide-react';
 import { findSimilarSongs } from '../services/tasteEmbeddingService.js';
@@ -62,7 +63,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
             <div>
               <h2 id="recommendations-title" className="modal-title">More Like This</h2>
               <p className="modal-subtitle">
-                Songs similar to &ldquo;{targetSong.track}&rdquo; by {targetSong.artist}
+                Songs similar to &ldquo;{cleanTrackTitle(targetSong.track)}&rdquo; by {targetSong.artist}
               </p>
             </div>
           </div>
@@ -87,7 +88,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
               return (
                 <div key={song.songKey} className="recommendation-card">
                   <div className="recommendation-info">
-                    <div className="recommendation-track">{song.track}</div>
+                    <div className="recommendation-track">{cleanTrackTitle(song.track)}</div>
                     <div className="recommendation-artist">{song.artist}</div>
                   </div>
                   <div className="recommendation-meta">
@@ -97,7 +98,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
                         type="button"
                         className="neumorphic-button neumorphic-button--icon"
                         onClick={() => { onAddToQueue(song); }}
-                        aria-label={`Add ${song.track} to queue`}
+                        aria-label={`Add ${cleanTrackTitle(song.track)} to queue`}
                         title="Add to queue"
                       >
                         <Plus size={16} />
@@ -106,7 +107,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
                         type="button"
                         className="neumorphic-button neumorphic-button--icon neumorphic-button--primary"
                         onClick={() => { onPlaySong(song); onClose(); }}
-                        aria-label={`Play ${song.track}`}
+                        aria-label={`Play ${cleanTrackTitle(song.track)}`}
                         title="Play song"
                       >
                         <Play size={16} fill="currentColor" />

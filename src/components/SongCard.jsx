@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import { songActions, songLinkProps } from './songActions.js';
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -120,7 +121,7 @@ function getPrefersReducedMotion() {
   return reducedMotionMatches;
 }
 
-export function TileFace({ song, statusText, statusTitle, title = song.track, subtitle = song.artist, cover, children }) {
+export function TileFace({ song, statusText, statusTitle, title = cleanTrackTitle(song.track), subtitle = song.artist, cover, children }) {
   return (
     <div className="tile-face">
       <TileFaceArtwork song={song} cover={cover} size={300} />
@@ -254,7 +255,7 @@ function SongCardMenu({
         id={menuId}
         className="song-prototype-stage"
         role="menu"
-        aria-label={`Actions for ${song.track}`}
+        aria-label={`Actions for ${cleanTrackTitle(song.track)}`}
         tabIndex={-1}
         onClick={event => event.stopPropagation()}
         onKeyDown={handleMenuKeyDown}
@@ -499,7 +500,7 @@ export const SongCard = memo(function SongCard({
           handleCardKeyDown(event);
           if (!event.defaultPrevented && ['Enter', ' '].includes(event.key)) { event.preventDefault(); playSong(song); }
         }}
-        aria-label={`${isCurrentSong ? 'Resume' : 'Play'} ${song.track} by ${song.artist}`}
+        aria-label={`${isCurrentSong ? 'Resume' : 'Play'} ${cleanTrackTitle(song.track)} by ${song.artist}`}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? menuId : undefined}

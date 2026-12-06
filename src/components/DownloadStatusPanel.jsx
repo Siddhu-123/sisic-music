@@ -1,3 +1,4 @@
+import { cleanTrackTitle } from '../services/titleClean.js';
 import { useState } from 'react';
 import { UploadCloud, Laptop } from 'lucide-react';
 import { downloadStatusText } from './componentUtils.jsx';
@@ -93,7 +94,7 @@ export function DownloadStatusPanel({
             return (
             <div className="download-status-row" key={song.songKey}>
               <div className="download-status-row__copy">
-                <strong>{song.track}</strong>
+                <strong>{cleanTrackTitle(song.track)}</strong>
                 <span>{song.artist}</span>
                 <small>{downloadStatusText(song)}</small>
               </div>
