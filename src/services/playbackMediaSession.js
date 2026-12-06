@@ -12,7 +12,8 @@ export function registerMediaSessionActions(session, controller) {
   };
   const actions = {
     play: controller.play,
-    pause: controller.pause,
+    // Tagged so a lock-screen/system pause is logged as such, not as a tap in the app.
+    pause: () => controller.pause({ source: 'media-session' }),
     stop: controller.stop,
     previoustrack: controller.playPrev,
     nexttrack: () => controller.playNext({ reason: 'user-media-session' }),

@@ -86,3 +86,12 @@ test('syncMediaSessionState keeps playbackState playing during transitions and c
     artwork: [],
   });
 });
+
+test('lock-screen pause is tagged as a media-session pause', async () => {
+  const { registerMediaSessionActions } = await import('./playbackMediaSession.js');
+  const handlers = {};
+  const calls = [];
+  registerMediaSessionActions({ setActionHandler: (name, fn) => { handlers[name] = fn; } }, { pause: options => calls.push(options), play() {}, stop() {}, playPrev() {}, playNext() {}, seek() {}, audio: null });
+  handlers.pause({ action: 'pause' });
+  assert.deepEqual(calls, [{ source: 'media-session' }]);
+});

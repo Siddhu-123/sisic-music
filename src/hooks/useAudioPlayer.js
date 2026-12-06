@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { declarePlaybackAudioSession } from '../services/iosAudio.js';
 import { PlaybackController, QUEUE_STORAGE_KEY } from '../services/PlaybackController.js';
 import { resolvePlaybackUrl } from '../services/playbackSource.js';
 import { shouldIgnoreGlobalPlaybackShortcut } from '../services/playbackShortcuts.js';
@@ -24,6 +25,7 @@ export function useAudioPlayer() {
   });
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   useEffect(() => {
+    declarePlaybackAudioSession();
     controller.activate();
     const onVisibility = () => controller.visibilityChanged(document.hidden);
     const onPageHide = () => controller.persist({ flush: true });

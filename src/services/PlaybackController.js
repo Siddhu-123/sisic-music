@@ -6,6 +6,7 @@ import { createFollowLoop } from './followLoop.js';
 import { rememberDjTransition } from './djModeService.js';
 import { dedupeQueue, insertAfter, insertAtEnd, queueItemKey, reorderQueue, restoreQueueState, serializeQueueState } from '../queueManager.js';
 import { createDjVoice } from './djVoice.js';
+import { isIOSDevice, isStandaloneApp } from './iosAudio.js';
 import { broadcastTabMessage } from './tabSync.js';
 import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS } from './listeningMemory.js';
 
@@ -599,7 +600,8 @@ export class PlaybackController {
       if (startAt > 0) incoming.seek(bounded(startAt, Math.max(0, incoming.duration - 0.25)));
       const style = mix ? (mix.style || 'beat-blend') : 'plain';
       let canFade = false;
-      if (!isHidden() && crossfade > 0 && this.desiredPlaying && incoming !== outgoing && !outgoing.paused) {
+      // iOS: a crossfade routes audio through Web Audio, which iOS suspends on the lock screen; use a clean cut.
+      if (!isHidden() && !isIOSDevice() && crossfade > 0 && this.desiredPlaying && incoming !== outgoing && !outgoing.paused) {
         const incomingContext = incoming.ensureContext();
         const outgoingContext = outgoing.ensureContext();
         canFade = Boolean(incomingContext && outgoingContext);
@@ -1024,18 +1026,42 @@ export class PlaybackController {
       this.update({ isPlaying: false, isBuffering: false, error: error.message || 'Press play to retry.' });
     }
   };
-  pause = () => {
+  pause = (options = {}) => {
+    const source = typeof options?.source === 'string' ? options.source : 'app';
     this.voice?.cancel?.();
     this.desiredPlaying = false;
     this.finishFade();
     this.clearDjPlan({ persist: false });
     this.pendingAudio?.pause({ immediate: true });
     this.audio?.pause({ immediate: true });
-    this.event('playback-pause', undefined, { userInitiated: true });
+    const hidden = typeof document !== 'undefined' && Boolean(document.hidden);
+    // A media-session pause while the page is hidden is usually iOS stopping playback on lock.
+    this.event('playback-pause', undefined, {
+      userInitiated: !(hidden && source === 'media-session'),
+      pauseSource: source,
+      ...(hidden ? { diagnostics: this.audioDiagnostics() } : {}),
+    });
     this.update({ isPlaying: false, isBuffering: false, resumeOnRestore: false });
     this.persist();
   };
   togglePlay = () => this.desiredPlaying ? this.pause() : this.play();
+  // Small, token-free snapshot of the audio path, logged when playback stops in the background.
+  audioDiagnostics() {
+    const engine = this.audio;
+    const element = engine?.element;
+    return {
+      hidden: typeof document !== 'undefined' ? Boolean(document.hidden) : null,
+      standalone: isStandaloneApp(),
+      ios: isIOSDevice(),
+      audioSessionType: typeof navigator !== 'undefined' ? navigator.audioSession?.type || '' : '',
+      webAudio: Boolean(element && engine?.graph?.isAttachedTo?.(element)),
+      contextState: engine?.graph?.audioContext?.state || '',
+      playbackRate: Number(element?.playbackRate) || 0,
+      readyState: Number(element?.readyState) || 0,
+      networkState: Number(element?.networkState) || 0,
+      mediaError: element?.error?.code || 0,
+    };
+  }
   seek = pct => {
     this.voice?.cancel?.();
     if (!this.audio?.duration || !Number.isFinite(Number(pct))) return;
