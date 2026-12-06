@@ -321,3 +321,85 @@ test('compacted snapshots preserve real positions and playback boundaries', () =
   assert.deepEqual(expanded.map(event => [event.eventType, event.positionSeconds]), events.map(event => [event.eventType, event.positionSeconds]));
   assert.equal(estimateListeningMinutes(expanded), 3);
 });
+
+test('compactEventsIntoSummaries handles IndexedDB eventId and deterministic snapshot IDs, and dropShadowedSynthetic dedupes raw+synthetic overlaps', () => {
+  const events = [
+    { eventId: 'idb-1', songKey: 'a::b', eventType: 'playback-start', createdAt: '2026-10-01T10:00:00Z' },
+    { eventId: 'idb-2', songKey: 'a::b', eventType: 'playback-pause', positionSeconds: 45, createdAt: '2026-10-01T10:00:45Z' },
+  ];
+  const s1 = compactEventsIntoSummaries({}, events);
+  const s2 = compactEventsIntoSummaries(s1, events);
+  assert.equal(s2['2026-10-01']['a::b'].starts, 1);
+  assert.equal(s2['2026-10-01']['a::b'].represented.length, 2);
+
+  // Snapshot IDs are per-(day, songKey) rather than shifting with earlier days.
+  const withEarlierDay = compactEventsIntoSummaries(s1, [
+    { id: 'prev-1', songKey: 'x::y', eventType: 'playback-start', createdAt: '2026-09-30T10:00:00Z' },
+  ]);
+  const snapA = summariesToEvents(s1).find(e => e.eventType === 'playback-pause');
+  const snapB = summariesToEvents(withEarlierDay).find(e => e.eventType === 'playback-pause');
+  assert.equal(snapA.id, snapB.id);
+
+  // Duplicate raw events (id + eventId) and overlapping synthetic events are deduped.
+  const combined = dropShadowedSynthetic([
+    { id: 'idb-1', songKey: 'a::b', eventType: 'playback-start', createdAt: '2026-10-01T10:00:00Z' },
+    { eventId: 'idb-1', songKey: 'a::b', eventType: 'playback-start', createdAt: '2026-10-01T10:00:00Z' },
+    ...summariesToEvents(s1),
+    ...summariesToEvents(s1),
+  ]);
+  assert.equal(combined.length, 2);
+});
+
+test('mergePlaybackLog bounds Drive log summaries and file size while preserving listening time', () => {
+  let state = { events: [], dailySummaries: {} };
+  for (let d = 0; d < 25; d += 1) {
+    const day = new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10);
+    const batch = [];
+    for (let i = 0; i < 6; i += 1) {
+      batch.push(
+        { id: `s-${d}-${i}`, songKey: `a::t${i}`, eventType: 'playback-start', createdAt: `${day}T01:0${i}:00Z` },
+        { id: `c-${d}-${i}`, songKey: `a::t${i}`, eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: `${day}T01:0${i}:30Z` },
+      );
+    }
+    state = mergePlaybackLog(state, batch, {
+      cap: 10,
+      maxRepresented: 20,
+      maxSummaryDays: 10,
+      maxSummaryEntries: 40,
+      maxBytes: 12000,
+    });
+  }
+  assert.ok(state.events.length <= 10);
+  const days = Object.keys(state.dailySummaries);
+  assert.ok(days.length <= 10, `expected <= 10 days, got ${days.length}`);
+  const representedCount = days.reduce(
+    (sum, day) => sum + Object.values(state.dailySummaries[day]).reduce((s, row) => s + (row.represented?.length || 0), 0),
+    0,
+  );
+  assert.ok(representedCount <= 20, `expected <= 20 represented, got ${representedCount}`);
+  assert.ok(JSON.stringify(state).length <= 12000);
+  // Stripped older summaries still preserve listening time via listenedSeconds.
+  const oldestKeptDay = days.sort()[0];
+  const oldestSummary = Object.values(state.dailySummaries[oldestKeptDay])[0];
+  assert.equal(oldestSummary.represented, undefined);
+  assert.equal(oldestSummary.listenedSeconds, 180);
+  assert.equal(estimateListeningMinutes(summariesToEvents({ [oldestKeptDay]: { 'a::t0': oldestSummary } })), 3);
+});
+
+test('createPlaybackLogSyncer serializes concurrent tabs through requestLock', async () => {
+  const drive = fakeDrive();
+  let lockChain = Promise.resolve();
+  const sharedLock = (_name, fn) => {
+    const next = lockChain.then(fn);
+    lockChain = next.catch(() => {});
+    return next;
+  };
+  const tabA = createPlaybackLogSyncer({ write: drive.write, lockName: 'sisic:playback-log-sync', requestLock: sharedLock, setTimer: () => 1, clearTimer: () => {} });
+  const tabB = createPlaybackLogSyncer({ write: drive.write, lockName: 'sisic:playback-log-sync', requestLock: sharedLock, setTimer: () => 1, clearTimer: () => {} });
+  await Promise.all([
+    tabA.submit([ev(1), ev(2)]),
+    tabB.submit([ev(3), ev(4)]),
+  ]);
+  assert.equal(drive.log.maxActive, 1);
+  assert.equal(drive.stored.events.length, 4);
+});

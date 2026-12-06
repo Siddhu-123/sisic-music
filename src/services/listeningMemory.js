@@ -1,6 +1,9 @@
 // Per-song short-term listening memory, derived purely from the playback event log.
 // Never bans a song: every penalty decays (24 h half-life) and the cooldown ends after 6 h.
 
+import { dropShadowedSynthetic } from './playbackLogSync.js';
+import { expandPlaybackSummaries } from './playbackRetention.js';
+
 const HOUR_MS = 60 * 60 * 1000;
 export const SKIP_HALF_LIFE_MS = 24 * HOUR_MS;
 export const COOLDOWN_MS = 6 * HOUR_MS;
@@ -91,10 +94,13 @@ function decayTo(entry, time) {
   if (entry._lastDecayAt === null || time > entry._lastDecayAt) entry._lastDecayAt = time;
 }
 
-export function buildListeningMemory(events = [], { now = Date.now() } = {}) {
+export function buildListeningMemory(events = [], { now = Date.now(), playbackSummaries = null } = {}) {
   const current = asTime(now) ?? Date.now();
+  const deduped = dropShadowedSynthetic(
+    playbackSummaries ? [...expandPlaybackSummaries(playbackSummaries), ...events] : events,
+  );
   const ordered = [];
-  events.forEach((event, index) => {
+  deduped.forEach((event, index) => {
     const time = event?.songKey || (event?.eventType === 'recommendation-shown' && Array.isArray(event.songKeys)) ? asTime(event.createdAt) : null;
     if (time !== null && time <= current) ordered.push({ event, time, index });
   });

@@ -7,6 +7,7 @@ import {
   dedupeReadySongs,
   dedupeValidLibrarySongs,
 } from './libraryStats.js';
+import { compactPlaybackBatch, expandPlaybackSummaries } from './playbackRetention.js';
 import { GEMMA2_MODEL, LEGACY_RECS_V4_MODEL, RECS_V4_MODEL } from './gemmaVectors.js';
 
 describe('libraryStats', () => {
@@ -130,4 +131,16 @@ it('selects the dominant ready vector space regardless of row order', () => {
   ]);
   assert.equal(computeLibraryStats({ readySongs, gemmaVectors }).analysed, 2);
   assert.equal(computeLibraryStats({ readySongs, gemmaVectors, activeVectorModel: GEMMA2_MODEL }).analysed, 1);
+});
+
+it('computeListenedSeconds does not double count events present in both raw events and summaries', () => {
+  const songByKey = new Map([['k1', { songKey: 'k1', artist: 'Artist One' }]]);
+  const rawEvents = [
+    { eventId: 'e1', songKey: 'k1', eventType: 'playback-start', positionSeconds: 0, createdAt: '2026-01-01T10:00:00Z' },
+    { eventId: 'e2', songKey: 'k1', eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: '2026-01-01T10:03:00Z' },
+  ];
+  const { summaries } = compactPlaybackBatch({}, rawEvents);
+  const overlap = [...rawEvents, ...expandPlaybackSummaries(summaries)];
+  assert.equal(computeListenedSeconds(overlap, songByKey).totalSeconds, 180);
+  assert.equal(computeListenedSeconds(rawEvents, songByKey, { playbackSummaries: summaries }).totalSeconds, 180);
 });

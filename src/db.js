@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import Dexie from 'dexie';
 import { asSongRecord, getPlaylistKey, getSongKey } from './songIdentity.js';
@@ -6,7 +6,7 @@ import { parseDurationSeconds } from './services/downloadPolicy.js';
 import { sanitizeRhythm } from './services/djBeatMath.js';
 import { activeDeletedPlaylistKeys, buildDrivePlaylistSnapshot } from './services/playlistSyncPolicy.js';
 import { formatStorageError, runWithQuotaGuard } from './services/storageQuota.js';
-import { getPlaybackSummaries, newestPlaybackEvents, schedulePlaybackRetention } from './services/playbackRetention.js';
+import { createNewestPlaybackEventsReader, getPlaybackSummaries, newestPlaybackEvents, schedulePlaybackRetention } from './services/playbackRetention.js';
 
 export const db = new Dexie('SisicMusicDB');
 
@@ -1151,6 +1151,7 @@ export function buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddi
 }
 
 const EMPTY_ROWS = [];
+const EMPTY_SUMMARIES = {};
 const EMPTY_SNAPSHOT_ROWS = { songs: EMPTY_ROWS, playlists: EMPTY_ROWS };
 function useLibraryTable(tableName) {
   return useLiveQuery(async () => {
@@ -1167,6 +1168,7 @@ export function useLibrarySnapshot() {
     const timer = setInterval(() => schedulePlaybackRetention(db), 24 * 60 * 60 * 1000);
     return () => clearInterval(timer);
   }, []);
+  const [readNewestPlaybackEvents] = useState(() => createNewestPlaybackEventsReader());
   const songs = useLibraryTable('songs');
   const playlists = useLibraryTable('playlists');
   const links = useLibraryTable('playlistSongs');
@@ -1177,10 +1179,13 @@ export function useLibrarySnapshot() {
   const outbox = useLibraryTable('syncOutbox');
   const events = useLiveQuery(async () => {
     try {
-      return await db.transaction('r', db.playbackEvents, db.playbackSummaries, async () => ({
-        rows: await newestPlaybackEvents(db.playbackEvents), summaries: await getPlaybackSummaries(db), error: '',
-      }));
-    } catch (error) { return { rows: EMPTY_ROWS, summaries: {}, error: `Local library is unavailable: ${errorMessage(error)}` }; }
+      return { rows: await readNewestPlaybackEvents(db.playbackEvents), error: '' };
+    } catch (error) { return { rows: EMPTY_ROWS, error: `Local library is unavailable: ${errorMessage(error)}` }; }
+  }, []);
+  const summaries = useLiveQuery(async () => {
+    try {
+      return { summaries: await getPlaybackSummaries(db), error: '' };
+    } catch (error) { return { summaries: EMPTY_SUMMARIES, error: `Local library is unavailable: ${errorMessage(error)}` }; }
   }, []);
   // Sort raw songs only when the songs table changes; playlist/job/embedding writes skip O(N log N) collation.
   const sortedSongsRaw = useMemo(
@@ -1219,12 +1224,13 @@ export function useLibrarySnapshot() {
   const embeddingRows = useMemo(() => newestFirst(embeddingJobs?.rows || EMPTY_ROWS), [embeddingJobs]);
   const outboxRows = useMemo(() => newestFirst(outbox?.rows || EMPTY_ROWS), [outbox]);
   const eventRows = events?.rows || EMPTY_ROWS;
+  const summaryRows = summaries?.summaries || EMPTY_SUMMARIES;
   return useMemo(() => {
-    const tables = [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events];
+    const tables = [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events, summaries];
     if (tables.some(table => !table)) return undefined;
     return { ...rows, metadataSongs, downloadJobs: jobs.rows, importJobs: importRows, embeddingJobs: embeddingRows,
-      syncOutbox: outboxRows, playbackEvents: eventRows, playbackSummaries: events.summaries, error: tables.find(table => table.error)?.error || '' };
-  }, [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events, rows, metadataSongs, importRows, embeddingRows, outboxRows, eventRows]);
+      syncOutbox: outboxRows, playbackEvents: eventRows, playbackSummaries: summaryRows, error: tables.find(table => table.error)?.error || '' };
+  }, [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events, summaries, rows, metadataSongs, importRows, embeddingRows, outboxRows, eventRows, summaryRows]);
 }
 
 export async function getLibrarySnapshot() {
