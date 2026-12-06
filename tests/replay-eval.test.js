@@ -284,6 +284,97 @@ test('accepts Drive sisic-playback-log.json format with dailySummaries without d
   assert.equal(result.variants.current.queries, 2);
 });
 
+test('coarse daily summary counts are deferred to end of day and do not leak into same-day queries', () => {
+  const sameDayAfternoon = '2026-01-01T15:00:00.000Z';
+  const nextDayMorning = '2026-01-02T10:00:00.000Z';
+  const baseSummary = {
+    '2026-01-01': {
+      a: {
+        starts: 1,
+        userStarts: 1,
+        represented: [
+          { id: 'rep-a-afternoon', kind: 'start', pickedBy: 'user', createdAt: sameDayAfternoon },
+        ],
+      },
+    },
+  };
+  const withCoarseCounts = {
+    schemaVersion: 2,
+    events: [],
+    dailySummaries: {
+      '2026-01-01': {
+        ...baseSummary['2026-01-01'],
+        b: { starts: 2, userStarts: 2, completes: 2 },
+      },
+    },
+  };
+  const withoutCoarseCounts = { schemaVersion: 2, events: [], dailySummaries: baseSummary };
+
+  const sameDayWith = evaluateReplay({ events: withCoarseCounts, songs, warmup: 0 });
+  const sameDayWithout = evaluateReplay({ events: withoutCoarseCounts, songs, warmup: 0 });
+  assert.deepEqual(sameDayWith.variants, sameDayWithout.variants);
+  assert.equal(sameDayWith.evaluationEvents, 1);
+  assert.equal(sameDayWith.syntheticHistoryEvents, 4);
+
+  const nextDayWith = evaluateReplay({
+    events: { ...withCoarseCounts, events: [{ songKey: 'a', eventType: 'playback-start', pickedBy: 'user', createdAt: nextDayMorning }] },
+    songs,
+    warmup: 0,
+  });
+  const nextDayWithout = evaluateReplay({
+    events: { ...withoutCoarseCounts, events: [{ songKey: 'a', eventType: 'playback-start', pickedBy: 'user', createdAt: nextDayMorning }] },
+    songs,
+    warmup: 0,
+  });
+  assert.notDeepEqual(nextDayWith.variants.current.scoreDistribution, nextDayWithout.variants.current.scoreDistribution);
+});
+
+test('represented summary entries without a source timestamp are treated as coarse history', () => {
+  const afternoonRaw = { ...event('b', 'playback-start', 180), id: 'raw-b-afternoon' };
+  const logWithUntimestampedRep = {
+    schemaVersion: 2,
+    events: [afternoonRaw],
+    dailySummaries: {
+      '2026-01-01': {
+        a: {
+          starts: 1,
+          userStarts: 1,
+          represented: [
+            { id: 'rep-a-no-ts', kind: 'start', pickedBy: 'user' },
+          ],
+        },
+      },
+    },
+  };
+  const baseline = evaluateReplay({ events: [afternoonRaw], songs, warmup: 0 });
+  const result = evaluateReplay({ events: logWithUntimestampedRep, songs, warmup: 0 });
+  assert.equal(result.syntheticHistoryEvents, 1);
+  assert.equal(result.evaluationEvents, 1);
+  assert.equal(result.variants.current.queries, 1);
+  assert.deepEqual(result.variants, baseline.variants);
+
+  // Explicit noon source timestamps are real timestamps and remain scorable queries.
+  const logWithExplicitNoon = {
+    schemaVersion: 2,
+    events: [afternoonRaw],
+    dailySummaries: {
+      '2026-01-01': {
+        a: {
+          starts: 1,
+          userStarts: 1,
+          represented: [
+            { id: 'rep-a-noon', kind: 'start', pickedBy: 'user', createdAt: '2026-01-01T12:00:00.000Z' },
+          ],
+        },
+      },
+    },
+  };
+  const explicitResult = evaluateReplay({ events: logWithExplicitNoon, songs, warmup: 0 });
+  assert.equal(explicitResult.syntheticHistoryEvents, 0);
+  assert.equal(explicitResult.evaluationEvents, 2);
+  assert.equal(explicitResult.variants.current.queries, 2);
+});
+
 test('accepts analytics export and int8 vector pack formats via CLI', () => {
   const dir = mkdtempSync(join(tmpdir(), 'sisic-replay-pack-'));
   const exportPath = join(dir, 'sisic-music-export.json');
@@ -362,7 +453,26 @@ test('CLI --help prints usage and exits 0; bad inputs fail clearly', () => {
 
   assert.throws(() => evaluateReplay({ events: 'bad', songs }), /Events input must be/);
   assert.throws(() => evaluateReplay({ events: { unexpected: true }, songs }), /Events object must contain/);
-  assert.throws(() => evaluateReplay({ events: [{ bad: true }], songs }), /No valid events/);
+  assert.throws(() => evaluateReplay({ events: [{ bad: true }], songs }), /index 0/);
+  assert.throws(() => evaluateReplay({ events: [event('a', 'playback-start', 0), { bad: true }], songs }), /index 1/);
+  assert.throws(
+    () => evaluateReplay({
+      events: [
+        event('a', 'playback-start', 0),
+        { bad: true },
+        event('b', 'playback-start', 1),
+        { songKey: 'b', createdAt: 'not-a-date' },
+      ],
+      songs,
+    }),
+    /indices 1.*3/,
+  );
+  assert.throws(
+    () => evaluateReplay({ events: { events: [event('a', 'playback-start', 0), { songKey: 'b', createdAt: 'bad' }], dailySummaries: {} }, songs }),
+    /index 1/,
+  );
+  assert.throws(() => evaluateReplay({ events: [], songs }), /No valid events/);
+  assert.throws(() => evaluateReplay({ events: { events: [], dailySummaries: {} }, songs }), /No valid events/);
   assert.throws(() => evaluateReplay({ events: [], songs: [] }), /at least one non-deleted song/);
   assert.throws(() => evaluateReplay({ events: [], songs, vectors: 'bad' }), /Vectors input must be/);
 
@@ -419,12 +529,22 @@ test('different skip kinds can change the split variant scores', () => {
 });
 
 test('first post-warmup prediction reflects warmup history even when profileRefreshEvents exceeds warmup', () => {
-  const sequence = [
-    event('a', 'playback-start', 0),
-    event('a', 'playback-complete', 1, { positionSeconds: 200 }),
+  const bWarmup = [
+    event('b', 'playback-start', 0),
+    event('b', 'playback-complete', 1, { positionSeconds: 200 }),
     event('b', 'playback-start', 2),
   ];
-  const batched = evaluateReplay({ songs, events: sequence, warmup: 2, profileRefreshEvents: 20 });
-  const exact = evaluateReplay({ songs, events: sequence, warmup: 2, profileRefreshEvents: 1 });
+  const noWarmup = [event('b', 'playback-start', 2)];
+  const batched = evaluateReplay({ songs, events: bWarmup, warmup: 2, profileRefreshEvents: 20 });
+  const exact = evaluateReplay({ songs, events: bWarmup, warmup: 2, profileRefreshEvents: 1 });
+  const cold = evaluateReplay({ songs, events: noWarmup, warmup: 0, profileRefreshEvents: 20 });
+
   assert.deepEqual(batched.variants.current, exact.variants.current);
+  // Without warmup, a and b tie on score and 'a' < 'b' puts target 'b' at rank 2 (MRR 0.5).
+  assert.equal(cold.variants.current.mrr, 0.5);
+  // Warmup completion of 'b' boosts 'b' to rank 1 (MRR 1) and raises vectored scores.
+  assert.equal(batched.variants.current.mrr, 1);
+  assert.ok(
+    batched.variants.current.scoreDistribution.vectored.mean > cold.variants.current.scoreDistribution.vectored.mean,
+  );
 });

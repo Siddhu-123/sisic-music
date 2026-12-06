@@ -302,14 +302,89 @@ export function normalizeSongsInput(raw) {
   return list;
 }
 
+const NO_SOURCE_TIMESTAMP_PREFIX = '__NO_SOURCE_TS__:';
+
+function validateEventRow(event) {
+  if (!isPlainObject(event)) return 'must be an object';
+  const hasSongKey = typeof event.songKey === 'string'
+    ? event.songKey.trim().length > 0
+    : Boolean(event.songKey);
+  const hasTarget = hasSongKey || (event.eventType === 'recommendation-shown' && Array.isArray(event.songKeys));
+  if (!hasTarget) return 'missing songKey (or songKeys for recommendation-shown)';
+  const ts = timeOf(event);
+  if (!Number.isFinite(ts) || !Number.isFinite(new Date(ts).getTime())) {
+    return 'missing or unparseable createdAt';
+  }
+  return null;
+}
+
+function assertValidEventRows(list) {
+  const problems = [];
+  for (let i = 0; i < list.length; i++) {
+    const reason = validateEventRow(list[i]);
+    if (reason) problems.push({ index: i, reason });
+  }
+  if (!problems.length) return;
+  if (problems.length === 1) {
+    const { index, reason } = problems[0];
+    if (reason === 'must be an object') {
+      throw new Error(`Events entry at index ${index} must be an object`);
+    }
+    throw new Error(`Invalid event at index ${index}: ${reason}`);
+  }
+  const preview = problems.slice(0, 5).map(({ index, reason }) => `${index} (${reason})`).join(', ');
+  const extra = problems.length > 5 ? ` (+${problems.length - 5} more)` : '';
+  throw new Error(`Invalid events at indices ${preview}${extra}`);
+}
+
+function cloneSummariesMarkingMissingTimestamps(rawSummaries) {
+  if (!isPlainObject(rawSummaries)) return rawSummaries;
+  let changed = false;
+  const out = {};
+  for (const [day, songsMap] of Object.entries(rawSummaries)) {
+    if (!isPlainObject(songsMap)) {
+      out[day] = songsMap;
+      continue;
+    }
+    let dayChanged = false;
+    const nextSongs = {};
+    for (const [songKey, summary] of Object.entries(songsMap)) {
+      if (!isPlainObject(summary) || !Array.isArray(summary.represented)) {
+        nextSongs[songKey] = summary;
+        continue;
+      }
+      let songChanged = false;
+      const nextRepresented = summary.represented.map(entry => {
+        if (!isPlainObject(entry)) return entry;
+        const hasCreatedAt = Boolean(entry.createdAt)
+          && (typeof entry.createdAt !== 'string' || entry.createdAt.trim() !== '');
+        if (hasCreatedAt) return entry;
+        songChanged = true;
+        return { ...entry, createdAt: `${NO_SOURCE_TIMESTAMP_PREFIX}${day}` };
+      });
+      if (songChanged) {
+        dayChanged = true;
+        nextSongs[songKey] = { ...summary, represented: nextRepresented };
+      } else {
+        nextSongs[songKey] = summary;
+      }
+    }
+    if (dayChanged) {
+      changed = true;
+      out[day] = nextSongs;
+    } else {
+      out[day] = songsMap;
+    }
+  }
+  return changed ? out : rawSummaries;
+}
+
 /** Normalizes raw events export (array, Drive sisic-playback-log.json, or analytics export). */
 export function normalizeEventsInput(raw) {
   let expanded = null;
   let embeddedSongs = null;
   if (Array.isArray(raw)) {
-    for (let i = 0; i < raw.length; i++) {
-      if (!isPlainObject(raw[i])) throw new Error(`Events entry at index ${i} must be an object`);
-    }
+    assertValidEventRows(raw);
     expanded = raw;
   } else if (isPlainObject(raw)) {
     const hasEvents = raw.events !== undefined;
@@ -324,11 +399,20 @@ export function normalizeEventsInput(raw) {
     if (hasDailySummaries && !isPlainObject(raw.dailySummaries)) throw new Error('Events field "dailySummaries" must be an object');
     if (hasPlaybackSummaries && !isPlainObject(raw.playbackSummaries)) throw new Error('Events field "playbackSummaries" must be an object');
     const rawEvents = hasEvents ? raw.events : (hasPlaybackEvents ? raw.playbackEvents : []);
-    for (let i = 0; i < rawEvents.length; i++) {
-      if (!isPlainObject(rawEvents[i])) throw new Error(`Events entry at index ${i} must be an object`);
-    }
+    assertValidEventRows(rawEvents);
     const rawSummaries = hasDailySummaries ? raw.dailySummaries : (hasPlaybackSummaries ? raw.playbackSummaries : {});
-    expanded = driveLogToEvents({ events: rawEvents, dailySummaries: rawSummaries });
+    const markedSummaries = cloneSummariesMarkingMissingTimestamps(rawSummaries);
+    expanded = driveLogToEvents({ events: rawEvents, dailySummaries: markedSummaries }).map(event => {
+      if (typeof event?.createdAt === 'string' && event.createdAt.startsWith(NO_SOURCE_TIMESTAMP_PREFIX)) {
+        const day = event.createdAt.slice(NO_SOURCE_TIMESTAMP_PREFIX.length);
+        return {
+          ...event,
+          createdAt: `${day}T23:59:59.999Z`,
+          _coarseSynthetic: true,
+        };
+      }
+      return event;
+    });
     if (Array.isArray(raw.songs)) embeddedSongs = raw.songs;
   } else {
     throw new Error('Events input must be a JSON array or a playback log object');
@@ -402,23 +486,43 @@ function chooseActiveVectorSpace(candidatesByKey, preferredSpace) {
   return { model: groups[0].model, dimensions: groups[0].dimensions };
 }
 
+function isCoarseSyntheticEvent(event) {
+  return Boolean(
+    event?.synthetic && (
+      event._coarseSynthetic
+      || !('sourceEventId' in event)
+      || String(event.id || '').endsWith(':legacy')
+    ),
+  );
+}
+
 function sortReplayEvents(events) {
-  const valid = [];
-  for (let idx = 0; idx < events.length; idx++) {
-    const e = events[idx];
-    if (!e || typeof e !== 'object') continue;
-    const hasTarget = Boolean(e.songKey) || (e.eventType === 'recommendation-shown' && Array.isArray(e.songKeys));
-    if (!hasTarget) continue;
-    const ts = timeOf(e);
-    if (!Number.isFinite(ts) || !Number.isFinite(new Date(ts).getTime())) continue;
-    const normalized = typeof e.createdAt === 'number' ? { ...e, createdAt: new Date(ts).toISOString() } : e;
-    valid.push({ event: normalized, ts, idx });
-  }
-  if (events.length > 0 && valid.length === 0) {
+  assertValidEventRows(events);
+  if (events.length === 0) {
     throw new Error('No valid events with parseable createdAt and songKey/songKeys found');
   }
-  valid.sort((a, b) => (
+  const items = [];
+  for (let idx = 0; idx < events.length; idx++) {
+    const e = events[idx];
+    const rawTs = timeOf(e);
+    const isCoarse = isCoarseSyntheticEvent(e);
+    // Defer coarse daily summary events to the end of their UTC day so they never leak into same-day queries.
+    const ts = isCoarse
+      ? Date.parse(`${new Date(rawTs).toISOString().slice(0, 10)}T23:59:59.999Z`)
+      : rawTs;
+    let clean = e;
+    if ('_coarseSynthetic' in e) {
+      const { _coarseSynthetic, ...rest } = e;
+      clean = rest;
+    }
+    const normalized = (isCoarse || typeof clean.createdAt === 'number')
+      ? { ...clean, createdAt: new Date(ts).toISOString() }
+      : clean;
+    items.push({ event: normalized, ts, isCoarse, idx });
+  }
+  items.sort((a, b) => (
     a.ts - b.ts
+    || Number(a.isCoarse) - Number(b.isCoarse)
     || (EVENT_PHASE[a.event.eventType] ?? 4) - (EVENT_PHASE[b.event.eventType] ?? 4)
     || compareKeys(String(a.event.songKey || ''), String(b.event.songKey || ''))
     || compareKeys(String(a.event.eventType || ''), String(b.event.eventType || ''))
@@ -428,7 +532,7 @@ function sortReplayEvents(events) {
     )
     || a.idx - b.idx
   ));
-  return valid.map(item => item.event);
+  return items;
 }
 
 /** Runs deterministic, time-ordered offline replay and calibration evaluation. */
@@ -690,13 +794,9 @@ export function evaluateReplay({
   }
 
   for (let i = 0; i < sorted.length; i++) {
-    const event = sorted[i];
+    const { event, isCoarse: isCoarseSynthetic } = sorted[i];
     const key = event.songKey;
     const now = timeOf(event);
-    // Legacy dailySummaries lack per-event timestamps; fold them into history only.
-    const isCoarseSynthetic = Boolean(
-      event.synthetic && (!('sourceEventId' in event) || String(event.id || '').endsWith(':legacy')),
-    );
     if (isCoarseSynthetic) syntheticHistoryEvents += 1;
     else evaluationEvents += 1;
 
