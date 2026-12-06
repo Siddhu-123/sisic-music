@@ -24,6 +24,8 @@ import {
 } from './behaviourLearning.js';
 import { buildListeningMemory, exposurePenalty, isCompletion, isCoolingDown, memoryPenalty, recentlyStartedKeys } from './listeningMemory.js';
 import { GEMMA2_MODEL } from './gemmaVectors.js';
+import { dropShadowedSynthetic } from './playbackLogSync.js';
+import { expandPlaybackSummaries } from './playbackRetention.js';
 import {
   DEFAULT_FULL_SCAN_THRESHOLD,
   DEFAULT_STAGE1_LIMIT,
@@ -288,7 +290,16 @@ function addWeightedVector(accumulator, vector, weight) {
 }
 
 export function buildContextualTasteProfile(songs = [], playbackEvents = [], options = {}) {
-  const sessions = sessionizePlaybackEvents(playbackEvents, options);
+  const representedIds = new Set();
+  const profileEvents = dropShadowedSynthetic([...expandPlaybackSummaries(options.playbackSummaries), ...playbackEvents]).filter(event => {
+    if (!event.synthetic) return true;
+    const key = event.sourceEventId ? `source:${event.sourceEventId}` : event.id ? `synthetic:${event.id}` : null;
+    if (!key) return true;
+    if (representedIds.has(key)) return false;
+    representedIds.add(key);
+    return true;
+  });
+  const sessions = sessionizePlaybackEvents(profileEvents, options);
   const songByKey = new Map(songs.map(song => [song.songKey || getSongKey(song), song]));
 
   const hasGemma = options.gemmaVectors instanceof Map && options.gemmaVectors.size > 0;
@@ -393,7 +404,7 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
         negativeSignalCount += 1;
       }
 
-      if (sessionIndex === sessions.length - 1 && track.status !== 'skipped' && vector) {
+      if (sessionIndex === sessions.length - 1 && session.events.some(event => !event.synthetic) && track.status !== 'skipped' && vector) {
         const orderWeight = 0.65 + ((trackIndex + 1) / Math.max(1, session.tracks.length)) * 0.35;
         addWeightedVector(recentAccumulator, vector, Math.max(0.2, positiveWeight) * orderWeight);
       }
@@ -460,7 +471,7 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
     });
   }
 
-  const recentSession = sessions.at(-1);
+  const recentSession = sessions.findLast(session => session.events.some(event => !event.synthetic));
   const sequenceWeight = recentSession ? 2 ** (-Math.max(0, now - recentSession.endedAt) / SEQUENCE_HALF_LIFE_MS) : 0;
   const metadataProfile = targetSpace === 'metadata' ? null : buildContextualTasteProfile(songs, playbackEvents, {
     ...options, targetSpace: 'metadata', targetModel: null, targetDimensions: EMBEDDING_DIMENSIONS, gemmaVectors: null,
