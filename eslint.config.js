@@ -35,4 +35,10 @@ export default defineConfig([
       },
     },
   },
+  {
+    files: ['tests/e2e/recommendations.jsx'],
+    rules: {
+      'react-refresh/only-export-components': 'off',
+    },
+  },
 ])
