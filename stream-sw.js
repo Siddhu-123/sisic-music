@@ -118,6 +118,56 @@ async function notifyDriveAuthFailure(message, failedVersion = driveTokenVersion
 }
 
 const OFFLINE_CACHE = 'sisic-offline-fallback-v1';
+const AUDIO_CACHE = 'sisic-offline-audio-v1';
+const SHELL_PREFIX = 'sisic-app-shell-';
+function shellMarker() { return new URL('./__sisic_shell_version__', self.location.href).href; }
+let activeShellName = '';
+
+async function shellCache() {
+  if (!activeShellName) {
+    const marker = await (await caches.open(OFFLINE_CACHE)).match(shellMarker());
+    activeShellName = marker ? await marker.text() : `${SHELL_PREFIX}v1`;
+  }
+  return caches.open(activeShellName);
+}
+
+// Serve the cached app shell only for the app's own routes (root, index.html,
+// extensionless paths). Other documents such as offline.html go to the network.
+function isShellNavigation(url) {
+  if (url.origin !== self.location.origin) return false;
+  const last = url.pathname.split('/').pop();
+  return last === '' || last === 'index.html' || !last.includes('.');
+}
+
+function indexUrl() {
+  return new URL('./index.html', self.location.href).href;
+}
+
+function offlineAudioUrl(fileId) {
+  return new URL(`./offline-audio/${encodeURIComponent(fileId)}`, self.location.href).href;
+}
+
+function isHashedAsset(url) {
+  const assetsPath = new URL('./assets/', self.location.href).pathname;
+  return url.pathname.startsWith(assetsPath) && /-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/.test(url.pathname);
+}
+
+async function cacheShellResponse(cache, response) {
+  if (!response.ok) throw new Error('Unable to fetch app shell.');
+  const html = await response.clone().text();
+  const paths = [...html.matchAll(/(?:src|href)=["']([^"']+)["']/gi)].map(match => match[1]);
+  await Promise.all(paths.map(async path => {
+    const url = new URL(path, indexUrl());
+    if (url.origin !== self.location.origin || !isHashedAsset(url)) return;
+    const existing = await cache.match(url.href);
+    if (existing) return;
+    const asset = await fetch(url.href);
+    if (!asset.ok) throw new Error('Unable to fetch app shell asset.');
+    await cache.put(url.href, asset);
+  }));
+  // Publish the new HTML only once every referenced asset is available.
+  await cache.put(indexUrl(), response);
+}
 
 function offlineFallbackUrl() {
   return new URL('./offline.html', self.location.href).href;
@@ -128,6 +178,16 @@ self.addEventListener('install', event => {
     try {
       const cache = await caches.open(OFFLINE_CACHE);
       await cache.add(offlineFallbackUrl());
+      const response = await fetch(indexUrl(), { cache: 'no-cache' });
+      if (response.ok) {
+        const html = await response.clone().text();
+        let hash = 2166136261;
+        for (const char of html) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+        const nextShellName = `${SHELL_PREFIX}${(hash >>> 0).toString(16)}`;
+        await cacheShellResponse(await caches.open(nextShellName), response);
+        await cache.put(shellMarker(), new Response(nextShellName));
+        activeShellName = nextShellName;
+      }
     } catch {
       // Best-effort offline shell precache.
     }
@@ -137,10 +197,11 @@ self.addEventListener('install', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
+    await shellCache();
     const cacheNames = await caches.keys();
     await Promise.all(
       cacheNames
-        .filter(name => name.startsWith('sisic-app-shell-') || (name.startsWith('sisic-offline-fallback-') && name !== OFFLINE_CACHE))
+        .filter(name => (name.startsWith(SHELL_PREFIX) && name !== activeShellName) || (name.startsWith('sisic-offline-fallback-') && name !== OFFLINE_CACHE))
         .map(name => caches.delete(name)),
     );
     fileMetadataCache.clear();
@@ -204,21 +265,61 @@ self.addEventListener('fetch', event => {
     }
     return;
   }
-  if (event.request.mode === 'navigate') {
-    event.respondWith((async () => {
-      try {
-        return await fetch(event.request);
-      } catch {
-        const cached = await caches.match(offlineFallbackUrl());
-        if (cached) return cached;
-        return new Response(
-          '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline · Sisic Music</title><body style="font-family:sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center"><div><h1>You are offline</h1><p>Reconnect to the network and reload Sisic Music.</p></div></body></html>',
-          { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } },
-        );
-      }
-    })());
+  const offlineBase = new URL('./offline-audio/', self.location.href).pathname;
+  if (url.pathname.startsWith(offlineBase)) {
+    const fileId = streamFileId(new URL(url.href.replace(offlineBase, new URL('./stream/', self.location.href).pathname)));
+    if (fileId) event.respondWith(serveOfflineAudio(fileId, event.request));
+    return;
   }
+  if (event.request.method !== 'GET') return;
+  if ((event.request.mode === 'navigate' && isShellNavigation(url)) || url.href === indexUrl()) {
+    const shell = shellResponse();
+    event.respondWith(shell.response);
+    event.waitUntil(shell.done);
+  } else if (isHashedAsset(url)) {
+    event.respondWith(assetResponse(event.request));
+  }
+
 });
+
+function shellResponse() {
+  const cachePromise = shellCache();
+  const update = cachePromise.then(cache => fetch(indexUrl(), { cache: 'no-cache' }).then(async response => {
+    if (response.ok) await cacheShellResponse(cache, response.clone());
+    return response;
+  }).catch(() => null));
+  const response = cachePromise.then(async cache => {
+    const cached = await cache.match(indexUrl());
+    return cached || await update || await caches.match(offlineFallbackUrl()) || new Response('Offline', { status: 503 });
+  });
+  return { response, done: update.then(() => {}) };
+}
+
+async function assetResponse(request) {
+  const cache = await shellCache();
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response.ok) await cache.put(request, response.clone());
+  return response;
+}
+
+async function serveOfflineAudio(fileId, request) {
+  const cache = await caches.open(AUDIO_CACHE);
+  const cached = await cache.match(offlineAudioUrl(fileId));
+  if (!cached) return new Response('Offline copy not found.', { status: 404 });
+  const blob = await cached.blob();
+  const rangeHeader = request.headers.get('Range');
+  const range = requestedRange(rangeHeader, blob.size);
+  if (!range) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${blob.size}` } });
+  const headers = new Headers({
+    'Content-Type': cached.headers.get('Content-Type') || blob.type || 'audio/mpeg',
+    'Accept-Ranges': 'bytes',
+    'Content-Length': String(range.end - range.start + 1),
+  });
+  if (rangeHeader) headers.set('Content-Range', partialContentRange(range.start, range.end, blob.size));
+  return new Response(blob.slice(range.start, range.end + 1), { status: rangeHeader ? 206 : 200, headers });
+}
 
 function partialContentRange(start, end, totalSize) {
   if (
