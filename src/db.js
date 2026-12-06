@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import Dexie from 'dexie';
 import { asSongRecord, getPlaylistKey, getSongKey } from './songIdentity.js';
@@ -6,7 +6,7 @@ import { parseDurationSeconds } from './services/downloadPolicy.js';
 import { sanitizeRhythm } from './services/djBeatMath.js';
 import { activeDeletedPlaylistKeys, buildDrivePlaylistSnapshot } from './services/playlistSyncPolicy.js';
 import { formatStorageError, runWithQuotaGuard } from './services/storageQuota.js';
-import { getPlaybackSummaries, newestPlaybackEvents } from './services/playbackRetention.js';
+import { getPlaybackSummaries, newestPlaybackEvents, schedulePlaybackRetention } from './services/playbackRetention.js';
 
 export const db = new Dexie('SisicMusicDB');
 
@@ -1162,6 +1162,11 @@ const newestFirst = rows => [...rows].sort((a, b) => String(b.updatedAt || '').l
 
 // Each query observes one table. Telemetry/outbox writes retain the grid's rows and derived objects.
 export function useLibrarySnapshot() {
+  useEffect(() => {
+    schedulePlaybackRetention(db);
+    const timer = setInterval(() => schedulePlaybackRetention(db), 24 * 60 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
   const songs = useLibraryTable('songs');
   const playlists = useLibraryTable('playlists');
   const links = useLibraryTable('playlistSongs');
@@ -1171,8 +1176,11 @@ export function useLibrarySnapshot() {
   const embeddingJobs = useLibraryTable('embeddingJobs');
   const outbox = useLibraryTable('syncOutbox');
   const events = useLiveQuery(async () => {
-    try { return { rows: await newestPlaybackEvents(db.playbackEvents), error: '' }; }
-    catch (error) { return { rows: EMPTY_ROWS, error: `Local library is unavailable: ${errorMessage(error)}` }; }
+    try {
+      return await db.transaction('r', db.playbackEvents, db.playbackSummaries, async () => ({
+        rows: await newestPlaybackEvents(db.playbackEvents), summaries: await getPlaybackSummaries(db), error: '',
+      }));
+    } catch (error) { return { rows: EMPTY_ROWS, summaries: {}, error: `Local library is unavailable: ${errorMessage(error)}` }; }
   }, []);
   // Sort raw songs only when the songs table changes; playlist/job/embedding writes skip O(N log N) collation.
   const sortedSongsRaw = useMemo(
@@ -1215,13 +1223,13 @@ export function useLibrarySnapshot() {
     const tables = [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events];
     if (tables.some(table => !table)) return undefined;
     return { ...rows, metadataSongs, downloadJobs: jobs.rows, importJobs: importRows, embeddingJobs: embeddingRows,
-      syncOutbox: outboxRows, playbackEvents: eventRows, error: tables.find(table => table.error)?.error || '' };
+      syncOutbox: outboxRows, playbackEvents: eventRows, playbackSummaries: events.summaries, error: tables.find(table => table.error)?.error || '' };
   }, [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events, rows, metadataSongs, importRows, embeddingRows, outboxRows, eventRows]);
 }
 
 export async function getLibrarySnapshot() {
   try {
-    const [songsRaw, playlistsRaw, links, jobsRaw, embeddingRows, importJobs, embeddingJobs, syncOutbox, playbackEvents] = await Promise.all([
+    const [songsRaw, playlistsRaw, links, jobsRaw, embeddingRows, importJobs, embeddingJobs, syncOutbox, playback] = await Promise.all([
       db.songs.toArray(),
       db.playlists.toArray(),
       db.playlistSongs.toArray(),
@@ -1230,7 +1238,9 @@ export async function getLibrarySnapshot() {
       db.importJobs.toArray(),
       db.embeddingJobs.toArray(),
       db.syncOutbox.toArray(),
-      newestPlaybackEvents(db.playbackEvents),
+      db.transaction('r', db.playbackEvents, db.playbackSummaries, async () => ({
+        events: await newestPlaybackEvents(db.playbackEvents), summaries: await getPlaybackSummaries(db),
+      })),
     ]);
 
     const { songs, playlists } = buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows);
@@ -1242,12 +1252,13 @@ export async function getLibrarySnapshot() {
       importJobs: importJobs.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
       embeddingJobs: embeddingJobs.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
       syncOutbox: syncOutbox.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
-      playbackEvents,
+      playbackEvents: playback.events,
+      playbackSummaries: playback.summaries,
       error: '',
     };
   } catch (error) {
     console.error('Local library read failed:', error);
-    return { songs: [], playlists: [], downloadJobs: [], importJobs: [], embeddingJobs: [], syncOutbox: [], playbackEvents: [], error: `Local library is unavailable: ${errorMessage(error)}` };
+    return { songs: [], playlists: [], downloadJobs: [], importJobs: [], embeddingJobs: [], syncOutbox: [], playbackEvents: [], playbackSummaries: {}, error: `Local library is unavailable: ${errorMessage(error)}` };
   }
 }
 

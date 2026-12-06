@@ -1,6 +1,56 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildListeningMemory } from './listeningMemory.js';
+import { compactEventsIntoSummaries, summariesToEvents } from './playbackLogSync.js';
+import { compactPlaybackBatch } from './playbackRetention.js';
+
+test('compacted playback preserves taste and counts without duplicating raw or synthetic events', () => {
+  const songs = [{ songKey: 'a', track: 'Alpha', artist: 'A' }, { songKey: 'b', track: 'Beta', artist: 'B' }];
+  const events = [
+    { id: '1', songKey: 'a', eventType: 'playback-start', pickedBy: 'user', createdAt: '2026-01-01T10:00:00Z' },
+    { id: '2', songKey: 'a', eventType: 'playback-complete', createdAt: '2026-01-01T10:03:00Z' },
+    { id: '3', songKey: 'b', eventType: 'playback-start', pickedBy: 'dj', createdAt: '2026-01-01T10:04:00Z' },
+    { id: '4', songKey: 'b', eventType: 'user-skip', pickedBy: 'dj', positionSeconds: 12, createdAt: '2026-01-01T10:04:12Z' },
+  ];
+  const summaries = compactEventsIntoSummaries({}, events);
+  const now = Date.parse('2026-02-01T10:00:00Z');
+  const raw = buildContextualTasteProfile(songs, events, { now });
+  const compacted = buildContextualTasteProfile(songs, [], { now, playbackSummaries: summaries });
+  const overlap = buildContextualTasteProfile(songs, events, { now, playbackSummaries: summaries });
+  const syntheticOverlap = buildContextualTasteProfile(songs, summariesToEvents(summaries), { now, playbackSummaries: summaries });
+  const counts = profile => profile.sessions.flatMap(session => session.tracks).reduce((result, track) => ({
+    complete: result.complete + track.completeCount, skip: result.skip + track.skipCount,
+  }), { complete: 0, skip: 0 });
+  for (const profile of [compacted, overlap, syntheticOverlap]) {
+    assert.deepEqual(counts(profile), counts(raw));
+    assert.deepEqual(profile.skipCountByKey, raw.skipCountByKey);
+    assert.ok(profile.vector.every((value, i) => Math.abs(value - raw.vector[i]) < 1e-5));
+  }
+  const partial = buildContextualTasteProfile(songs, [events[1]], { now, playbackSummaries: summaries });
+  assert.deepEqual(counts(partial), counts(raw));
+  const legacy = { '2026-01-01': { a: { starts: 1, userStarts: 1, completes: 1, earlySkips: 1 } } };
+  const legacyOnly = buildContextualTasteProfile(songs, [], { now, playbackSummaries: legacy });
+  const legacyOverlap = buildContextualTasteProfile(songs, summariesToEvents(legacy), { now, playbackSummaries: legacy });
+  assert.deepEqual(counts(legacyOverlap), counts(legacyOnly));
+  assert.deepEqual(legacyOverlap.skipCountByKey, legacyOnly.skipCountByKey);
+});
+
+test('retention preserves explicit playback context and context-weighted taste', () => {
+  const songs = [{ songKey: 'a', track: 'Alpha', artist: 'A' }, { songKey: 'b', track: 'Beta', artist: 'B' }];
+  const events = [
+    { eventId: 'context-1', songKey: 'a', eventType: 'playback-start', createdAt: '2026-01-01T10:00:00Z', context: { timeBucket: 'morning', hour: 8, weekday: 2, deviceType: 'tablet', sourceSurface: 'radio' } },
+    { eventId: 'context-2', songKey: 'b', eventType: 'playback-start', createdAt: '2026-01-01T12:00:00Z', sourceSurface: 'playlist' },
+  ];
+  const summaries = compactPlaybackBatch({}, events).summaries;
+  const options = { now: Date.parse('2026-02-01T10:00:00Z'), currentContext: events[0].context };
+  const raw = buildContextualTasteProfile(songs, events, options);
+  const compacted = buildContextualTasteProfile(songs, [], { ...options, playbackSummaries: summaries });
+  const overlap = buildContextualTasteProfile(songs, summariesToEvents(summaries), { ...options, playbackSummaries: summaries });
+  assert.deepEqual(compacted.sessions.map(session => session.context), raw.sessions.map(session => session.context));
+  assert.ok(compacted.vector.every((value, i) => Math.abs(value - raw.vector[i]) < 1e-5));
+  assert.deepEqual(overlap.sessions.map(session => session.context), raw.sessions.map(session => session.context));
+  assert.ok(overlap.vector.every((value, i) => Math.abs(value - raw.vector[i]) < 1e-5));
+});
 
 test('exposure changes app rankings but not user-pick rankings', () => {
   const now = 1800000000000;

@@ -25,6 +25,7 @@ import {
 import { driveService } from './services/GoogleDriveService.js';
 import { isRealListen, isVerificationFresh, rememberVerification } from './services/playbackSource.js';
 import { createCountedPlaybackSet, createPlaybackLogSyncer, dropShadowedSynthetic } from './services/playbackLogSync.js';
+import { expandPlaybackSummaries } from './services/playbackRetention.js';
 import { useAudioPlayer } from './hooks/useAudioPlayer.js';
 import { useAuth, DRIVE_FOLDER_ID } from './hooks/useAuth.js';
 import { seedTestLibraryIfEmpty } from './services/testLibrarySeed.js';
@@ -246,11 +247,12 @@ function isPlayable(song) {
   return Boolean(song?.driveFileId);
 }
 
-function mergePlaybackEvents(playbackEvents = [], drivePlaybackEvents = [], syncOutbox = []) {
+function mergePlaybackEvents(playbackEvents = [], drivePlaybackEvents = [], syncOutbox = [], playbackSummaries = {}) {
   const queuedEvents = syncOutbox
     .filter(item => item.entityType === 'playback-event' && item.payload?.id)
     .map(item => item.payload);
-  const eventsById = new Map([...drivePlaybackEvents, ...playbackEvents, ...queuedEvents].map(event => [event.id || event.eventId, event]));
+  const eventsById = new Map([...drivePlaybackEvents, ...expandPlaybackSummaries(playbackSummaries), ...playbackEvents, ...queuedEvents]
+    .map(event => [event.synthetic && event.sourceEventId ? `source:${event.sourceEventId}` : (event.id || event.eventId), event]));
   return dropShadowedSynthetic([...eventsById.values()]).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
 }
 
@@ -1125,8 +1127,8 @@ function App() {
   }, [showStoragePanel, driveReadySongs]);
 
   const mergedPlaybackEvents = useMemo(
-    () => mergePlaybackEvents(playbackEvents, drivePlaybackEvents, syncOutbox),
-    [playbackEvents, drivePlaybackEvents, syncOutbox],
+    () => mergePlaybackEvents(playbackEvents, drivePlaybackEvents, syncOutbox, safeLibraryData.playbackSummaries),
+    [playbackEvents, drivePlaybackEvents, syncOutbox, safeLibraryData.playbackSummaries],
   );
 
   const librarySummary = useMemo(() => {
@@ -1134,9 +1136,7 @@ function App() {
       ? buildAnalyticsExport({
           songs: exploreLibrarySongs,
           playlists: visiblePlaylists,
-          playbackEvents,
-          drivePlaybackEvents,
-          syncOutbox,
+          playbackEvents: mergedPlaybackEvents,
           externalEvents: externalHistoryPack?.events,
         }).metrics
       : EMPTY_METRICS;
@@ -1147,7 +1147,7 @@ function App() {
       metrics,
       playbackEvents: mergedPlaybackEvents,
     };
-  }, [isTasteProfileOpen, drivePlaybackEvents, exploreLibrarySongs, externalHistoryPack?.events, libraryStats.library, libraryStats.ready, mergedPlaybackEvents, playbackEvents, syncOutbox, visiblePlaylists]);
+  }, [isTasteProfileOpen, exploreLibrarySongs, externalHistoryPack?.events, libraryStats.library, libraryStats.ready, mergedPlaybackEvents, visiblePlaylists]);
 
   const selectedPlaylist = useMemo(() => {
     return visiblePlaylists.find(playlist => playlist.playlistKey === selectedPlaylistKey) || null;

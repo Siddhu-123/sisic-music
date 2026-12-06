@@ -1,4 +1,4 @@
-import { compactEventsIntoSummaries, utcDay } from './playbackLogSync.js';
+import { compactEventsIntoSummaries, summariesToEvents, utcDay } from './playbackLogSync.js';
 
 export const PLAYBACK_LIMIT = 5000;
 export const RETENTION_BATCH_SIZE = 500;
@@ -12,8 +12,29 @@ export async function newestPlaybackEvents(table, limit = PLAYBACK_LIMIT) {
 
 // Only delete records the shared compactor can actually represent.
 export function compactPlaybackBatch(summaries, events) {
-  const normalized = events.map(event => ({ ...event, id: event.eventId || event.id }));
+  const normalized = events.map(event => ({
+    ...event,
+    id: event.eventId || event.id,
+    positionSeconds: event.positionSeconds ?? event.secondsPlayed ?? event.currentTime,
+    durationSeconds: event.durationSeconds ?? event.duration,
+  }));
   const next = compactEventsIntoSummaries(summaries, normalized);
+  for (const event of normalized) {
+    if (!event.id) continue;
+    const day = utcDay(event.createdAt);
+    const summary = next[day]?.[event.songKey];
+    const index = summary?.represented?.findIndex(entry => entry.id === event.id);
+    if (index == null || index < 0) continue;
+    const extra = {};
+    for (const key of ['context', 'sourceSurface', 'source']) {
+      if (event[key] != null) extra[key] = event[key];
+    }
+    if (Object.keys(extra).length) {
+      const represented = [...summary.represented];
+      represented[index] = { ...represented[index], ...extra };
+      next[day] = { ...next[day], [event.songKey]: { ...summary, represented } };
+    }
+  }
   const compactedIds = events.filter((event, index) => {
     const day = utcDay(event.createdAt);
     const represented = next[day]?.[event.songKey]?.represented;
@@ -21,6 +42,26 @@ export function compactPlaybackBatch(summaries, events) {
       && represented.some(item => item.id === normalized[index].id);
   }).map(event => event.eventId);
   return { summaries: next, compactedIds };
+}
+
+export function expandPlaybackSummaries(summaries) {
+  const extras = new Map();
+  for (const [day, songs] of Object.entries(summaries || {})) {
+    for (const [songKey, summary] of Object.entries(songs || {})) {
+      for (const entry of summary?.represented || []) {
+        if (!entry?.id) continue;
+        const extra = {};
+        for (const key of ['context', 'sourceSurface', 'source']) {
+          if (entry[key] != null) extra[key] = entry[key];
+        }
+        extras.set(JSON.stringify([day, songKey, entry.id]), extra);
+      }
+    }
+  }
+  return summariesToEvents(summaries).map(event => ({
+    ...event,
+    ...extras.get(JSON.stringify([utcDay(event.createdAt), event.songKey, event.sourceEventId])),
+  }));
 }
 
 export async function compactRetentionBatch(db, cutoff) {
@@ -61,7 +102,7 @@ function idle(callback) {
   else setTimeout(callback, 1000);
 }
 
-// Not scheduled yet: taste and listening-time code must read the summaries before raw events are deleted.
+// Claim a daily run in the database so multiple open tabs share the same schedule.
 export function schedulePlaybackRetention(db) {
   idle(async () => {
     try {
