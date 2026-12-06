@@ -14,6 +14,7 @@
     "predeploy": "VITE_AGENT_TEST_TOKEN= VITE_AGENT_TEST_TOKEN_SHA256= vite build && node scripts/assert-no-test-token.mjs",
     "deploy": "gh-pages -d dist",
     "test": "node --test",
+    "e2e": "node tests/e2e/smoke.mjs",
     "test:browser": "node scripts/verify-player.mjs",
     "test:dj": "node scripts/verify-dj.mjs",
     "simulate:dj": "node scripts/simulate-dj.mjs"
