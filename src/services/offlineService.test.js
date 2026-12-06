@@ -425,3 +425,288 @@ test('flushOfflineOutbox defers offline, batches playback/imports/playlists, and
   assert.equal(authStop.stoppedEarly, true);
   assert.equal(importAttempted, false);
 });
+
+test('isOffline serializes with saveOffline so checking between audio write and final metadata write does not delete the audio', async () => {
+  const prevCaches = globalThis.caches;
+  const prevFetch = globalThis.fetch;
+  let releaseFinalMeta;
+  const finalMetaBlocked = new Promise(resolve => { releaseFinalMeta = resolve; });
+  let notifyFinalMetaReached;
+  const finalMetaReached = new Promise(resolve => { notifyFinalMetaReached = resolve; });
+
+  const base = storage();
+  globalThis.caches = {
+    async open(name) {
+      const store = await base.open(name);
+      if (name !== 'sisic-offline-metadata-v1') return store;
+      return {
+        match: key => store.match(key),
+        delete: key => store.delete(key),
+        keys: () => store.keys(),
+        async put(key, response) {
+          const parsed = await response.clone().json().catch(() => null);
+          if (parsed?.status === 'saved') {
+            notifyFinalMetaReached();
+            await finalMetaBlocked;
+          }
+          return store.put(key, response);
+        },
+      };
+    },
+  };
+
+  try {
+    const song = { songKey: 'race', driveFileId: 'race-id' };
+    globalThis.fetch = async () => makeStreamResponse(
+      [new Uint8Array([1, 2, 3, 4])],
+      { 'Content-Type': 'audio/mpeg', 'Content-Length': '4' },
+    );
+
+    const savePromise = saveOffline(song, { streamUrl: 'https://example.test/stream/race-id' });
+    await finalMetaReached;
+
+    // Audio is written while metadata still has status='saving'; isOffline must wait for the write lock.
+    const checkPromise = isOffline(song);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    releaseFinalMeta();
+
+    const [_, offlineNow] = await Promise.all([savePromise, checkPromise]);
+    assert.equal(offlineNow, true);
+    const audio = await base.open(OFFLINE_AUDIO_CACHE);
+    assert.ok(await audio.match(offlineAudioUrl(song.driveFileId)));
+  } finally {
+    globalThis.caches = prevCaches;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('saveOffline protects songs playing in other tabs and songs started during eviction', async () => {
+  const prevCaches = globalThis.caches;
+  const prevFetch = globalThis.fetch;
+  const prevNavigator = globalThis.navigator;
+  const prevLocalStorage = globalThis.localStorage;
+
+  const lsMap = new Map();
+  globalThis.localStorage = {
+    getItem: key => (lsMap.has(key) ? lsMap.get(key) : null),
+    setItem: (key, value) => lsMap.set(key, String(value)),
+    removeItem: key => lsMap.delete(key),
+  };
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      storage: {
+        estimate: async () => ({ quota: 100, usage: 10 }),
+        persist: async () => true,
+        persisted: async () => true,
+      },
+    },
+  });
+
+  try {
+    const otherTabSong = { songKey: 'tab-b', driveFileId: 'tab-b-id' };
+    const track1 = { songKey: 't1', driveFileId: 't1-id' };
+    const track2 = { songKey: 't2', driveFileId: 't2-id' };
+    const track3 = { songKey: 't3', driveFileId: 't3-id' };
+    const incoming = { songKey: 'in', driveFileId: 'in-id' };
+
+    const base = storage();
+    let triggerMidEviction = false;
+    globalThis.caches = {
+      async open(name) {
+        const store = await base.open(name);
+        if (name !== OFFLINE_AUDIO_CACHE) return store;
+        return {
+          match: key => store.match(key),
+          put: (key, response) => store.put(key, response),
+          keys: () => store.keys(),
+          async delete(key) {
+            const deleted = await store.delete(key);
+            if (triggerMidEviction && key.endsWith('/t1-id')) {
+              triggerMidEviction = false;
+              // Simulate playback starting on track2 mid-eviction (via current tab or another tab).
+              setActiveOfflineSong(track2);
+            }
+            return deleted;
+          },
+        };
+      },
+    };
+
+    const audio = await base.open(OFFLINE_AUDIO_CACHE);
+    const metadata = await base.open('sisic-offline-metadata-v1');
+    const seed = async (song, bytes, lastPlayedAt) => {
+      await audio.put(offlineAudioUrl(song.driveFileId), new Response(new Uint8Array(bytes), {
+        headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': String(bytes) },
+      }));
+      await metadata.put(`http://localhost/offline-metadata/${encodeURIComponent(song.driveFileId)}`, new Response(JSON.stringify({
+        songKey: song.songKey,
+        driveFileId: song.driveFileId,
+        bytes,
+        savedAt: lastPlayedAt,
+        lastPlayedAt,
+        complete: true,
+      })));
+    };
+
+    // Total seeded = 15 bytes, budget = 10 bytes, incoming = 4 bytes -> need to evict 9 bytes.
+    // otherTabSong (oldest, 4B) is playing in another tab via localStorage, so it must survive.
+    // Initially eviction plans track1 (4B) + track2 (4B) + track3 (3B)... wait: 4+4+4+3=15, minus track1(4) - track2(4) = 7 + 4 = 11 > 10.
+    // Let's seed: otherTabSong=3 (oldest), track1=4, track2=4, track3=4 -> total 15. Budget=11, incoming=4 -> need <=7 remaining (3+4=7).
+    // Without mid-eviction change, it plans [track1, track2]. When track1 is deleted, track2 becomes active so track3 must be evicted instead!
+    await seed(otherTabSong, 3, 1);
+    await seed(track1, 4, 2);
+    await seed(track2, 4, 3);
+    await seed(track3, 4, 4);
+
+    globalThis.localStorage.setItem('sisic-offline-active-songs', JSON.stringify({
+      'other-tab': { fileId: otherTabSong.driveFileId, updatedAt: Date.now() },
+    }));
+
+    triggerMidEviction = true;
+    globalThis.fetch = async () => makeStreamResponse(
+      [new Uint8Array(4)],
+      { 'Content-Type': 'audio/mpeg', 'Content-Length': '4' },
+    );
+
+    await saveOffline(incoming, { budget: 11, streamUrl: 'https://example.test/stream/in-id' });
+    assert.equal(await isOffline(otherTabSong), true, 'other-tab playing song must be protected');
+    assert.equal(await isOffline(track1), false, 'oldest idle song should be evicted');
+    assert.equal(await isOffline(track2), true, 'song started during eviction must not be deleted');
+    assert.equal(await isOffline(track3), false, 'remaining non-playing song should be evicted instead');
+    assert.equal(await isOffline(incoming), true);
+  } finally {
+    setActiveOfflineSong(null);
+    globalThis.caches = prevCaches;
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNavigator });
+    if (prevLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLocalStorage;
+  }
+});
+
+test('cancelOffline after download finishes aborts while waiting for storage lock and rolls back interrupted writes', async () => {
+  const prevCaches = globalThis.caches;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    // Part A: Cancel while waiting for the storage lock must not evict existing songs or save.
+    let releaseLock;
+    const lockHeld = new Promise(resolve => { releaseLock = resolve; });
+    let lockEntered;
+    const onLockEntered = new Promise(resolve => { lockEntered = resolve; });
+
+    const base = storage();
+    let holdOpen = false;
+    let cancelDuringAudioPut = false;
+    let cancelledSongRef = null;
+
+    globalThis.caches = {
+      async open(name) {
+        if (holdOpen) {
+          lockEntered();
+          await lockHeld;
+        }
+        const store = await base.open(name);
+        if (name !== OFFLINE_AUDIO_CACHE) return store;
+        return {
+          match: key => store.match(key),
+          delete: key => store.delete(key),
+          keys: () => store.keys(),
+          async put(key, response) {
+            await store.put(key, response);
+            if (cancelDuringAudioPut && cancelledSongRef) {
+              cancelOffline(cancelledSongRef);
+            }
+          },
+        };
+      },
+    };
+
+    const existing = { songKey: 'existing', driveFileId: 'existing-id' };
+    const audio = await base.open(OFFLINE_AUDIO_CACHE);
+    const metadata = await base.open('sisic-offline-metadata-v1');
+    await audio.put(offlineAudioUrl(existing.driveFileId), new Response(new Uint8Array(6), {
+      headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': '6' },
+    }));
+    await metadata.put('http://localhost/offline-metadata/existing-id', new Response(JSON.stringify({
+      songKey: 'existing',
+      driveFileId: 'existing-id',
+      bytes: 6,
+      savedAt: 1,
+      lastPlayedAt: 1,
+      complete: true,
+    })));
+
+    const songA = { songKey: 'wait-lock', driveFileId: 'wait-lock-id' };
+    let lockHolder = null;
+    let downloadDone;
+    const downloaded = new Promise(resolve => { downloadDone = resolve; });
+    globalThis.fetch = async () => {
+      // Acquire the storage lock while songA is downloading so saveA finishes downloading and queues on the lock.
+      holdOpen = true;
+      lockHolder = getOfflinePlaybackUrl(existing);
+      await onLockEntered;
+      return makeStreamResponse(
+        [new Uint8Array(6)],
+        { 'Content-Type': 'audio/mpeg', 'Content-Length': '6' },
+      );
+    };
+
+    const saveA = saveOffline(songA, {
+      budget: 8,
+      streamUrl: 'https://example.test/stream/wait-lock-id',
+      onProgress: info => { if (info.loaded === 6) downloadDone(); },
+    });
+    await downloaded;
+    // Give saveA a microtask turn to queue behind lockHolder on serialized().
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(cancelOffline(songA), true);
+    holdOpen = false;
+    releaseLock();
+    await lockHolder;
+
+    await assert.rejects(saveA, err => err.name === 'AbortError');
+    assert.equal(getOfflineState(songA).status, 'idle');
+    assert.equal(await isOffline(existing), true, 'cancelled save must not evict existing songs');
+    assert.equal(await isOffline(songA), false, 'cancelled save must not persist in cache');
+
+    // Part B: Cancel during audio.put rolls back the partial/pending cache write.
+    const songB = { songKey: 'mid-write', driveFileId: 'mid-write-id' };
+    cancelledSongRef = songB;
+    cancelDuringAudioPut = true;
+    globalThis.fetch = async () => makeStreamResponse(
+      [new Uint8Array(6)],
+      { 'Content-Type': 'audio/mpeg', 'Content-Length': '6' },
+    );
+    await assert.rejects(
+      saveOffline(songB, { streamUrl: 'https://example.test/stream/mid-write-id' }),
+      err => err.name === 'AbortError',
+    );
+    assert.equal(getOfflineState(songB).status, 'idle');
+    assert.equal(await audio.match(offlineAudioUrl(songB.driveFileId)), undefined);
+    assert.equal(await metadata.match('http://localhost/offline-metadata/mid-write-id'), undefined);
+  } finally {
+    globalThis.caches = prevCaches;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('saveOffline records failed state and notifies subscribers when Cache Storage is unavailable', async () => {
+  const prevCaches = globalThis.caches;
+  globalThis.caches = undefined;
+  const events = [];
+  const unsubscribe = subscribeOffline(fileId => events.push(fileId));
+  try {
+    const song = { songKey: 'no-cache', driveFileId: 'no-cache-id' };
+    await assert.rejects(saveOffline(song), /unavailable/i);
+    const state = getOfflineState(song);
+    assert.equal(state.status, 'failed');
+    assert.match(state.error, /unavailable/i);
+    assert.ok(events.includes('no-cache-id'));
+  } finally {
+    unsubscribe();
+    globalThis.caches = prevCaches;
+  }
+});

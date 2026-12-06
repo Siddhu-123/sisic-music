@@ -123,10 +123,15 @@ const SHELL_PREFIX = 'sisic-app-shell-';
 function shellMarker() { return new URL('./__sisic_shell_version__', self.location.href).href; }
 let activeShellName = '';
 
+async function readShellMarker(cache) {
+  const marker = await cache.match(shellMarker());
+  return marker ? (await marker.text()).trim() : '';
+}
+
 async function shellCache() {
   if (!activeShellName) {
-    const marker = await (await caches.open(OFFLINE_CACHE)).match(shellMarker());
-    activeShellName = marker ? await marker.text() : `${SHELL_PREFIX}v1`;
+    const cache = await caches.open(OFFLINE_CACHE);
+    activeShellName = await readShellMarker(cache) || `${SHELL_PREFIX}v1`;
   }
   return caches.open(activeShellName);
 }
@@ -185,6 +190,8 @@ self.addEventListener('install', event => {
   event.waitUntil((async () => {
     try {
       const cache = await caches.open(OFFLINE_CACHE);
+      const existingShellName = activeShellName || await readShellMarker(cache);
+      if (existingShellName) activeShellName = existingShellName;
       await cache.add(offlineFallbackUrl());
       const response = await fetch(indexUrl(), { cache: 'no-cache' });
       if (response.ok) {
@@ -197,7 +204,9 @@ self.addEventListener('install', event => {
           await cache.put(shellMarker(), new Response(nextShellName));
           activeShellName = nextShellName;
         } catch {
-          if (nextShellName !== activeShellName) await caches.delete(nextShellName).catch(() => {});
+          if (nextShellName !== existingShellName && nextShellName !== activeShellName) {
+            await caches.delete(nextShellName).catch(() => {});
+          }
         }
       }
     } catch {

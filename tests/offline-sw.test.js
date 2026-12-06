@@ -192,3 +192,30 @@ test('failed install keeps the old shell when the worker activates', async () =>
   assert.ok((await caches.keys()).includes('sisic-app-shell-old'));
   assert.equal(await (await previous.match('https://example.test/app/index.html')).text(), 'working shell');
 });
+
+test('failed install for an unchanged shell preserves the existing active shell cache', async () => {
+  const html = '<script src="/app/assets/unchanged-12345678.js"></script>';
+  let hash = 2166136261;
+  for (const char of html) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  const activeShellName = `sisic-app-shell-${(hash >>> 0).toString(16)}`;
+
+  const { context, caches, listeners } = setup();
+  const existingShell = await caches.open(activeShellName);
+  await existingShell.put('https://example.test/app/index.html', new Response('working shell'));
+  const fallback = await caches.open('sisic-offline-fallback-v1');
+  await fallback.put('https://example.test/app/__sisic_shell_version__', new Response(activeShellName));
+
+  // Unchanged index.html matches activeShellName, while asset precache fails (e.g. 503/offline).
+  context.fetch = async url => url.endsWith('index.html')
+    ? new Response(html)
+    : new Response('unavailable', { status: 503 });
+
+  let pending;
+  listeners.install({ waitUntil(p) { pending = p; } });
+  await pending;
+  listeners.activate({ waitUntil(p) { pending = p; } });
+  await pending;
+
+  assert.ok((await caches.keys()).includes(activeShellName));
+  assert.equal(await (await existingShell.match('https://example.test/app/index.html')).text(), 'working shell');
+});

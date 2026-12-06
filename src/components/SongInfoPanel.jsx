@@ -12,16 +12,12 @@ import {
   getOfflineState,
   getOfflineStorageSummary,
   isOffline,
+  offlineStateAfterError,
   offlineStatusDetails,
-  removeOffline,
-  retryOffline,
-  saveOffline,
+  sameOfflineState,
   subscribeOffline,
+  toggleOfflineAction,
 } from '../services/offlineService.js';
-
-function sameOfflineState(a, b) {
-  return a.status === b.status && a.loaded === b.loaded && a.total === b.total && a.progress === b.progress && a.bytes === b.bytes && a.error === b.error;
-}
 import '../memory-ui.css';
 
 export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null }) {
@@ -50,10 +46,10 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
         if (active) setOfflineSummary(summary);
       }).catch(() => {});
     };
-    const refresh = (changedFileId = '') => {
+    const refresh = (changedFileId = '', revalidateSaved = false) => {
       if (!changedFileId || changedFileId === song?.driveFileId) {
         const next = apply();
-        if (next.status === 'idle' && song?.driveFileId) {
+        if ((next.status === 'idle' || (revalidateSaved && next.status === 'saved')) && song?.driveFileId) {
           isOffline(song).then(() => { if (active) apply(); }).catch(() => {});
         }
         if (next.status !== 'saving') refreshSummary();
@@ -61,18 +57,18 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
         refreshSummary();
       }
     };
-    refresh('');
-    const unsubscribe = subscribeOffline(refresh);
+    refresh('', true);
+    const unsubscribe = subscribeOffline(changedFileId => refresh(changedFileId, true));
     return () => { active = false; unsubscribe(); };
   }, [song]);
   const offlineUi = offlineStatusDetails(offlineState);
   const toggleOffline = async () => {
     try {
-      if (offlineState.status === 'saved') await removeOffline(song);
-      else if (offlineState.status === 'failed') await retryOffline(song);
-      else await saveOffline(song);
-    } catch {
-      // Failure state is tracked in offlineService and rendered via subscription.
+      await toggleOfflineAction(song, offlineState.status);
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+      const next = offlineStateAfterError(song, error);
+      setOfflineState(prev => (sameOfflineState(prev, next) ? prev : next));
     }
   };
   const [form, setForm] = useState(() => ({

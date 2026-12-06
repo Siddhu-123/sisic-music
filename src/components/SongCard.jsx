@@ -9,16 +9,12 @@ import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import {
   getOfflineState,
   isOffline,
+  offlineStateAfterError,
   offlineStatusDetails,
-  removeOffline,
-  retryOffline,
-  saveOffline,
+  sameOfflineState,
   subscribeOffline,
+  toggleOfflineAction,
 } from '../services/offlineService.js';
-
-function sameOfflineState(a, b) {
-  return a.status === b.status && a.loaded === b.loaded && a.total === b.total && a.progress === b.progress && a.bytes === b.bytes && a.error === b.error;
-}
 import '../song-tiles.css';
 import nextGlyph from '../assets/song-tile/next-arrow.svg';
 import playGlyph from '../assets/song-tile/play-arrow.svg';
@@ -245,7 +241,7 @@ function SongCardMenu({
       slot: 'playlist-remove',
     },
     onPrepare && { label: song.driveFileId ? 'Ready to stream' : 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
-    song.driveFileId && !song.isDeleted && { label: offlineUi.actionLabel, glyph: downloadIcon, action: onToggleOffline, disabled: offlineUi.busy, busy: offlineUi.busy, danger: offlineUi.failed, slot: 'offline' },
+    song.driveFileId && !song.isDeleted && { label: offlineUi.actionLabel, title: offlineUi.failed && offlineUi.badgeTitle ? offlineUi.badgeTitle : offlineUi.actionLabel, glyph: downloadIcon, action: onToggleOffline, disabled: offlineUi.busy, busy: offlineUi.busy, danger: offlineUi.failed, slot: 'offline' },
     onMarkDuplicate && !onRestoreDuplicate && { label: 'Duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
     onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
     onReview && { label: 'Review', glyph: reviewIcon, action: onReview, slot: 'review' },
@@ -254,7 +250,7 @@ function SongCardMenu({
 
   const renderAction = item => {
     const Icon = item.Icon;
-    return <button key={item.slot} type="button" role="menuitem" className={`song-prototype-action song-prototype-action--${item.slot}${item.danger ? ' is-danger' : ''}`} onClick={event => runAction(event, item.action)} disabled={!menuOpen || item.disabled} aria-label={item.label} title={item.label}>
+    return <button key={item.slot} type="button" role="menuitem" className={`song-prototype-action song-prototype-action--${item.slot}${item.danger ? ' is-danger' : ''}`} onClick={event => runAction(event, item.action)} disabled={!menuOpen || item.disabled} aria-label={item.label} title={item.title || item.label}>
       <span className="song-prototype-action__icon">
         {item.glyph && <span className="song-prototype-action__glyph" style={{ '--glyph': `url("${item.glyph}")` }} aria-hidden="true" />}
         {Icon && <Icon className="song-prototype-action__restore" size={22} strokeWidth={2.5} aria-hidden="true" />}
@@ -331,26 +327,26 @@ export const SongCard = memo(function SongCard({
       if (active) setOfflineState(prev => (sameOfflineState(prev, next) ? prev : next));
       return next;
     };
-    const refresh = () => {
+    const refresh = (revalidateSaved = false) => {
       const next = apply();
-      if (next.status === 'idle' && song?.driveFileId) {
+      if ((next.status === 'idle' || (revalidateSaved && next.status === 'saved')) && song?.driveFileId) {
         isOffline(song).then(() => { if (active) apply(); }).catch(() => {});
       }
     };
-    refresh();
+    refresh(false);
     const unsubscribe = subscribeOffline(changedFileId => {
       if (changedFileId && changedFileId !== song?.driveFileId) return;
-      refresh();
+      refresh(true);
     });
     return () => { active = false; unsubscribe(); };
   }, [song]);
   const toggleOffline = async () => {
     try {
-      if (offlineState.status === 'saved') await removeOffline(song);
-      else if (offlineState.status === 'failed') await retryOffline(song);
-      else await saveOffline(song);
-    } catch {
-      // Failure state is tracked in offlineService and rendered via subscription.
+      await toggleOfflineAction(song, offlineState.status);
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+      const next = offlineStateAfterError(song, error);
+      setOfflineState(prev => (sameOfflineState(prev, next) ? prev : next));
     }
   };
   const offlineUi = offlineStatusDetails(offlineState);

@@ -13,15 +13,25 @@ const QUOTA_RESERVE_THRESHOLD_BYTES = 64 * 1024 * 1024;
 const QUOTA_RESERVE_MAX_BYTES = 32 * 1024 * 1024;
 const PROGRESS_NOTIFY_INTERVAL_MS = 60;
 
+const ACTIVE_SONGS_STORAGE_KEY = 'sisic-offline-active-songs';
+const ACTIVE_SONG_TTL_MS = 10 * 60 * 1000;
+const ACTIVE_SONG_HEARTBEAT_MS = 60 * 1000;
+const OFFLINE_TAB_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID()
+  : `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
 const listeners = new Set();
 const inFlightSaves = new Map();
 const failedSaves = new Map();
 const savedBytesByFileId = new Map();
+const remoteActiveSongs = new Map();
 
 let pending = Promise.resolve();
 let persistRequested = false;
 let channel = null;
 let activePlaybackDriveFileId = '';
+let activeHeartbeatTimer = null;
+let lifecycleListenersBound = false;
 
 function appUrl(path) {
   const base = import.meta.env?.BASE_URL || './';
@@ -50,6 +60,137 @@ function serialized(task) {
   return result;
 }
 
+function getOfflineLocalStorage() {
+  try { return globalThis.localStorage || null; } catch { return null; }
+}
+
+function readStoredActiveSongs(now = Date.now()) {
+  const storage = getOfflineLocalStorage();
+  if (!storage?.getItem) return {};
+  try {
+    const raw = storage.getItem(ACTIVE_SONGS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const valid = {};
+    for (const [tabId, entry] of Object.entries(parsed)) {
+      const fileId = typeof entry?.fileId === 'string' ? entry.fileId : '';
+      const updatedAt = Number(entry?.updatedAt);
+      if (fileId && Number.isFinite(updatedAt) && now - updatedAt <= ACTIVE_SONG_TTL_MS) {
+        valid[tabId] = { fileId, updatedAt };
+      }
+    }
+    return valid;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredActiveSong(fileId, now = Date.now()) {
+  const storage = getOfflineLocalStorage();
+  if (!storage?.setItem) return;
+  try {
+    const current = readStoredActiveSongs(now);
+    if (fileId) {
+      current[OFFLINE_TAB_ID] = { fileId, updatedAt: now };
+    } else {
+      delete current[OFFLINE_TAB_ID];
+    }
+    if (Object.keys(current).length > 0) {
+      storage.setItem(ACTIVE_SONGS_STORAGE_KEY, JSON.stringify(current));
+    } else {
+      storage.removeItem?.(ACTIVE_SONGS_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability or quota failures when recording active playback.
+  }
+}
+
+function handleChannelMessage(event) {
+  const data = event?.data;
+  if (data && typeof data === 'object' && data.type === 'active-song') {
+    const remoteTabId = typeof data.tabId === 'string' ? data.tabId : '';
+    if (!remoteTabId || remoteTabId === OFFLINE_TAB_ID) return;
+    if (data.fileId) {
+      remoteActiveSongs.set(remoteTabId, {
+        fileId: String(data.fileId),
+        updatedAt: Number(data.updatedAt) || Date.now(),
+      });
+    } else {
+      remoteActiveSongs.delete(remoteTabId);
+    }
+    return;
+  }
+  const changedId = typeof data === 'string' && data !== 'changed' ? data : '';
+  if (changedId) savedBytesByFileId.delete(changedId);
+  else savedBytesByFileId.clear();
+  notifyListeners(changedId);
+}
+
+function bindLifecycleCleanup() {
+  if (lifecycleListenersBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  lifecycleListenersBound = true;
+  const clearOnExit = event => {
+    if (event?.type === 'pagehide' && event.persisted) return;
+    stopActiveHeartbeat();
+    publishActiveOfflineSong('');
+  };
+  window.addEventListener('pagehide', clearOnExit);
+  window.addEventListener('beforeunload', clearOnExit);
+  window.addEventListener('pageshow', () => {
+    if (activePlaybackDriveFileId) setActiveOfflineSong({ driveFileId: activePlaybackDriveFileId });
+  });
+}
+
+function ensureChannel() {
+  if (!channel && typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
+    try {
+      channel = new BroadcastChannel('sisic-offline-changes');
+      channel.unref?.();
+      channel.onmessage = handleChannelMessage;
+    } catch {
+      channel = null;
+    }
+  }
+  bindLifecycleCleanup();
+  return channel;
+}
+
+function stopActiveHeartbeat() {
+  if (activeHeartbeatTimer) {
+    clearInterval(activeHeartbeatTimer);
+    activeHeartbeatTimer = null;
+  }
+}
+
+function publishActiveOfflineSong(fileId) {
+  const now = Date.now();
+  writeStoredActiveSong(fileId, now);
+  ensureChannel()?.postMessage({
+    type: 'active-song',
+    tabId: OFFLINE_TAB_ID,
+    fileId: fileId || '',
+    updatedAt: now,
+  });
+}
+
+function getProtectedOfflineFileIds(extraIds = []) {
+  const now = Date.now();
+  const protectedIds = new Set(extraIds.filter(Boolean));
+  if (activePlaybackDriveFileId) protectedIds.add(activePlaybackDriveFileId);
+  for (const [tabId, entry] of remoteActiveSongs.entries()) {
+    if (!entry?.fileId || now - entry.updatedAt > ACTIVE_SONG_TTL_MS) {
+      remoteActiveSongs.delete(tabId);
+    } else {
+      protectedIds.add(entry.fileId);
+    }
+  }
+  for (const entry of Object.values(readStoredActiveSongs(now))) {
+    if (entry?.fileId) protectedIds.add(entry.fileId);
+  }
+  return protectedIds;
+}
+
 function notifyListeners(fileId = '') {
   for (const listener of listeners) {
     try { listener(fileId); } catch { /* A UI subscriber must not interrupt storage. */ }
@@ -58,21 +199,26 @@ function notifyListeners(fileId = '') {
 
 function changed(fileId = '') {
   notifyListeners(fileId);
-  channel?.postMessage(fileId || 'changed');
+  ensureChannel()?.postMessage(fileId || 'changed');
 }
 
 export function subscribeOffline(listener) {
-  if (!channel && typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
-    channel = new BroadcastChannel('sisic-offline-changes');
-    channel.onmessage = event => notifyListeners(typeof event?.data === 'string' && event.data !== 'changed' ? event.data : '');
-  }
+  ensureChannel();
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-/** Records the driveFileId currently playing so LRU eviction never removes it. */
+/** Records the driveFileId currently playing across tabs so LRU eviction never removes it. */
 export function setActiveOfflineSong(song) {
   activePlaybackDriveFileId = song?.driveFileId || '';
+  publishActiveOfflineSong(activePlaybackDriveFileId);
+  stopActiveHeartbeat();
+  if (activePlaybackDriveFileId) {
+    activeHeartbeatTimer = setInterval(() => {
+      if (activePlaybackDriveFileId) publishActiveOfflineSong(activePlaybackDriveFileId);
+    }, ACTIVE_SONG_HEARTBEAT_MS);
+    activeHeartbeatTimer.unref?.();
+  }
 }
 
 export function getActiveOfflineDriveFileId() {
@@ -259,6 +405,32 @@ export function getOfflineState(song) {
   return { status: 'idle', loaded: 0, total: null, progress: null, bytes: 0, error: '' };
 }
 
+/** Compares two UI offline state snapshots for equality. */
+export function sameOfflineState(a, b) {
+  return a.status === b.status && a.loaded === b.loaded && a.total === b.total && a.progress === b.progress && a.bytes === b.bytes && a.error === b.error;
+}
+
+/** Runs the offline cache action matching a song's current UI status. */
+export async function toggleOfflineAction(song, status) {
+  if (status === 'saved') return removeOffline(song);
+  if (status === 'failed') return retryOffline(song);
+  return saveOffline(song);
+}
+
+/** Resolves a UI failed state after an offline action throws. */
+export function offlineStateAfterError(song, error) {
+  const current = getOfflineState(song);
+  if (current.status === 'failed') return current;
+  return {
+    status: 'failed',
+    loaded: 0,
+    total: null,
+    progress: null,
+    bytes: 0,
+    error: formatStorageError(error, 'Could not update offline storage.'),
+  };
+}
+
 /** Shared UI labels and status text for offline states across SongCard and SongInfoPanel. */
 export function offlineStatusDetails(state) {
   const status = state?.status || 'idle';
@@ -310,21 +482,23 @@ export function offlineStatusDetails(state) {
 export async function isOffline(song) {
   if (!song?.driveFileId || !globalThis.caches) return false;
   const fileId = song.driveFileId;
-  const audio = await caches.open(OFFLINE_AUDIO_CACHE);
-  const response = await audio.match(offlineAudioUrl(fileId));
-  if (!response) {
-    savedBytesByFileId.delete(fileId);
-    return false;
-  }
-  const metadata = await caches.open(META_CACHE).catch(() => null);
-  const entry = await readMetadata(metadata, fileId).catch(() => null);
-  if (!isValidOfflineResponse(response, entry)) {
-    await cleanupOfflineEntry(audio, metadata, fileId);
-    return false;
-  }
-  const knownBytes = Number(entry?.bytes) || Number(response.headers?.get?.('Content-Length')) || 0;
-  savedBytesByFileId.set(fileId, knownBytes);
-  return true;
+  return serialized(async () => {
+    const audio = await caches.open(OFFLINE_AUDIO_CACHE);
+    const response = await audio.match(offlineAudioUrl(fileId));
+    if (!response) {
+      savedBytesByFileId.delete(fileId);
+      return false;
+    }
+    const metadata = await caches.open(META_CACHE).catch(() => null);
+    const entry = await readMetadata(metadata, fileId).catch(() => null);
+    if (!isValidOfflineResponse(response, entry)) {
+      if (await cleanupOfflineEntry(audio, metadata, fileId)) changed(fileId);
+      return false;
+    }
+    const knownBytes = Number(entry?.bytes) || Number(response.headers?.get?.('Content-Length')) || 0;
+    savedBytesByFileId.set(fileId, knownBytes);
+    return true;
+  });
 }
 
 export async function getOfflinePlaybackUrl(song) {
@@ -367,14 +541,26 @@ export async function getOfflinePlaybackUrl(song) {
 }
 
 export async function removeOffline(song) {
-  if (!song?.driveFileId || !globalThis.caches) return;
+  if (!song?.driveFileId) return;
   const fileId = song.driveFileId;
+  if (!globalThis.caches) {
+    const error = new Error('Offline storage is unavailable in this browser.');
+    failedSaves.set(fileId, formatStorageError(error, 'Offline storage is unavailable in this browser.'));
+    notifyListeners(fileId);
+    throw error;
+  }
   failedSaves.delete(fileId);
   return serialized(async () => {
-    const audio = await caches.open(OFFLINE_AUDIO_CACHE);
-    const metadata = await caches.open(META_CACHE);
-    await cleanupOfflineEntry(audio, metadata, fileId);
-    changed(fileId);
+    try {
+      const audio = await caches.open(OFFLINE_AUDIO_CACHE);
+      const metadata = await caches.open(META_CACHE);
+      await cleanupOfflineEntry(audio, metadata, fileId);
+      changed(fileId);
+    } catch (error) {
+      failedSaves.set(fileId, formatStorageError(error, 'Could not remove offline copy.'));
+      notifyListeners(fileId);
+      throw error;
+    }
   });
 }
 
@@ -444,11 +630,20 @@ export async function saveOffline(
   } = {},
 ) {
   if (!song?.driveFileId) throw new Error('This song has no Drive audio to save.');
-  if (!globalThis.caches) throw new Error('Offline storage is unavailable in this browser.');
-  if (!Number.isFinite(budget) || budget < 0) throw new Error('Invalid offline storage budget.');
   if (signal?.aborted) throw createAbortError();
-
   const fileId = song.driveFileId;
+  if (!globalThis.caches) {
+    const error = new Error('Offline storage is unavailable in this browser.');
+    failedSaves.set(fileId, formatStorageError(error, 'Offline storage is unavailable in this browser.'));
+    notifyListeners(fileId);
+    throw error;
+  }
+  if (!Number.isFinite(budget) || budget < 0) {
+    const error = new Error('Invalid offline storage budget.');
+    failedSaves.set(fileId, formatStorageError(error, 'Invalid offline storage budget.'));
+    notifyListeners(fileId);
+    throw error;
+  }
   const existingSave = inFlightSaves.get(fileId);
   if (existingSave) {
     if (onProgress) existingSave.progressCallbacks.add(onProgress);
@@ -486,9 +681,11 @@ export async function saveOffline(
 
   const run = (async () => {
     if (await isOffline(song)) {
+      if (controller.signal.aborted) throw createAbortError();
       notifyListeners(fileId);
       return;
     }
+    if (controller.signal.aborted) throw createAbortError();
     notifyListeners(fileId);
 
     // Resolve stream URL & download OUTSIDE the storage lock so playback of already-cached songs is never blocked.
@@ -535,12 +732,14 @@ export async function saveOffline(
     emitProgress(blob.size, blob.size, true);
 
     return serialized(async () => {
+      if (controller.signal.aborted) throw createAbortError();
       const audio = await caches.open(OFFLINE_AUDIO_CACHE);
       const metadata = await caches.open(META_CACHE);
       const url = offlineAudioUrl(fileId);
       const existingResponse = await audio.match(url);
       const existingEntry = await readMetadata(metadata, fileId).catch(() => null);
       if (existingResponse && isValidOfflineResponse(existingResponse, existingEntry)) {
+        if (controller.signal.aborted) throw createAbortError();
         savedBytesByFileId.set(fileId, Number(existingEntry?.bytes) || blob.size);
         return;
       }
@@ -553,12 +752,18 @@ export async function saveOffline(
         }
       }
 
+      if (controller.signal.aborted) throw createAbortError();
+
       const rawEntries = await allMetadata(metadata);
       const entries = [];
       let evictedAny = false;
       for (const entry of rawEntries) {
         if (!entry?.driveFileId) continue;
         if (entry.complete === false || entry.status === 'saving') {
+          if (controller.signal.aborted) {
+            if (evictedAny) changed();
+            throw createAbortError();
+          }
           evictedAny = await cleanupOfflineEntry(audio, metadata, entry.driveFileId) || evictedAny;
           continue;
         }
@@ -570,7 +775,13 @@ export async function saveOffline(
       const estimate = await estimateOfflineStorage().catch(() => null);
       const effectiveBudget = computeEffectiveOfflineBudget({ budget, estimate, offlineBytes });
 
+      if (controller.signal.aborted) {
+        if (evictedAny) changed();
+        throw createAbortError();
+      }
+
       if (blob.size > effectiveBudget) {
+        if (evictedAny) changed();
         const isQuotaTight = effectiveBudget < budget;
         const quotaError = Object.assign(
           new Error(isQuotaTight ? QUOTA_EXCEEDED_MESSAGE : 'This song exceeds the offline storage budget.'),
@@ -580,31 +791,41 @@ export async function saveOffline(
         throw quotaError;
       }
 
-      const protectedFileIds = new Set([fileId, activeDriveFileId || activePlaybackDriveFileId].filter(Boolean));
-      const evictions = selectOfflineEvictions(cleanEntries, blob.size, effectiveBudget, { protectedFileIds });
-      const evictedIds = new Set(evictions.map(item => item.driveFileId));
-      const remainingBytes = cleanEntries
-        .filter(item => !evictedIds.has(item.driveFileId))
-        .reduce((sum, entry) => sum + Math.max(0, Number(entry.bytes) || 0), 0);
-
-      if (remainingBytes + blob.size > effectiveBudget) {
-        throw new Error(
-          protectedFileIds.size > 1
-            ? 'Not enough offline storage space without removing the currently playing song.'
-            : 'This song exceeds the offline storage budget.',
-        );
-      }
+      const getProtectedIds = () => getProtectedOfflineFileIds([fileId, activeDriveFileId]);
+      let remainingEntries = [...cleanEntries];
 
       try {
-        for (const entry of evictions) {
-          evictedAny = await cleanupOfflineEntry(audio, metadata, entry.driveFileId) || evictedAny;
+        while (true) {
+          if (controller.signal.aborted) throw createAbortError();
+          const protectedFileIds = getProtectedIds();
+          const currentBytes = remainingEntries.reduce((sum, entry) => sum + Math.max(0, Number(entry.bytes) || 0), 0);
+          if (currentBytes + blob.size <= effectiveBudget) break;
+
+          const evictions = selectOfflineEvictions(remainingEntries, blob.size, effectiveBudget, { protectedFileIds });
+          const plannedIds = new Set(evictions.map(item => item.driveFileId));
+          const bytesAfterEviction = remainingEntries
+            .filter(item => !plannedIds.has(item.driveFileId))
+            .reduce((sum, entry) => sum + Math.max(0, Number(entry.bytes) || 0), 0);
+
+          if (!evictions.length || bytesAfterEviction + blob.size > effectiveBudget) {
+            throw new Error(
+              protectedFileIds.size > 1
+                ? 'Not enough offline storage space without removing the currently playing song.'
+                : 'This song exceeds the offline storage budget.',
+            );
+          }
+
+          const victim = evictions[0];
+          // Recheck active songs across tabs immediately before each deletion.
+          if (getProtectedIds().has(victim.driveFileId)) continue;
+          evictedAny = await cleanupOfflineEntry(audio, metadata, victim.driveFileId) || evictedAny;
+          remainingEntries = remainingEntries.filter(item => item.driveFileId !== victim.driveFileId);
         }
       } finally {
         if (evictedAny) changed();
       }
 
-      const remainingEvictable = cleanEntries
-        .filter(item => !evictedIds.has(item.driveFileId) && !protectedFileIds.has(item.driveFileId))
+      const remainingEvictable = remainingEntries
         .sort((a, b) => (Number(a.lastPlayedAt || a.savedAt) || 0) - (Number(b.lastPlayedAt || b.savedAt) || 0));
 
       const now = Date.now();
@@ -624,24 +845,41 @@ export async function saveOffline(
       };
 
       try {
+        if (controller.signal.aborted) throw createAbortError();
         await writeMetadata(metadata, pendingMeta);
         while (true) {
+          if (controller.signal.aborted) throw createAbortError();
           try {
             await audio.put(url, new Response(blob, { headers: audioHeaders }));
             break;
           } catch (putError) {
-            if (isQuotaExceededError(putError) && remainingEvictable.length > 0) {
-              const victim = remainingEvictable.shift();
-              await cleanupOfflineEntry(audio, metadata, victim.driveFileId);
-              changed();
-              continue;
+            if (controller.signal.aborted) throw createAbortError();
+            if (isQuotaExceededError(putError)) {
+              let victim = null;
+              while (remainingEvictable.length > 0) {
+                const candidate = remainingEvictable.shift();
+                if (!getProtectedIds().has(candidate.driveFileId)) {
+                  victim = candidate;
+                  break;
+                }
+              }
+              if (victim) {
+                await cleanupOfflineEntry(audio, metadata, victim.driveFileId);
+                changed();
+                continue;
+              }
             }
             throw putError;
           }
         }
+        if (controller.signal.aborted) throw createAbortError();
         await writeMetadata(metadata, { ...pendingMeta, complete: true, status: 'saved' });
+        if (controller.signal.aborted) throw createAbortError();
       } catch (writeError) {
         await cleanupOfflineEntry(audio, metadata, fileId);
+        if (writeError?.name === 'AbortError' || controller.signal.aborted) {
+          throw createAbortError();
+        }
         if (isQuotaExceededError(writeError)) {
           notifyStorageQuotaExceeded(writeError);
           throw Object.assign(new Error(QUOTA_EXCEEDED_MESSAGE), {
