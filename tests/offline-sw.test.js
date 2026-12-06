@@ -1,0 +1,106 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+function setup() {
+  const stores = new Map();
+  const listeners = {};
+  const caches = {
+    async open(name) {
+      if (!stores.has(name)) stores.set(name, new Map());
+      const store = stores.get(name);
+      const key = value => typeof value === 'string' ? value : value.url;
+      return {
+        async match(value) { return store.get(key(value))?.clone(); },
+        async put(value, response) { store.set(key(value), response.clone()); },
+        async add(value) { store.set(key(value), new Response('offline fallback')); },
+      };
+    },
+    async keys() { return [...stores.keys()]; },
+    async delete(name) { return stores.delete(name); },
+    async match(value) {
+      for (const name of stores.keys()) {
+        const response = await (await this.open(name)).match(value);
+        if (response) return response;
+      }
+    },
+  };
+  const context = { URL, Request, Response, Headers, Blob, caches, setTimeout, clearTimeout,
+    self: { skipWaiting: async () => {}, clients: { claim: async () => {} }, location: { origin: 'https://example.test', href: 'https://example.test/app/stream-sw.js' },
+      addEventListener(type, fn) { listeners[type] = fn; } } };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(new URL('../public/stream-sw.js', import.meta.url), 'utf8'), context);
+  return { context, caches, listeners };
+}
+
+test('offline audio serves full content, byte ranges and unsatisfiable ranges', async () => {
+  const { context, caches } = setup();
+  const cache = await caches.open('sisic-offline-audio-v1');
+  await cache.put('https://example.test/app/offline-audio/abc', new Response('0123456789', { headers: { 'Content-Type': 'audio/mpeg' } }));
+  context.req = new Request('https://example.test/app/offline-audio/abc', { headers: { Range: 'bytes=2-5' } });
+  let response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), 'bytes 2-5/10');
+  assert.equal(await response.text(), '2345');
+  context.req = new Request('https://example.test/app/offline-audio/abc', { headers: { Range: 'bytes=-3' } });
+  response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
+  assert.equal(await response.text(), '789');
+  context.req = new Request('https://example.test/app/offline-audio/abc', { headers: { Range: 'bytes=20-' } });
+  response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
+  assert.equal(response.status, 416);
+  assert.equal(response.headers.get('Content-Range'), 'bytes */10');
+  context.req = new Request('https://example.test/app/offline-audio/abc');
+  response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), '0123456789');
+});
+
+test('shell uses stale index, updates in background, and serves hashed assets cache first', async () => {
+  const { context, caches, listeners } = setup();
+  const cache = await caches.open('sisic-app-shell-v1');
+  await cache.put('https://example.test/app/index.html', new Response('old shell'));
+  await cache.put('https://example.test/app/assets/main-12345678.js', new Response('old asset'));
+  let calls = 0;
+  context.fetch = async () => { calls++; return new Response('new shell'); };
+  let result;
+  let background;
+  listeners.fetch({ request: { url: 'https://example.test/app/', method: 'GET', mode: 'navigate' }, respondWith(p) { result = p; }, waitUntil(p) { background = p; } });
+  assert.equal(await (await result).text(), 'old shell');
+  await background;
+  assert.equal(await (await cache.match('https://example.test/app/index.html')).text(), 'new shell');
+  listeners.fetch({ request: new Request('https://example.test/app/assets/main-12345678.js'), respondWith(p) { result = p; } });
+  assert.equal(await (await result).text(), 'old asset');
+  assert.equal(calls, 1);
+});
+
+test('a failed shell asset fetch keeps the previously working index', async () => {
+  const { context, caches } = setup();
+  const cache = await caches.open('sisic-app-shell-v1');
+  const index = 'https://example.test/app/index.html';
+  await cache.put(index, new Response('working shell'));
+  context.cache = cache;
+  context.response = new Response('<script src="/app/assets/new-12345678.js"></script>');
+  context.fetch = async () => new Response('unavailable', { status: 503 });
+  await assert.rejects(vm.runInContext('cacheShellResponse(cache, response)', context), /shell asset/);
+  assert.equal(await (await cache.match(index)).text(), 'working shell');
+});
+
+
+test('failed install keeps the old shell when the worker activates', async () => {
+  const { context, caches, listeners } = setup();
+  const previous = await caches.open('sisic-app-shell-old');
+  await previous.put('https://example.test/app/index.html', new Response('working shell'));
+  const fallback = await caches.open('sisic-offline-fallback-v1');
+  await fallback.put('https://example.test/app/__sisic_shell_version__', new Response('sisic-app-shell-old'));
+  context.fetch = async url => url.endsWith('index.html')
+    ? new Response('<script src="/app/assets/new-12345678.js"></script>')
+    : new Response('unavailable', { status: 503 });
+  let pending;
+  listeners.install({ waitUntil(p) { pending = p; } });
+  await pending;
+  listeners.activate({ waitUntil(p) { pending = p; } });
+  await pending;
+  assert.ok((await caches.keys()).includes('sisic-app-shell-old'));
+  assert.equal(await (await previous.match('https://example.test/app/index.html')).text(), 'working shell');
+});

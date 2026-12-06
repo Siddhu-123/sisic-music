@@ -842,10 +842,22 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [isAuthenticated, syncOutbox]);
 
+  const onlineRetryIds = useRef(new Set());
+  useEffect(() => {
+    const retryOnOnline = () => {
+      for (const item of syncOutbox) {
+        if (item.status === 'queued') onlineRetryIds.current.add(item.opId);
+      }
+      setSyncRetryTick(value => value + 1);
+    };
+    window.addEventListener('online', retryOnOnline);
+    return () => window.removeEventListener('online', retryOnOnline);
+  }, [syncOutbox]);
+
   useEffect(() => {
     if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveService.isAuthenticated) return undefined;
     const pending = syncOutbox
-      .filter(item => (item.status === 'queued' && isSyncRetryReady(item)) || (item.status === 'processing' && !(Number(item.leaseUntil) > Date.now())))
+      .filter(item => (item.status === 'queued' && (isSyncRetryReady(item) || onlineRetryIds.current.has(item.opId))) || (item.status === 'processing' && !(Number(item.leaseUntil) > Date.now())))
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
       .slice(0, 3);
     if (!pending.length) return undefined;
@@ -853,6 +865,7 @@ function App() {
     const flushSyncOutbox = async () => {
       for (const candidate of pending) {
         if (cancelled) return;
+        onlineRetryIds.current.delete(candidate.opId);
         const operation = await claimSyncOutbox(candidate.opId);
         if (!operation) continue;
         try {

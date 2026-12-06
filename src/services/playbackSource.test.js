@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isRealListen, isVerificationFresh, rememberVerification } from './playbackSource.js';
+import { isRealListen, isVerificationFresh, rememberVerification, resolvePlaybackUrl } from './playbackSource.js';
 
 test('real listens depend on played seconds and duration, not position', () => {
   assert.equal(isRealListen({ playedSeconds: 2, duration: 200, progress: 99 }, 30, 0.5), false);
@@ -18,4 +18,19 @@ test('verification cache expires and remains bounded', () => {
   assert.equal(cache.has('a'), false);
   cache.delete('c');
   assert.equal(isVerificationFresh(cache, 'c', 301), false);
+});
+
+test('playback prefers cached audio before Drive authentication', async () => {
+  const previous = globalThis.caches;
+  globalThis.caches = {
+    async open(name) {
+      return { async match(url) { return name === 'sisic-offline-audio-v1' && url.endsWith('/offline-audio/file-1') ? new Response('audio') : undefined; } };
+    },
+  };
+  try {
+    assert.equal(await resolvePlaybackUrl({ driveFileId: 'file-1' }), 'http://localhost/offline-audio/file-1');
+  } finally {
+    if (previous === undefined) delete globalThis.caches;
+    else globalThis.caches = previous;
+  }
 });

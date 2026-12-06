@@ -6,6 +6,7 @@ import { FolderOpen, ListMinus, LoaderCircle } from 'lucide-react';
 import { statusDetails } from './componentUtils.jsx';
 import { TileFaceArtwork } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { isOffline, saveOffline, removeOffline, subscribeOffline } from '../services/offlineService.js';
 import '../song-tiles.css';
 import nextGlyph from '../assets/song-tile/next-arrow.svg';
 import playGlyph from '../assets/song-tile/play-arrow.svg';
@@ -169,6 +170,9 @@ function SongCardMenu({
   onDeleteReady,
   isLiked,
   isDownloading,
+  offline,
+  offlineBusy,
+  onToggleOffline,
 }) {
   const positionFrameRef = useRef(null);
   const menuRef = useDialogFocus(menuOpen, closeMenu, { canClose: menuOpen });
@@ -230,6 +234,7 @@ function SongCardMenu({
       slot: 'playlist-remove',
     },
     onPrepare && { label: song.driveFileId ? 'Ready to stream' : 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
+    song.driveFileId && !song.isDeleted && { label: offlineBusy ? 'Saving…' : offline ? 'Remove offline' : 'Save offline', glyph: downloadIcon, action: onToggleOffline, disabled: offlineBusy, busy: offlineBusy, slot: 'offline' },
     onMarkDuplicate && !onRestoreDuplicate && { label: 'Duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
     onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
     onReview && { label: 'Review', glyph: reviewIcon, action: onReview, slot: 'review' },
@@ -266,7 +271,7 @@ function SongCardMenu({
         </div>
         <div className="song-prototype-actions" inert={!menuOpen}>
           <div className="song-prototype-actions__row">{actionItems.filter(item => ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
-          <div className="song-prototype-actions__column">{actionItems.filter(item => !ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
+          <div className="song-prototype-actions__column" style={{ maxHeight: 'calc(100% - 52px)', width: 290, overflowY: 'auto', overflowX: 'hidden', pointerEvents: 'auto' }}>{actionItems.filter(item => !ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
         </div>
       </div>
       <button className="song-prototype-scrim" aria-label="Close actions" onClick={closeMenu} tabIndex={-1} />
@@ -307,13 +312,35 @@ export const SongCard = memo(function SongCard({
   isDownloading,
 }) {
   const playSong = selected => onPlay(selected, getSongList ? getSongList() : songList, { isSearch, sourceType, sourceId, searchText });
+  const [offline, setOffline] = useState(false);
+  const [offlineBusy, setOfflineBusy] = useState(false);
+  const [offlineError, setOfflineError] = useState('');
+  useEffect(() => {
+    let active = true;
+    const refresh = () => { isOffline(song).then(value => { if (active) setOffline(value); }).catch(() => {}); };
+    refresh();
+    const unsubscribe = subscribeOffline(refresh);
+    return () => { active = false; unsubscribe(); };
+  }, [song]);
+  const toggleOffline = async () => {
+    setOfflineBusy(true);
+    setOfflineError('');
+    try {
+      await (offline ? removeOffline(song) : saveOffline(song));
+    } catch (error) {
+      setOfflineError(error?.message || 'Could not update offline storage.');
+    } finally {
+      setOfflineBusy(false);
+    }
+  };
   const status = statusDetails(song);
   const statusText = [
+    offlineError || (offline ? 'Available offline' : ''),
     status.label,
     song.syncStatus && song.syncStatus !== 'done' ? `Sync ${song.syncStatus}` : '',
     song.embeddingStatus && song.embeddingStatus !== 'done' ? `Embedding ${song.embeddingStatus}` : '',
   ].filter(Boolean).join(' · ');
-  const statusTitle = song.downloadJob?.lastError || statusText;
+  const statusTitle = offlineError || song.downloadJob?.lastError || statusText;
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuMounted, setMenuMounted] = useState(false);
   const [menuPhase, setMenuPhase] = useState('opening');
@@ -548,6 +575,9 @@ export const SongCard = memo(function SongCard({
           onDeleteReady={onDeleteReady}
           isLiked={isLiked}
           isDownloading={isDownloading}
+          offline={offline}
+          offlineBusy={offlineBusy}
+          onToggleOffline={toggleOffline}
         />
       )}
     </>
