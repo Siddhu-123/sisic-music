@@ -9,6 +9,41 @@ export const FLUSH_DELAY_MS = 8000;
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+const COUNTED_PLAYBACK_KEY = 'sisic:counted-playback:v1';
+
+export function createCountedPlaybackSet({ storage, getSessionId, getListenSeconds, limit = 500 } = {}) {
+  if (!storage) {
+    try { storage = globalThis.localStorage; } catch { /* storage can be unavailable */ }
+  }
+  let session = '';
+  let keys = new Set();
+  let restoring = new Set();
+  const sync = () => {
+    const current = getSessionId?.() || '';
+    if (current === session) return;
+    session = current;
+    keys = new Set();
+    restoring = new Set();
+    if (!session) return;
+    try {
+      const saved = JSON.parse(storage?.getItem(COUNTED_PLAYBACK_KEY) || 'null');
+      if (saved?.sessionId === session && Array.isArray(saved.keys)) {
+        keys = new Set(saved.keys.filter(key => typeof key === 'string').slice(-limit));
+        if (getListenSeconds) restoring = new Set(keys);
+      }
+    } catch { /* start empty if storage is unavailable or corrupt */ }
+  };
+  const save = () => {
+    if (!session) return;
+    try { storage?.setItem(COUNTED_PLAYBACK_KEY, JSON.stringify({ sessionId: session, keys: [...keys] })); } catch { /* keep in-memory state */ }
+  };
+  return {
+    has(key) { sync(); if (getListenSeconds?.() >= 2) restoring.delete(key); return keys.has(key); },
+    add(key) { sync(); keys.add(key); while (keys.size > limit) keys.delete(keys.values().next().value); save(); },
+    delete(key) { sync(); if (restoring.has(key)) return; keys.delete(key); save(); },
+  };
+}
+
 function timeOf(value) {
   const t = Date.parse(value || '');
   return Number.isFinite(t) ? t : 0;
@@ -123,18 +158,19 @@ export function compactEventsIntoSummaries(summaries, events) {
     };
 
     const details = { createdAt: event.createdAt, ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+      ...(event.sourceType ? { sourceType: event.sourceType } : {}),
       ...(event.positionSeconds != null ? { positionSeconds: event.positionSeconds } : {}),
       ...(event.durationSeconds != null ? { durationSeconds: event.durationSeconds } : {}) };
     if (isSnapshot) {
-      s.represented.push({ id: event.id || null, kind: 'snapshot', eventType: type, ...details });
+      s.represented.push({ id: event.id || null, kind: 'snapshot', eventType: type, ...details, ...(event.pickedBy ? { pickedBy: event.pickedBy } : {}) });
     } else if (isStart) {
-      const picker = resolveCompactedPicker(event, 'context') || 'context';
+      const picker = resolveCompactedPicker(event);
       lastStartPicker.set(songKey, picker);
       s.starts += 1;
-      if (picker === 'user') s.userStarts += 1; else s.appStarts += 1;
-      s.startPickers = incrementBucket(s.startPickers, picker);
+      if (picker === 'user') s.userStarts += 1; else if (picker) s.appStarts += 1;
+      if (picker) s.startPickers = incrementBucket(s.startPickers, picker);
       s.lastPlayedAt = laterIso(s.lastPlayedAt, event.createdAt);
-      s.represented.push({ id: event.id || null, kind: 'start', pickedBy: picker, ...details });
+      s.represented.push({ id: event.id || null, kind: 'start', ...(picker ? { pickedBy: picker } : {}), ...details });
     } else if (isComplete) {
       const picker = resolveCompactedPicker(event, lastStartPicker.get(songKey) || null);
       s.completes += 1;
@@ -222,9 +258,9 @@ export function summariesToEvents(dailySummaries) {
         for (const entry of raw.represented) {
           if (!entry) continue;
           const idExtra = { sourceEventId: entry.id || null, ...(entry.createdAt ? { createdAt: entry.createdAt } : {}), ...(entry.sessionId ? { sessionId: entry.sessionId } : {}), ...(entry.positionSeconds != null ? { positionSeconds: entry.positionSeconds } : {}), ...(entry.durationSeconds != null ? { durationSeconds: entry.durationSeconds } : {}) };
-          const pickerExtra = entry.pickedBy ? { pickedBy: entry.pickedBy } : {};
+          const pickerExtra = { ...(entry.pickedBy ? { pickedBy: entry.pickedBy } : {}), ...(entry.sourceType ? { sourceType: entry.sourceType } : {}) };
           if (entry.kind === 'snapshot') {
-            push('snapshot', events.length, { eventType: entry.eventType, ...idExtra });
+            push('snapshot', events.length, { eventType: entry.eventType, ...pickerExtra, ...idExtra });
           } else if (entry.kind === 'start') {
             push('start', counters.start++, {
               eventType: 'playback-start',

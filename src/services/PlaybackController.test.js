@@ -45,6 +45,16 @@ function fixture(t, options = {}) {
   return { c: controller, storage };
 }
 
+test('only user picks inherit the queue source when a song has no source', t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs, 0, { sourceType: 'search' });
+  for (const picker of ['dj', 'autoplay', 'radio', 'context']) {
+    assert.equal(c.event('test-event', { ...songs[1], _pickedBy: picker }).sourceType, picker === 'context' ? '' : picker);
+  }
+  assert.equal(c.event('test-event', { ...songs[1], _pickedBy: 'dj', _playbackSourceType: 'dj' }).sourceType, 'dj');
+  assert.equal(c.event('test-event', { ...songs[1], _pickedBy: 'user' }).sourceType, 'search');
+});
+
 test('playback events include persisted source, queue, and rolling session identities', t => {
   let now = 1000;
   const { c, storage } = fixture(t, { now: () => now });
@@ -109,7 +119,7 @@ test('autoplay tags follow the queue item, not the song forever', t => {
   c.setQueueAndPlay(songs, 0, { sourceType: 'search', sourceId: 'q1' });
   const tagged = { ...songs[1], _playbackSourceType: 'autoplay', _playbackSourceId: 'a' };
   assert.equal(c.event('playback-start', tagged).sourceType, 'autoplay');
-  assert.equal(c.event('playback-start', songs[1]).sourceType, 'search');
+  assert.equal(c.event('playback-start', { ...songs[1], _pickedBy: 'user' }).sourceType, 'search');
 });
 
 test('events without a song are dropped except impressions', t => {

@@ -391,7 +391,7 @@ export class PlaybackController {
       eventType, songKey, artist: song?.artist || '', track: song?.track || '', driveFileId: song?.driveFileId || '',
       positionSeconds: this.audio?.currentTime || 0, durationSeconds: this.audio?.duration || 0,
       userInitiated: false, expectedFullPlay: false,
-      sourceType: SOURCE_TYPES.has(song?._playbackSourceType) ? song._playbackSourceType : SOURCE_TYPES.has(this.state.sourceType) ? this.state.sourceType : '',
+      sourceType: SOURCE_TYPES.has(song?._playbackSourceType) ? song._playbackSourceType : ['dj', 'autoplay', 'radio'].includes(song?._pickedBy) ? song._pickedBy : song?._pickedBy === 'user' && SOURCE_TYPES.has(this.state.sourceType) ? this.state.sourceType : '',
       sourceId: song?._playbackSourceId || this.state.sourceId || '', queueId: this.state.queueId, sessionId,
       pickedBy: PICKERS.has(song?._pickedBy) ? song._pickedBy : 'context',
       ...(eventType === 'playback-start' ? { startedBy: this.startedBy || 'user-pick' } : {}),
