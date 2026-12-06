@@ -6,6 +6,7 @@ import { parseDurationSeconds } from './services/downloadPolicy.js';
 import { sanitizeRhythm } from './services/djBeatMath.js';
 import { activeDeletedPlaylistKeys, buildDrivePlaylistSnapshot } from './services/playlistSyncPolicy.js';
 import { formatStorageError, runWithQuotaGuard } from './services/storageQuota.js';
+import { getPlaybackSummaries, newestPlaybackEvents } from './services/playbackRetention.js';
 
 export const db = new Dexie('SisicMusicDB');
 
@@ -238,6 +239,10 @@ db.version(12).stores({
 }).upgrade(async tx => {
   await tx.table('metadata').put({ key: 'schemaVersion', value: 12 });
 });
+
+db.version(13).stores({ playbackSummaries: '[day+songKey], day' });
+
+export const getLocalPlaybackSummaries = () => getPlaybackSummaries(db);
 
 function errorMessage(error) {
   return formatStorageError(error, 'Unknown IndexedDB error.');
@@ -1165,7 +1170,10 @@ export function useLibrarySnapshot() {
   const imports = useLibraryTable('importJobs');
   const embeddingJobs = useLibraryTable('embeddingJobs');
   const outbox = useLibraryTable('syncOutbox');
-  const events = useLibraryTable('playbackEvents');
+  const events = useLiveQuery(async () => {
+    try { return { rows: await newestPlaybackEvents(db.playbackEvents), error: '' }; }
+    catch (error) { return { rows: EMPTY_ROWS, error: `Local library is unavailable: ${errorMessage(error)}` }; }
+  }, []);
   // Sort raw songs only when the songs table changes; playlist/job/embedding writes skip O(N log N) collation.
   const sortedSongsRaw = useMemo(
     () => (songs?.rows?.length
@@ -1202,7 +1210,7 @@ export function useLibrarySnapshot() {
   const importRows = useMemo(() => newestFirst(imports?.rows || EMPTY_ROWS), [imports]);
   const embeddingRows = useMemo(() => newestFirst(embeddingJobs?.rows || EMPTY_ROWS), [embeddingJobs]);
   const outboxRows = useMemo(() => newestFirst(outbox?.rows || EMPTY_ROWS), [outbox]);
-  const eventRows = useMemo(() => [...(events?.rows || EMPTY_ROWS)].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))), [events]);
+  const eventRows = events?.rows || EMPTY_ROWS;
   return useMemo(() => {
     const tables = [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events];
     if (tables.some(table => !table)) return undefined;
@@ -1222,7 +1230,7 @@ export async function getLibrarySnapshot() {
       db.importJobs.toArray(),
       db.embeddingJobs.toArray(),
       db.syncOutbox.toArray(),
-      db.playbackEvents.toArray(),
+      newestPlaybackEvents(db.playbackEvents),
     ]);
 
     const { songs, playlists } = buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows);
@@ -1234,7 +1242,7 @@ export async function getLibrarySnapshot() {
       importJobs: importJobs.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
       embeddingJobs: embeddingJobs.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
       syncOutbox: syncOutbox.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
-      playbackEvents: playbackEvents.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''))),
+      playbackEvents,
       error: '',
     };
   } catch (error) {
