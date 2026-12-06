@@ -95,6 +95,13 @@ import {
   MAX_DOWNLOAD_DURATION_SECONDS,
 } from './services/downloadPolicy.js';
 import { formatStorageError, STORAGE_QUOTA_EVENT } from './services/storageQuota.js';
+import {
+  flushOfflineOutbox,
+  getOfflineStorageSummary,
+  isOffline,
+  setActiveOfflineSong,
+  subscribeOffline,
+} from './services/offlineService.js';
 import { broadcastTabMessage, subscribeStorageKey, subscribeTabMessages } from './services/tabSync.js';
 import { useHashRoute, metadataPath } from './hooks/useHashRoute.js';
 import { ConfirmDialog } from './components/ConfirmDialog.jsx';
@@ -566,6 +573,28 @@ function App() {
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
   const [syncRetryTick, setSyncRetryTick] = useState(0);
   const [hasPendingJobs, setHasPendingJobs] = useState(false);
+  const [offlineStorageSummary, setOfflineStorageSummary] = useState(null);
+  const outboxFlushInFlightRef = useRef(false);
+  const appActiveRef = useRef(true);
+  useEffect(() => {
+    appActiveRef.current = true;
+    return () => { appActiveRef.current = false; };
+  }, []);
+  useEffect(() => {
+    setActiveOfflineSong(player.currentSong);
+  }, [player.currentSong]);
+  useEffect(() => {
+    if (!showStoragePanel) return undefined;
+    let active = true;
+    const refresh = () => {
+      getOfflineStorageSummary().then(summary => {
+        if (active) setOfflineStorageSummary(summary);
+      }).catch(() => {});
+    };
+    refresh();
+    const unsubscribe = subscribeOffline(refresh);
+    return () => { active = false; unsubscribe(); };
+  }, [showStoragePanel]);
   const catalogueLoadStartedRef = useRef(false);
   const fileInputRef = useRef(null);
   const gemmaFileInputRef = useRef(null);
@@ -831,7 +860,7 @@ function App() {
   }, [embeddingJobs]);
 
   useEffect(() => {
-    if (!isAuthenticated) return undefined;
+    if (!isAuthenticated || !isOnline) return undefined;
     const retryTimes = syncOutbox
       .filter(item => (item.status === 'queued' && item.nextAttemptAt) || item.status === 'processing')
       .map(item => item.status === 'processing' ? Number(item.leaseUntil) || Date.now() : Date.parse(item.nextAttemptAt))
@@ -840,7 +869,7 @@ function App() {
     const delay = Math.max(1000, Math.min(...retryTimes) - Date.now());
     const timer = window.setTimeout(() => setSyncRetryTick(value => value + 1), delay);
     return () => window.clearTimeout(timer);
-  }, [isAuthenticated, syncOutbox]);
+  }, [isAuthenticated, isOnline, syncOutbox]);
 
   const onlineRetryIds = useRef(new Set());
   useEffect(() => {
@@ -855,69 +884,42 @@ function App() {
   }, [syncOutbox]);
 
   useEffect(() => {
-    if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveService.isAuthenticated) return undefined;
-    const pending = syncOutbox
-      .filter(item => (item.status === 'queued' && (isSyncRetryReady(item) || onlineRetryIds.current.has(item.opId))) || (item.status === 'processing' && !(Number(item.leaseUntil) > Date.now())))
-      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
-      .slice(0, 3);
-    if (!pending.length) return undefined;
-    let cancelled = false;
-    const flushSyncOutbox = async () => {
-      for (const candidate of pending) {
-        if (cancelled) return;
-        onlineRetryIds.current.delete(candidate.opId);
-        const operation = await claimSyncOutbox(candidate.opId);
-        if (!operation) continue;
-        try {
-          if (operation.entityType === 'playback-event') {
-            await playbackLogSyncer.submit([operation.payload]);
-          } else if (operation.entityType === 'song-metadata') {
-            await driveService.updateSongMetadata(
-              DRIVE_FOLDER_ID,
-              operation.payload.song || { songKey: operation.entityKey },
-              operation.payload.updates || {},
-            );
-          } else if (operation.entityType === 'playlist-index') {
-            const playlistsForDrive = await getPlaylistSnapshotForDrive({ excludePlaylistKeys: [LISTENING_HISTORY_KEY] });
-            await driveService.writePlaylistIndex(DRIVE_FOLDER_ID, playlistsForDrive);
-          } else if (operation.entityType === 'playlist-delete') {
-            const playlistsForDrive = await getPlaylistSnapshotForDrive({
-              excludePlaylistKeys: [LISTENING_HISTORY_KEY, operation.entityKey],
-            });
-            await driveService.writePlaylistIndex(DRIVE_FOLDER_ID, playlistsForDrive);
-          } else {
-            await driveService.mutateJsonIndex(DRIVE_FOLDER_ID, 'sisic-imports.json', 'imports', [], imports => {
-              const byKey = new Map(imports.filter(item => item.entityKey).map(item => [item.entityKey, item]));
-              byKey.set(operation.entityKey, {
-                ...operation.payload,
-                entityKey: operation.entityKey,
-                updatedAt: new Date().toISOString(),
-              });
-              return [...byKey.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-            });
-          }
-          await updateSyncOutbox(operation.opId, { status: 'done', error: '', leaseUntil: 0 }, operation.claimId);
-          if (['song', 'song-metadata'].includes(operation.entityType)) {
-            await updateSongPipelineStatus(operation.entityKey, { syncStatus: 'done' });
-          }
-        } catch (error) {
-          const attempts = Number(operation.attempts || 0) + 1;
-          await updateSyncOutbox(operation.opId, {
-            status: 'queued',
-            attempts,
-            error: errorMessage(error),
-            nextAttemptAt: new Date(Date.now() + syncRetryDelayMs(attempts)).toISOString(),
-            leaseUntil: 0,
-          }, operation.claimId);
-          if (['song', 'song-metadata'].includes(operation.entityType)) {
-            await updateSongPipelineStatus(operation.entityKey, { syncStatus: 'queued' });
-          }
-        }
+    if (!isOnline || !isAuthenticated || !DRIVE_FOLDER_ID || !driveService.isAuthenticated) return undefined;
+    if (outboxFlushInFlightRef.current) return undefined;
+    const hasReady = syncOutbox.some(item => (item.status === 'queued' && (isSyncRetryReady(item) || onlineRetryIds.current.has(item.opId)))
+      || (item.status === 'processing' && !(Number(item.leaseUntil) > Date.now())));
+    if (!hasReady) return undefined;
+
+    outboxFlushInFlightRef.current = true;
+    flushOfflineOutbox({
+      syncOutbox,
+      isOnline,
+      isAuthenticated,
+      driveAuthenticated: driveService.isAuthenticated,
+      driveFolderId: DRIVE_FOLDER_ID,
+      onlineRetryIds: onlineRetryIds.current,
+      isSyncRetryReady,
+      syncRetryDelayMs,
+      claimSyncOutbox,
+      updateSyncOutbox,
+      updateSongPipelineStatus,
+      playbackLogSyncer,
+      driveService,
+      getPlaylistSnapshotForDrive,
+      excludePlaylistKeys: [LISTENING_HISTORY_KEY],
+      errorMessage,
+      isCancelled: () => !appActiveRef.current,
+    }).then(result => {
+      if (appActiveRef.current && result.flushed > 0 && !result.stoppedEarly) {
+        setSyncRetryTick(value => value + 1);
       }
-    };
-    flushSyncOutbox();
-    return () => { cancelled = true; };
-  }, [isAuthenticated, syncOutbox, syncRetryTick, playbackLogSyncer]);
+    }).catch(err => {
+      console.warn('Outbox flush failed:', err);
+    }).finally(() => {
+      outboxFlushInFlightRef.current = false;
+    });
+    return undefined;
+  }, [isAuthenticated, isOnline, syncOutbox, syncRetryTick, playbackLogSyncer]);
 
   const jobBySongKey = useMemo(() => {
     const map = new Map();
@@ -1717,7 +1719,7 @@ function App() {
     }
 
     const resolveMissing = async resolved => {
-      if (DRIVE_FOLDER_ID) {
+      if (DRIVE_FOLDER_ID && driveService.isAuthenticated && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
         const found = await driveService.findSongFile(resolved, DRIVE_FOLDER_ID);
         if (found) {
           if (found.similarity?.confidence === 'medium') {
@@ -1783,8 +1785,9 @@ function App() {
       // Coalesce click/selection verification and keep the metadata request off the transport path.
       if (isVerificationFresh(audioVerificationRef.current, fileId)) return resolved;
       rememberVerification(audioVerificationRef.current, fileId);
-      window.setTimeout(() => {
+      window.setTimeout(async () => {
         if (!knownSong) ensureLocalSong(resolved, resolved.playlistName || '').catch(error => console.warn('Local audio record update failed:', error));
+        if (await isOffline(resolved).catch(() => false)) return;
         driveService.getAudioFileMetadata(fileId).then(async metadata => {
           if (metadata) return;
           audioVerificationRef.current.delete(fileId);
@@ -1905,15 +1908,16 @@ function App() {
     return { panelOpen: memoryPanelOpen, now, memory: buildListeningMemory(canonicalPlaybackEvents, { now }) };
   }, [canonicalPlaybackEvents, memoryPanelOpen]);
   const isBlockedForAppPick = useCallback(key => blockedForAppPick(listeningMemory.memory, key), [listeningMemory]);
+  const hasLocalLibrary = allSongs.length > 0;
   useEffect(() => {
     configurePlayback({
-      enabled: isAuthenticated || isTestSession,
+      enabled: !signedOutExplicitly && (isAuthenticated || isTestSession || hasAuthorizedSession || hasLocalLibrary),
       resolveSong: resolvePlayableSong,
       getRecommendations: handleGetRecommendations,
       getRadioExtension: getActiveRadio,
       isBlockedForAppPick,
     });
-  }, [configurePlayback, handleGetRecommendations, isAuthenticated, isTestSession, resolvePlayableSong, isBlockedForAppPick]);
+  }, [configurePlayback, handleGetRecommendations, hasAuthorizedSession, hasLocalLibrary, isAuthenticated, isTestSession, resolvePlayableSong, isBlockedForAppPick, signedOutExplicitly]);
 
   useAdaptiveDjMode(
     player,
@@ -1971,7 +1975,7 @@ function App() {
       }
       try {
         await recordPlaybackEvent(event);
-        if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveService.isAuthenticated) {
+        if (!isOnline || !isAuthenticated || !DRIVE_FOLDER_ID || !driveService.isAuthenticated) {
           await enqueueSyncOutbox({ entityType: 'playback-event', entityKey: event.id, payload: event });
         } else {
           playbackLogSyncer.add(event);
@@ -1989,7 +1993,7 @@ function App() {
     };
     pending.forEach(syncPlaybackEvent);
     return () => window.clearTimeout(retryTimer);
-  }, [isAuthenticated, playbackEventQueue, playbackLogSyncer, eventRetry]);
+  }, [isAuthenticated, isOnline, playbackEventQueue, playbackLogSyncer, eventRetry]);
 
   useEffect(() => {
     const syncer = playbackLogSyncer;
@@ -3252,7 +3256,15 @@ function App() {
               </button>
             </div>
             <div className="storage-metrics">
-              <div><span title="Indexed audio file sizes">Folder used (indexed)</span><strong>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</strong></div>
+              <div><span>Folder used (indexed)</span><strong>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</strong></div>
+              <div>
+                <span title="Audio cached in this browser for offline listening">Offline cache</span>
+                <strong>
+                  {offlineStorageSummary
+                    ? `${formatBytes(offlineStorageSummary.offlineBytes)} / ${formatBytes(offlineStorageSummary.budget)} (${offlineStorageSummary.songCount})`
+                    : 'Loading…'}
+                </strong>
+              </div>
               <div><span>Account used</span><strong>{(() => {
                 const usageBytes = parseFiniteNumber(driveQuota?.usageBytes);
                 return usageBytes !== null ? formatBytes(usageBytes) : (driveIndexesLoaded ? 'Unknown' : 'Loading…');

@@ -147,22 +147,30 @@ function offlineAudioUrl(fileId) {
   return new URL(`./offline-audio/${encodeURIComponent(fileId)}`, self.location.href).href;
 }
 
+function offlineAudioFileId(url, offlineBase) {
+  if (!url.pathname.startsWith(offlineBase)) return '';
+  const rest = url.pathname.slice(offlineBase.length);
+  if (!rest || rest.includes('/')) return '';
+  try { return decodeURIComponent(rest); } catch { return ''; }
+}
+
 function isHashedAsset(url) {
   const assetsPath = new URL('./assets/', self.location.href).pathname;
   return url.pathname.startsWith(assetsPath) && /-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/.test(url.pathname);
 }
 
 async function cacheShellResponse(cache, response) {
-  if (!response.ok) throw new Error('Unable to fetch app shell.');
+  if (!response.ok || response.status !== 200) throw new Error('Unable to fetch app shell.');
   const html = await response.clone().text();
   const paths = [...html.matchAll(/(?:src|href)=["']([^"']+)["']/gi)].map(match => match[1]);
   await Promise.all(paths.map(async path => {
-    const url = new URL(path, indexUrl());
+    let url;
+    try { url = new URL(path, indexUrl()); } catch { return; }
     if (url.origin !== self.location.origin || !isHashedAsset(url)) return;
     const existing = await cache.match(url.href);
     if (existing) return;
     const asset = await fetch(url.href);
-    if (!asset.ok) throw new Error('Unable to fetch app shell asset.');
+    if (!asset.ok || asset.status !== 200) throw new Error('Unable to fetch app shell asset.');
     await cache.put(url.href, asset);
   }));
   // Publish the new HTML only once every referenced asset is available.
@@ -184,9 +192,13 @@ self.addEventListener('install', event => {
         let hash = 2166136261;
         for (const char of html) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
         const nextShellName = `${SHELL_PREFIX}${(hash >>> 0).toString(16)}`;
-        await cacheShellResponse(await caches.open(nextShellName), response);
-        await cache.put(shellMarker(), new Response(nextShellName));
-        activeShellName = nextShellName;
+        try {
+          await cacheShellResponse(await caches.open(nextShellName), response);
+          await cache.put(shellMarker(), new Response(nextShellName));
+          activeShellName = nextShellName;
+        } catch {
+          if (nextShellName !== activeShellName) await caches.delete(nextShellName).catch(() => {});
+        }
       }
     } catch {
       // Best-effort offline shell precache.
@@ -267,8 +279,10 @@ self.addEventListener('fetch', event => {
   }
   const offlineBase = new URL('./offline-audio/', self.location.href).pathname;
   if (url.pathname.startsWith(offlineBase)) {
-    const fileId = streamFileId(new URL(url.href.replace(offlineBase, new URL('./stream/', self.location.href).pathname)));
-    if (fileId) event.respondWith(serveOfflineAudio(fileId, event.request));
+    const fileId = offlineAudioFileId(url, offlineBase);
+    event.respondWith(fileId
+      ? serveOfflineAudio(fileId, event.request)
+      : Promise.resolve(new Response('Offline copy not found.', { status: 404, headers: { 'Cache-Control': 'no-store' } })));
     return;
   }
   if (event.request.method !== 'GET') return;
@@ -285,7 +299,8 @@ self.addEventListener('fetch', event => {
 function shellResponse() {
   const cachePromise = shellCache();
   const update = cachePromise.then(cache => fetch(indexUrl(), { cache: 'no-cache' }).then(async response => {
-    if (response.ok) await cacheShellResponse(cache, response.clone());
+    if (!response.ok || response.status !== 200) return null;
+    await cacheShellResponse(cache, response.clone()).catch(() => {});
     return response;
   }).catch(() => null));
   const response = cachePromise.then(async cache => {
@@ -300,25 +315,68 @@ async function assetResponse(request) {
   const cached = await cache.match(request);
   if (cached) return cached;
   const response = await fetch(request);
-  if (response.ok) await cache.put(request, response.clone());
+  if (response.ok && response.status === 200) {
+    await cache.put(request, response.clone()).catch(() => {});
+  }
   return response;
 }
 
 async function serveOfflineAudio(fileId, request) {
+  const method = String(request?.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    return new Response('Method not allowed.', {
+      status: 405,
+      headers: { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' },
+    });
+  }
   const cache = await caches.open(AUDIO_CACHE);
-  const cached = await cache.match(offlineAudioUrl(fileId));
-  if (!cached) return new Response('Offline copy not found.', { status: 404 });
+  const url = offlineAudioUrl(fileId);
+  const cached = await cache.match(url);
+  if (!cached || !cached.ok || cached.status !== 200) {
+    if (cached) await cache.delete?.(url).catch(() => {});
+    return new Response('Offline copy not found.', { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
+  const cachedType = cached.headers.get('Content-Type') || '';
+  if (cachedType && !cachedType.toLowerCase().startsWith('audio/')) {
+    await cache.delete?.(url).catch(() => {});
+    return new Response('Offline copy is invalid.', { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
   const blob = await cached.blob();
-  const rangeHeader = request.headers.get('Range');
-  const range = requestedRange(rangeHeader, blob.size);
-  if (!range) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${blob.size}` } });
+  const declaredLength = cached.headers.get('Content-Length');
+  const hasDeclaredLength = declaredLength !== null && declaredLength.trim() !== '';
+  const expectedSize = hasDeclaredLength ? Number(declaredLength) : NaN;
+  if (blob.size <= 0 || (hasDeclaredLength && (!Number.isFinite(expectedSize) || expectedSize <= 0 || blob.size !== expectedSize))) {
+    await cache.delete?.(url).catch(() => {});
+    return new Response('Offline copy is incomplete.', { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
+  const rawRange = request.headers.get('Range');
+  const trimmedRange = typeof rawRange === 'string' ? rawRange.trim() : '';
+  const isByteRange = /^bytes=/i.test(trimmedRange);
+  const range = isByteRange ? requestedRange(trimmedRange, blob.size) : { start: 0, end: blob.size - 1 };
+  if (!range) {
+    return new Response(null, {
+      status: 416,
+      statusText: 'Range Not Satisfiable',
+      headers: {
+        'Accept-Ranges': 'bytes',
+        'Content-Range': `bytes */${blob.size}`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
   const headers = new Headers({
-    'Content-Type': cached.headers.get('Content-Type') || blob.type || 'audio/mpeg',
+    'Content-Type': cachedType || blob.type || 'audio/mpeg',
     'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-store',
     'Content-Length': String(range.end - range.start + 1),
   });
-  if (rangeHeader) headers.set('Content-Range', partialContentRange(range.start, range.end, blob.size));
-  return new Response(blob.slice(range.start, range.end + 1), { status: rangeHeader ? 206 : 200, headers });
+  if (isByteRange) headers.set('Content-Range', partialContentRange(range.start, range.end, blob.size));
+  const body = method === 'HEAD' ? null : (isByteRange ? blob.slice(range.start, range.end + 1) : blob);
+  return new Response(body, {
+    status: isByteRange ? 206 : 200,
+    statusText: isByteRange ? 'Partial Content' : 'OK',
+    headers,
+  });
 }
 
 function partialContentRange(start, end, totalSize) {
@@ -475,8 +533,9 @@ async function getFileMetadata(fileId, signal) {
 }
 
 function requestedRange(rangeHeader, fileSize) {
+  if (!Number.isSafeInteger(fileSize) || fileSize <= 0) return null;
   if (!rangeHeader) return { start: 0, end: fileSize - 1 };
-  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  const match = /^bytes=\s*(\d*)-(\d*)$/i.exec(rangeHeader.trim());
   if (!match || (!match[1] && !match[2])) return null;
   if (match[1] === '') {
     const suffix = Number(match[2]);

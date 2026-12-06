@@ -6,7 +6,19 @@ import { FolderOpen, ListMinus, LoaderCircle } from 'lucide-react';
 import { statusDetails } from './componentUtils.jsx';
 import { TileFaceArtwork } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
-import { isOffline, saveOffline, removeOffline, subscribeOffline } from '../services/offlineService.js';
+import {
+  getOfflineState,
+  isOffline,
+  offlineStatusDetails,
+  removeOffline,
+  retryOffline,
+  saveOffline,
+  subscribeOffline,
+} from '../services/offlineService.js';
+
+function sameOfflineState(a, b) {
+  return a.status === b.status && a.loaded === b.loaded && a.total === b.total && a.progress === b.progress && a.bytes === b.bytes && a.error === b.error;
+}
 import '../song-tiles.css';
 import nextGlyph from '../assets/song-tile/next-arrow.svg';
 import playGlyph from '../assets/song-tile/play-arrow.svg';
@@ -170,8 +182,7 @@ function SongCardMenu({
   onDeleteReady,
   isLiked,
   isDownloading,
-  offline,
-  offlineBusy,
+  offlineUi,
   onToggleOffline,
 }) {
   const positionFrameRef = useRef(null);
@@ -234,7 +245,7 @@ function SongCardMenu({
       slot: 'playlist-remove',
     },
     onPrepare && { label: song.driveFileId ? 'Ready to stream' : 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
-    song.driveFileId && !song.isDeleted && { label: offlineBusy ? 'Saving…' : offline ? 'Remove offline' : 'Save offline', glyph: downloadIcon, action: onToggleOffline, disabled: offlineBusy, busy: offlineBusy, slot: 'offline' },
+    song.driveFileId && !song.isDeleted && { label: offlineUi.actionLabel, glyph: downloadIcon, action: onToggleOffline, disabled: offlineUi.busy, busy: offlineUi.busy, danger: offlineUi.failed, slot: 'offline' },
     onMarkDuplicate && !onRestoreDuplicate && { label: 'Duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
     onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
     onReview && { label: 'Review', glyph: reviewIcon, action: onReview, slot: 'review' },
@@ -312,35 +323,45 @@ export const SongCard = memo(function SongCard({
   isDownloading,
 }) {
   const playSong = selected => onPlay(selected, getSongList ? getSongList() : songList, { isSearch, sourceType, sourceId, searchText });
-  const [offline, setOffline] = useState(false);
-  const [offlineBusy, setOfflineBusy] = useState(false);
-  const [offlineError, setOfflineError] = useState('');
+  const [offlineState, setOfflineState] = useState(() => getOfflineState(song));
   useEffect(() => {
     let active = true;
-    const refresh = () => { isOffline(song).then(value => { if (active) setOffline(value); }).catch(() => {}); };
+    const apply = () => {
+      const next = getOfflineState(song);
+      if (active) setOfflineState(prev => (sameOfflineState(prev, next) ? prev : next));
+      return next;
+    };
+    const refresh = () => {
+      const next = apply();
+      if (next.status === 'idle' && song?.driveFileId) {
+        isOffline(song).then(() => { if (active) apply(); }).catch(() => {});
+      }
+    };
     refresh();
-    const unsubscribe = subscribeOffline(refresh);
+    const unsubscribe = subscribeOffline(changedFileId => {
+      if (changedFileId && changedFileId !== song?.driveFileId) return;
+      refresh();
+    });
     return () => { active = false; unsubscribe(); };
   }, [song]);
   const toggleOffline = async () => {
-    setOfflineBusy(true);
-    setOfflineError('');
     try {
-      await (offline ? removeOffline(song) : saveOffline(song));
-    } catch (error) {
-      setOfflineError(error?.message || 'Could not update offline storage.');
-    } finally {
-      setOfflineBusy(false);
+      if (offlineState.status === 'saved') await removeOffline(song);
+      else if (offlineState.status === 'failed') await retryOffline(song);
+      else await saveOffline(song);
+    } catch {
+      // Failure state is tracked in offlineService and rendered via subscription.
     }
   };
+  const offlineUi = offlineStatusDetails(offlineState);
   const status = statusDetails(song);
   const statusText = [
-    offlineError || (offline ? 'Available offline' : ''),
+    offlineUi.badgeText,
     status.label,
     song.syncStatus && song.syncStatus !== 'done' ? `Sync ${song.syncStatus}` : '',
     song.embeddingStatus && song.embeddingStatus !== 'done' ? `Embedding ${song.embeddingStatus}` : '',
   ].filter(Boolean).join(' · ');
-  const statusTitle = offlineError || song.downloadJob?.lastError || statusText;
+  const statusTitle = offlineUi.badgeTitle || song.downloadJob?.lastError || statusText;
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuMounted, setMenuMounted] = useState(false);
   const [menuPhase, setMenuPhase] = useState('opening');
@@ -575,8 +596,7 @@ export const SongCard = memo(function SongCard({
           onDeleteReady={onDeleteReady}
           isLiked={isLiked}
           isDownloading={isDownloading}
-          offline={offline}
-          offlineBusy={offlineBusy}
+          offlineUi={offlineUi}
           onToggleOffline={toggleOffline}
         />
       )}

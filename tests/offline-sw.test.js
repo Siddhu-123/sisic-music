@@ -14,6 +14,7 @@ function setup() {
       return {
         async match(value) { return store.get(key(value))?.clone(); },
         async put(value, response) { store.set(key(value), response.clone()); },
+        async delete(value) { return store.delete(key(value)); },
         async add(value) { store.set(key(value), new Response('offline fallback')); },
       };
     },
@@ -34,26 +35,98 @@ function setup() {
   return { context, caches, listeners };
 }
 
-test('offline audio serves full content, byte ranges and unsatisfiable ranges', async () => {
+test('offline audio serves full content, byte ranges, suffix ranges, HEAD, and unsatisfiable ranges', async () => {
   const { context, caches } = setup();
   const cache = await caches.open('sisic-offline-audio-v1');
-  await cache.put('https://example.test/app/offline-audio/abc', new Response('0123456789', { headers: { 'Content-Type': 'audio/mpeg' } }));
+  await cache.put('https://example.test/app/offline-audio/abc', new Response('0123456789', {
+    headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': '10' },
+  }));
+
   context.req = new Request('https://example.test/app/offline-audio/abc', { headers: { Range: 'bytes=2-5' } });
   let response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
   assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Accept-Ranges'), 'bytes');
   assert.equal(response.headers.get('Content-Range'), 'bytes 2-5/10');
+  assert.equal(response.headers.get('Content-Length'), '4');
   assert.equal(await response.text(), '2345');
+
   context.req = new Request('https://example.test/app/offline-audio/abc', { headers: { Range: 'bytes=-3' } });
   response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), 'bytes 7-9/10');
+  assert.equal(response.headers.get('Content-Length'), '3');
   assert.equal(await response.text(), '789');
+
+  // Suffix larger than file size clamps to byte 0.
+  context.req = new Request('https://example.test/app/offline-audio/abc', { headers: { Range: 'bytes=-999' } });
+  response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), 'bytes 0-9/10');
+  assert.equal(response.headers.get('Content-Length'), '10');
+  assert.equal(await response.text(), '0123456789');
+
+  // Open-ended byte range serves from start to EOF as 206.
+  context.req = new Request('https://example.test/app/offline-audio/abc', { headers: { Range: 'bytes=0-' } });
+  response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), 'bytes 0-9/10');
+  assert.equal(await response.text(), '0123456789');
+
+  // HEAD request returns headers with empty body.
+  context.req = new Request('https://example.test/app/offline-audio/abc', { method: 'HEAD', headers: { Range: 'bytes=2-5' } });
+  response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), 'bytes 2-5/10');
+  assert.equal(response.headers.get('Content-Length'), '4');
+  assert.equal(await response.text(), '');
+
+  // Unsupported method returns 405.
+  context.req = new Request('https://example.test/app/offline-audio/abc', { method: 'POST' });
+  response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
+  assert.equal(response.status, 405);
+  assert.equal(response.headers.get('Allow'), 'GET, HEAD');
+
+  // Unsatisfiable ranges return 416 with total size.
   context.req = new Request('https://example.test/app/offline-audio/abc', { headers: { Range: 'bytes=20-' } });
   response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
   assert.equal(response.status, 416);
   assert.equal(response.headers.get('Content-Range'), 'bytes */10');
+
+  // Full request without Range returns 200.
   context.req = new Request('https://example.test/app/offline-audio/abc');
   response = await vm.runInContext("serveOfflineAudio('abc', req)", context);
   assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Accept-Ranges'), 'bytes');
   assert.equal(await response.text(), '0123456789');
+});
+
+test('offline audio rejects and cleans up incomplete or non-audio cached entries and malformed routes', async () => {
+  const { context, caches, listeners } = setup();
+  const cache = await caches.open('sisic-offline-audio-v1');
+
+  await cache.put('https://example.test/app/offline-audio/partial', new Response('0123', {
+    headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': '10' },
+  }));
+  context.req = new Request('https://example.test/app/offline-audio/partial');
+  let response = await vm.runInContext("serveOfflineAudio('partial', req)", context);
+  assert.equal(response.status, 404);
+  assert.equal(await cache.match('https://example.test/app/offline-audio/partial'), undefined);
+
+  await cache.put('https://example.test/app/offline-audio/html', new Response('<html>bad</html>', {
+    headers: { 'Content-Type': 'text/html' },
+  }));
+  context.req = new Request('https://example.test/app/offline-audio/html');
+  response = await vm.runInContext("serveOfflineAudio('html', req)", context);
+  assert.equal(response.status, 404);
+  assert.equal(await cache.match('https://example.test/app/offline-audio/html'), undefined);
+
+  // Malformed offline-audio route is answered locally with 404 instead of hitting network.
+  let responded;
+  listeners.fetch({
+    request: new Request('https://example.test/app/offline-audio/'),
+    respondWith(p) { responded = p; },
+  });
+  assert.equal((await responded).status, 404);
 });
 
 test('shell uses stale index, updates in background, and serves hashed assets cache first', async () => {

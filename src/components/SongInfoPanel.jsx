@@ -6,7 +6,22 @@ import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { statusDetails } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { clockLabel } from '../services/memoryView.js';
-import { isOffline, saveOffline, removeOffline, subscribeOffline } from '../services/offlineService.js';
+import {
+  cancelOffline,
+  formatOfflineBytes,
+  getOfflineState,
+  getOfflineStorageSummary,
+  isOffline,
+  offlineStatusDetails,
+  removeOffline,
+  retryOffline,
+  saveOffline,
+  subscribeOffline,
+} from '../services/offlineService.js';
+
+function sameOfflineState(a, b) {
+  return a.status === b.status && a.loaded === b.loaded && a.total === b.total && a.progress === b.progress && a.bytes === b.bytes && a.error === b.error;
+}
 import '../memory-ui.css';
 
 export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null }) {
@@ -20,25 +35,44 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
   })();
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [offline, setOffline] = useState(false);
-  const [offlineBusy, setOfflineBusy] = useState(false);
-  const [offlineError, setOfflineError] = useState('');
+  const [offlineState, setOfflineState] = useState(() => getOfflineState(song));
+  const [offlineSummary, setOfflineSummary] = useState(null);
   useEffect(() => {
     let active = true;
-    const refresh = () => { isOffline(song).then(value => { if (active) setOffline(value); }).catch(() => {}); };
-    refresh();
+    const apply = () => {
+      const next = getOfflineState(song);
+      if (active) setOfflineState(prev => (sameOfflineState(prev, next) ? prev : next));
+      return next;
+    };
+    const refreshSummary = () => {
+      if (!song?.driveFileId || song?.isDeleted) return;
+      getOfflineStorageSummary().then(summary => {
+        if (active) setOfflineSummary(summary);
+      }).catch(() => {});
+    };
+    const refresh = (changedFileId = '') => {
+      if (!changedFileId || changedFileId === song?.driveFileId) {
+        const next = apply();
+        if (next.status === 'idle' && song?.driveFileId) {
+          isOffline(song).then(() => { if (active) apply(); }).catch(() => {});
+        }
+        if (next.status !== 'saving') refreshSummary();
+      } else {
+        refreshSummary();
+      }
+    };
+    refresh('');
     const unsubscribe = subscribeOffline(refresh);
     return () => { active = false; unsubscribe(); };
   }, [song]);
+  const offlineUi = offlineStatusDetails(offlineState);
   const toggleOffline = async () => {
-    setOfflineBusy(true);
-    setOfflineError('');
     try {
-      await (offline ? removeOffline(song) : saveOffline(song));
-    } catch (error) {
-      setOfflineError(error?.message || 'Could not update offline storage.');
-    } finally {
-      setOfflineBusy(false);
+      if (offlineState.status === 'saved') await removeOffline(song);
+      else if (offlineState.status === 'failed') await retryOffline(song);
+      else await saveOffline(song);
+    } catch {
+      // Failure state is tracked in offlineService and rendered via subscription.
     }
   };
   const [form, setForm] = useState(() => ({
@@ -99,9 +133,26 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
           />
           <div>
             <strong>{status.label}</strong>
-            {offline && <span className="tile-face__status">Available offline</span>}
+            {offlineUi.badgeText && (
+              <span className="tile-face__status" title={offlineUi.badgeTitle}>
+                {offlineState.status === 'saving'
+                  ? (offlineState.total
+                    ? `Saving offline ${offlineState.progress ?? 0}% (${formatOfflineBytes(offlineState.loaded)} / ${formatOfflineBytes(offlineState.total)})`
+                    : 'Saving offline…')
+                  : offlineState.status === 'saved' && offlineState.bytes > 0
+                    ? `Available offline · ${formatOfflineBytes(offlineState.bytes)}`
+                    : offlineUi.badgeText}
+              </span>
+            )}
             <span>{song.filename || song.driveFileId || 'No Drive file linked yet'}</span>
             <span>{song.album ? <a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a> : 'Album not available'}</span>
+            {offlineSummary && song.driveFileId && !song.isDeleted && (
+              <span>
+                Offline storage: {formatOfflineBytes(offlineSummary.offlineBytes)}
+                {offlineSummary.budget > 0 ? ` / ${formatOfflineBytes(offlineSummary.budget)}` : ''}
+                {` (${offlineSummary.songCount} ${offlineSummary.songCount === 1 ? 'track' : 'tracks'})`}
+              </span>
+            )}
             {resting && <span className="song-resting-note">{resting}</span>}
           </div>
         </div>
@@ -113,14 +164,23 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
           <button type="button" className="panel-action-btn" onClick={() => onAddToPlaylist?.(song)}><Plus size={16} /> Playlist</button>
           {onToggleLike && <button type="button" className="panel-action-btn" aria-pressed={isLiked} onClick={() => onToggleLike(song)}><Heart size={16} /> {isLiked ? 'Unlike' : 'Like'}</button>}
           {onMoreLikeThis && <button type="button" className="panel-action-btn" onClick={() => onMoreLikeThis(song)}><Sparkles size={16} /> Similar songs</button>}
-          {song.driveFileId && !song.isDeleted && <button type="button" className="panel-action-btn" onClick={toggleOffline} disabled={offlineBusy}><Download size={16} /> {offlineBusy ? 'Saving…' : offline ? 'Remove offline' : 'Save offline'}</button>}
+          {song.driveFileId && !song.isDeleted && (
+            <button type="button" className="panel-action-btn" onClick={toggleOffline} disabled={offlineUi.busy} title={offlineUi.badgeTitle || undefined}>
+              <Download size={16} /> {offlineUi.actionLabel}
+            </button>
+          )}
+          {song.driveFileId && !song.isDeleted && offlineState.status === 'saving' && (
+            <button type="button" className="panel-action-btn" onClick={() => cancelOffline(song)}>
+              <X size={16} /> Cancel offline
+            </button>
+          )}
           {(!song.driveFileId || song.isDeleted) && <button type="button" className="panel-action-btn" onClick={() => onPrepare?.(song)} disabled={isDownloading}><Download size={16} /> Prepare on Drive</button>}
           <button type="button" className="panel-action-btn" onClick={() => onReview?.(song)}><RefreshCw size={16} /> Suggest source</button>
           {onMarkDuplicate && <button type="button" className="panel-action-btn panel-action-btn--danger" onClick={() => onMarkDuplicate(song)}><Copy size={16} /> Mark duplicate</button>}
           {onRestoreDuplicate && <button type="button" className="panel-action-btn" onClick={() => onRestoreDuplicate(song)}><FolderOpen size={16} /> Restore to Ready</button>}
           {onDelete && song.driveFileId && <button type="button" className="panel-action-btn panel-action-btn--danger" onClick={() => onDelete(song)}><Trash2 size={16} /> Delete</button>}
         </div>
-        {offlineError && <p role="alert">{offlineError}</p>}
+        {offlineState.status === 'failed' && offlineState.error && <p role="alert">{offlineState.error}</p>}
 
         {editing ? (
           <div className="song-info-panel__edit-form song-info-panel__field">
