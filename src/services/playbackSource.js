@@ -3,6 +3,21 @@ import { getDriveAppBaseUrl, getDriveStreamWorkerUrl, isAudioStreamResponse, isD
 import { isAgentTestSessionActive } from './agentTestAuth.js';
 import { createSynthWavUrl } from './testLibrarySeed.js';
 
+export function isRealListen({ playedSeconds, duration }, seconds, fraction) {
+  return duration > 0 && Number.isFinite(playedSeconds)
+    && playedSeconds >= Math.min(seconds, duration * fraction);
+}
+
+export function rememberVerification(cache, key, now = Date.now(), limit = 500) {
+  cache.delete(key);
+  cache.set(key, now);
+  while (cache.size > limit) cache.delete(cache.keys().next().value);
+}
+
+export function isVerificationFresh(cache, key, now = Date.now(), ttl = 30 * 60 * 1000) {
+  return cache.has(key) && now - cache.get(key) < ttl;
+}
+
 const STREAM_WORKER_READY_TIMEOUT_MS = 5000;
 const STREAM_TOKEN_READY_TIMEOUT_MS = 2500;
 async function waitForStreamWorker(signal) {
@@ -123,7 +138,11 @@ export async function resolvePlaybackUrl(song, signal) {
     await driveService.refreshTokenSilently?.().catch(() => false);
     signal?.throwIfAborted();
   }
-  if (!driveService.isAuthenticated) throw Object.assign(new Error('Reconnect Google Drive to continue streaming.'), { name: 'AuthenticationError' });
+  if (!driveService.isAuthenticated) {
+    const error = Object.assign(new Error('Reconnect Google Drive to continue streaming.'), { name: 'AuthenticationError' });
+    driveService.requireAuthentication(error);
+    throw error;
+  }
   const worker = await waitForStreamWorker(signal);
   signal?.throwIfAborted();
   if (!worker) throw new Error('Drive streaming is not ready. Reload the app once, then try again.');

@@ -332,7 +332,7 @@ function normalizeDuplicateEntry(songInput = {}, extra = {}) {
 
 /** Option H keeps Google tokens out of browser storage entirely. */
 function canPersistAccessToken() {
-  return !isSameOriginAuthAvailable();
+  return false;
 }
 
 function clearSessionAccessToken() {

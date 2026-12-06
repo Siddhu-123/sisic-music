@@ -23,6 +23,7 @@ import {
   upsertSongToDb,
 } from './db.js';
 import { driveService } from './services/GoogleDriveService.js';
+import { isRealListen, isVerificationFresh, rememberVerification } from './services/playbackSource.js';
 import { createCountedPlaybackSet, createPlaybackLogSyncer, dropShadowedSynthetic } from './services/playbackLogSync.js';
 import { useAudioPlayer } from './hooks/useAudioPlayer.js';
 import { useAuth, DRIVE_FOLDER_ID } from './hooks/useAuth.js';
@@ -109,7 +110,8 @@ const QueuePanel = lazyWithRetry(() => import('./components/QueuePanel.jsx'), 'Q
 const ConstellationView = lazyWithRetry(() => import('./components/views/ConstellationView.jsx'), 'ConstellationView');
 const EqualizerModal = lazyWithRetry(() => import('./components/EqualizerModal.jsx'), 'EqualizerModal');
 const RecommendationsModal = lazyWithRetry(() => import('./components/RecommendationsModal.jsx'), 'RecommendationsModal');
-const TasteProfileModal = lazyWithRetry(() => import('./components/TasteProfileModal.jsx'), 'TasteProfileModal');
+const loadTasteProfile = () => import('./components/TasteProfileModal.jsx');
+const TasteProfileModal = lazyWithRetry(loadTasteProfile, 'TasteProfileModal');
 
 const VIEWS = { HOME: 'home', EXPLORE: 'explore', LIBRARY: 'library', DUPLICATES: 'duplicates', DOWNLOADS: 'downloads', CONSTELLATION: 'constellation' };
 const EMPTY_LIBRARY = { songs: [], playlists: [], downloadJobs: [], importJobs: [], embeddingJobs: [], syncOutbox: [], playbackEvents: [], error: '' };
@@ -521,7 +523,13 @@ function App() {
   const [catalogue, setCatalogue] = useState([]);
   const [catalogueLoading, setCatalogueLoading] = useState(false);
   const [driveIndexSongs, setDriveIndexSongs] = useState([]);
+  useEffect(() => scheduleIdleWork(() => { loadTasteProfile().catch(() => {}); }, 2500), []);
   const [driveIndexesLoaded, setDriveIndexesLoaded] = useState(false);
+  const [driveIndexError, setDriveIndexError] = useState('');
+  const [driveJobError, setDriveJobError] = useState('');
+  const driveLoadError = driveIndexError || driveJobError;
+  const [driveRetry, setDriveRetry] = useState(0);
+  const vectorSyncRef = useRef(null);
   const [driveDeletedSongs, setDriveDeletedSongs] = useState([]);
   const [driveDuplicateSongs, setDriveDuplicateSongs] = useState([]);
   const [drivePlaybackEvents, setDrivePlaybackEvents] = useState([]);
@@ -617,14 +625,14 @@ function App() {
   const songClickRequestRef = useRef(0);
   const countedPlaybackRef = useRef(null);
   if (!countedPlaybackRef.current) {
-    countedPlaybackRef.current = createCountedPlaybackSet({
-      getSessionId: () => player.getPlaybackSnapshot().sessionId,
-      getListenSeconds: () => {
-        const { progress, duration } = player.progressStore.getSnapshot();
-        return progress / 100 * duration;
-      },
-    });
+    // Song keys already counted in this playback session; survives reloads (song keys only).
+    countedPlaybackRef.current = createCountedPlaybackSet({ getSessionId: () => player.getPlaybackSnapshot().sessionId });
   }
+  const lastListenInstanceRef = useRef({ songKey: '', id: -1 });
+  const eventWritesRef = useRef(new Set());
+  const pendingEventsRef = useRef(new Map());
+  const enrichedEventsRef = useRef(new Map());
+  const [eventRetry, setEventRetry] = useState(0);
   const playbackSessionRef = useRef({ id: '', lastTimestamp: 0, sequence: 0 });
   const processedPlaybackEventIdsRef = useRef(new Set());
   const autoQueuedSongKeysRef = useRef(new Set());
@@ -1264,8 +1272,9 @@ function App() {
         setDriveIndexSongs(prev => selectCanonicalDriveSongs(prev, refreshedSongs.songs, { isDev: import.meta.env.DEV }));
       }
       setHasPendingJobs(pending);
+      setDriveJobError('');
     } catch (error) {
-      console.error('Failed to refresh Drive jobs:', error);
+      setDriveJobError(`Drive jobs could not be refreshed: ${errorMessage(error)}`);
     }
   }, [isAuthenticated]);
 
@@ -1277,18 +1286,19 @@ function App() {
       try {
         const result = await driveService.loadDriveIndexes(DRIVE_FOLDER_ID);
         if (cancelled) return;
+        await syncDownloadJobsToDb(result.jobs || [], { replaceSnapshot: true });
+        await syncPlaylistIndexToDb(result.playlists || []);
+        if (cancelled) return;
         setDriveIndexSongs(prev => selectCanonicalDriveSongs(prev, result.songs, { isDev: import.meta.env.DEV }));
         setDriveDeletedSongs(result.deleted || []);
         setDriveDuplicateSongs(result.duplicates || []);
         setDrivePlaybackEvents(result.playbackEventsWithSummaries || result.playbackEvents || []);
         setDriveQuota(result.quota || null);
-        await syncDownloadJobsToDb(result.jobs || [], { replaceSnapshot: true });
-        await syncPlaylistIndexToDb(result.playlists || []);
         setHasPendingJobs((result.jobs || []).some(job => job.status === 'queued' || job.status === 'downloading'));
+        setDriveIndexesLoaded(true);
+        setDriveIndexError('');
       } catch (error) {
-        console.error('Drive index load failed:', error);
-      } finally {
-        if (!cancelled) setDriveIndexesLoaded(true);
+        if (!cancelled) setDriveIndexError(`Drive indexes could not be loaded: ${errorMessage(error)}`);
       }
     };
 
@@ -1297,15 +1307,14 @@ function App() {
       cancelled = true;
       cancel();
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, driveRetry]);
 
   useEffect(() => {
     if (!isAuthenticated || !DRIVE_FOLDER_ID || !libraryLoaded || !driveIndexesLoaded) return undefined;
     let cancelled = false;
-    let syncing = false;
     const syncVectors = async () => {
-      if (syncing || !driveService.isAuthenticated) return;
-      syncing = true;
+      if (vectorSyncRef.current || !driveService.isAuthenticated) return vectorSyncRef.current;
+      const run = (async () => {
       try {
         const result = await syncFusionVectorsFromDrive({
           driveService,
@@ -1319,8 +1328,11 @@ function App() {
       } catch (error) {
         if (!cancelled) console.warn('Drive fusion vector sync failed:', error);
       } finally {
-        syncing = false;
+        vectorSyncRef.current = null;
       }
+      })();
+      vectorSyncRef.current = run;
+      return run;
     };
     const cancel = scheduleIdleWork(syncVectors, 2500);
     const interval = window.setInterval(syncVectors, 30 * 60 * 1000);
@@ -1329,7 +1341,7 @@ function App() {
       cancel();
       window.clearInterval(interval);
     };
-  }, [driveIndexSongs, driveIndexesLoaded, isAuthenticated, libraryLoaded, reloadGemmaVectors]);
+  }, [driveIndexesLoaded, isAuthenticated, libraryLoaded, reloadGemmaVectors]);
 
   useEffect(() => {
     if (!isAuthenticated || !hasPendingJobs) return undefined;
@@ -1675,6 +1687,13 @@ function App() {
   }, [allSongsByKey, jobBySongKey]);
 
   const audioVerificationRef = useRef(new Map());
+  useEffect(() => {
+    const invalidate = event => {
+      if (event.data?.type === 'SISIC_DRIVE_FILE_FAILURE') audioVerificationRef.current.delete(event.data.fileId);
+    };
+    navigator.serviceWorker?.addEventListener('message', invalidate);
+    return () => navigator.serviceWorker?.removeEventListener('message', invalidate);
+  }, []);
   const resolvePlayableSong = useCallback(async (song, { queueIfMissing = true, showToast = false } = {}) => {
     const knownSong = allSongsByKey.get(getSongKey(song));
     const localSong = song.driveFileId ? { ...knownSong, ...song } : await ensureLocalSong(song, song.playlistName || '');
@@ -1749,18 +1768,19 @@ function App() {
         return resolved;
       }
       // Coalesce click/selection verification and keep the metadata request off the transport path.
-      if (Date.now() - (audioVerificationRef.current.get(fileId) || 0) < 60000) return resolved;
-      audioVerificationRef.current.set(fileId, Date.now());
+      if (isVerificationFresh(audioVerificationRef.current, fileId)) return resolved;
+      rememberVerification(audioVerificationRef.current, fileId);
       window.setTimeout(() => {
         if (!knownSong) ensureLocalSong(resolved, resolved.playlistName || '').catch(error => console.warn('Local audio record update failed:', error));
         driveService.getAudioFileMetadata(fileId).then(async metadata => {
           if (metadata) return;
+          audioVerificationRef.current.delete(fileId);
           const current = await db.songs.where('songKey').equals(resolved.songKey).first();
           if (current?.driveFileId && current.driveFileId !== fileId) return;
           if (current?.driveFileId === fileId) await clearSongPlayable(resolved.songKey);
           setDriveIndexSongs(previous => previous.filter(item => item.songKey !== resolved.songKey || item.driveFileId !== fileId));
           await resolveMissing({ ...resolved, driveFileId: null });
-        }).catch(error => console.warn('Background audio verification failed:', error));
+        }).catch(error => { audioVerificationRef.current.delete(fileId); console.warn('Background audio verification failed:', error); });
       }, 0);
       return resolved;
     }
@@ -1896,16 +1916,18 @@ function App() {
   const { progressStore, getPlaybackSnapshot } = player;
   useEffect(() => {
     const countListen = () => {
-      const { progress, duration } = progressStore.getSnapshot();
+      const { playedSeconds, duration, listenInstanceId } = progressStore.getSnapshot();
       const { currentSongKey, isPlaying } = getPlaybackSnapshot();
       if (!currentSongKey || !isPlaying || !(duration > 0)) return;
-      const listened = progress / 100 * duration;
       const counted = countedPlaybackRef.current;
-      if (counted.has(currentSongKey)) {
-        if (listened < 2) counted.delete(currentSongKey);
-        return;
+      // A new play of a song (replay, repeat-one, picked again) may count again; the first play
+      // seen after a reload is usually the resumed one, which the saved session set already covers.
+      const seen = lastListenInstanceRef.current;
+      if (seen.songKey !== currentSongKey || seen.id !== listenInstanceId) {
+        if (seen.songKey) counted.delete(currentSongKey);
+        lastListenInstanceRef.current = { songKey: currentSongKey, id: listenInstanceId };
       }
-      if (listened < Math.min(REAL_LISTEN_SECONDS, duration * REAL_LISTEN_FRACTION)) return;
+      if (counted.has(currentSongKey) || !isRealListen({ playedSeconds, duration }, REAL_LISTEN_SECONDS, REAL_LISTEN_FRACTION)) return;
       counted.add(currentSongKey);
       touchSongPlayed(currentSongKey).catch(error => console.error('Play count update failed:', error));
     };
@@ -1914,25 +1936,47 @@ function App() {
   }, [currentSongKey, isPlaying, progressStore, getPlaybackSnapshot]);
 
   useEffect(() => {
-    const pending = (playbackEventQueue || []).filter(item => item?.id && !processedPlaybackEventIdsRef.current.has(item.id));
+    for (const item of playbackEventQueue || []) {
+      if (item?.id && !processedPlaybackEventIdsRef.current.has(item.id)) pendingEventsRef.current.set(item.id, item);
+    }
+    if (processedPlaybackEventIdsRef.current.size > 500) {
+      const liveIds = new Set((playbackEventQueue || []).map(item => item?.id));
+      processedPlaybackEventIdsRef.current = new Set([...processedPlaybackEventIdsRef.current].filter(id => liveIds.has(id)));
+    }
+    const pending = [...pendingEventsRef.current.values()];
     if (!pending.length) return;
-    pending.forEach(item => processedPlaybackEventIdsRef.current.add(item.id));
-    // Rebuild from the live queue (not just this batch) so older queued ids are never replayed to Drive.
-    if (processedPlaybackEventIdsRef.current.size > 500) processedPlaybackEventIdsRef.current = new Set(playbackEventQueue.map(item => item?.id).filter(Boolean));
+    let retryTimer;
     const syncPlaybackEvent = async playbackEvent => {
-      const event = enrichPlaybackEvent(playbackEvent, playbackSessionRef.current, {
-        userAgent: typeof navigator === 'undefined' ? '' : navigator.userAgent,
-      });
-      if (event.eventType === 'unexpected-playback-skip' || event.eventType === 'playback-short-ended') console.warn('Playback anomaly:', event);
-      await recordPlaybackEvent(event);
-      if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveService.isAuthenticated) {
-        await enqueueSyncOutbox({ entityType: 'playback-event', entityKey: event.id, payload: event });
-        return;
+      if (eventWritesRef.current.has(playbackEvent.id)) return;
+      eventWritesRef.current.add(playbackEvent.id);
+      let event = enrichedEventsRef.current.get(playbackEvent.id);
+      if (!event) {
+        event = enrichPlaybackEvent(playbackEvent, playbackSessionRef.current, {
+          userAgent: typeof navigator === 'undefined' ? '' : navigator.userAgent,
+        });
+        enrichedEventsRef.current.set(playbackEvent.id, event);
       }
-      playbackLogSyncer.add(event);
+      try {
+        await recordPlaybackEvent(event);
+        if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveService.isAuthenticated) {
+          await enqueueSyncOutbox({ entityType: 'playback-event', entityKey: event.id, payload: event });
+        } else {
+          playbackLogSyncer.add(event);
+        }
+        processedPlaybackEventIdsRef.current.add(event.id);
+        enrichedEventsRef.current.delete(event.id);
+        pendingEventsRef.current.delete(event.id);
+        setActionError(current => current.startsWith('Playback history could not be saved; retrying:') ? '' : current);
+      } catch (error) {
+        setActionError(`Playback history could not be saved; retrying: ${errorMessage(error)}`);
+        retryTimer = window.setTimeout(() => setEventRetry(tick => tick + 1), 5000);
+      } finally {
+        eventWritesRef.current.delete(playbackEvent.id);
+      }
     };
-    pending.forEach(item => syncPlaybackEvent(item).catch(error => console.warn('Playback telemetry queue failed:', error)));
-  }, [isAuthenticated, playbackEventQueue, playbackLogSyncer]);
+    pending.forEach(syncPlaybackEvent);
+    return () => window.clearTimeout(retryTimer);
+  }, [isAuthenticated, playbackEventQueue, playbackLogSyncer, eventRetry]);
 
   useEffect(() => {
     const syncer = playbackLogSyncer;
@@ -2561,7 +2605,7 @@ function App() {
     return <LoginScreen onLogin={login} error={authError} busy={isAuthorizing} setupStatus={setupStatus} />;
   }
 
-  const bannerError = authError || actionError || player.error || localDbError;
+  const bannerError = authError || driveLoadError || actionError || player.error || localDbError;
   const bannerStatus = bannerError || syncStatus;
   const navItems = [
     { id: VIEWS.HOME, icon: Home, label: 'Home', mobileLabel: 'Home' },
@@ -2822,14 +2866,14 @@ function App() {
           onOpenStorage={() => setShowStoragePanel(true)}
           onReconnect={login}
         />
-        {(isSyncing || (bannerError && (localDbError || actionError || player.error || isTestSession || (!isUiPreview && !String(authError || '').startsWith('Drive connection paused'))))) && (
+        {(isSyncing || (bannerError && (localDbError || driveLoadError || actionError || player.error || isTestSession || (!isUiPreview && !String(authError || '').startsWith('Drive connection paused'))))) && (
           <SyncBanner
             isSyncing={isSyncing}
             syncStatus={bannerStatus}
             error={Boolean(bannerError) && !(isTestSession && bannerError === authError)}
             onSync={handleSyncLibrary}
-            actionLabel={!isAuthenticated ? 'Reconnect Drive' : localDbError ? 'Reset local library' : ''}
-            onAction={!isAuthenticated ? login : localDbError ? handleResetLocalLibrary : undefined}
+            actionLabel={!isAuthenticated ? 'Reconnect Drive' : localDbError ? 'Reset local library' : driveLoadError ? 'Retry' : ''}
+            onAction={!isAuthenticated ? login : localDbError ? handleResetLocalLibrary : driveLoadError ? () => { if (driveIndexError) setDriveRetry(tick => tick + 1); if (driveJobError) refreshDownloadJobs(); } : undefined}
             actionDisabled={isAuthorizing}
           />
         )}
