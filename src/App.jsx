@@ -23,7 +23,7 @@ import {
   upsertSongToDb,
 } from './db.js';
 import { driveService } from './services/GoogleDriveService.js';
-import { createPlaybackLogSyncer, dropShadowedSynthetic } from './services/playbackLogSync.js';
+import { createCountedPlaybackSet, createPlaybackLogSyncer, dropShadowedSynthetic } from './services/playbackLogSync.js';
 import { useAudioPlayer } from './hooks/useAudioPlayer.js';
 import { useAuth, DRIVE_FOLDER_ID } from './hooks/useAuth.js';
 import { seedTestLibraryIfEmpty } from './services/testLibrarySeed.js';
@@ -615,7 +615,16 @@ function App() {
   };
 
   const songClickRequestRef = useRef(0);
-  const countedPlaybackRef = useRef(new Set());
+  const countedPlaybackRef = useRef(null);
+  if (!countedPlaybackRef.current) {
+    countedPlaybackRef.current = createCountedPlaybackSet({
+      getSessionId: () => player.getPlaybackSnapshot().sessionId,
+      getListenSeconds: () => {
+        const { progress, duration } = player.progressStore.getSnapshot();
+        return progress / 100 * duration;
+      },
+    });
+  }
   const playbackSessionRef = useRef({ id: '', lastTimestamp: 0, sequence: 0 });
   const processedPlaybackEventIdsRef = useRef(new Set());
   const autoQueuedSongKeysRef = useRef(new Set());

@@ -4,6 +4,7 @@ import { GoogleDriveService } from './GoogleDriveService.js';
 import { buildListeningMemory, blockedForAppPick } from './listeningMemory.js';
 import { outcomeWeight } from './behaviourLearning.js';
 import { estimateListeningMinutes } from './tastePassportService.js';
+import * as playbackLog from './playbackLogSync.js';
 import {
   createPlaybackLogSyncer,
   compactEventsIntoSummaries,
@@ -13,6 +14,51 @@ import {
   dropShadowedSynthetic,
   MAX_PLAYBACK_LOG_EVENTS,
 } from './playbackLogSync.js';
+
+test('counted listens survive reload only within the current session and remain bounded', () => {
+  const entries = new Map();
+  const storage = { getItem: key => entries.get(key), setItem: (key, value) => entries.set(key, value) };
+  let sessionId = 'session-a';
+  const make = () => playbackLog.createCountedPlaybackSet({ storage, getSessionId: () => sessionId, limit: 2 });
+  const counted = make();
+  counted.add('a'); counted.add('b'); counted.add('c');
+  const reloaded = make();
+  assert.equal(reloaded.has('a'), false);
+  assert.equal(reloaded.has('c'), true);
+  reloaded.delete('c');
+  assert.equal(make().has('c'), false);
+  sessionId = 'session-b';
+  assert.equal(make().has('b'), false);
+});
+
+test('restoring a counted listen at zero does not erase it before playback resumes', () => {
+  const entries = new Map();
+  const storage = { getItem: key => entries.get(key), setItem: (key, value) => entries.set(key, value) };
+  let seconds = 0;
+  const options = { storage, getSessionId: () => 'session', getListenSeconds: () => seconds };
+  playbackLog.createCountedPlaybackSet(options).add('a');
+  const restored = playbackLog.createCountedPlaybackSet(options);
+  assert.equal(restored.has('a'), true);
+  restored.delete('a');
+  assert.equal(restored.has('a'), true);
+  seconds = 3;
+  assert.equal(restored.has('a'), true);
+  seconds = 0;
+  restored.delete('a');
+  assert.equal(restored.has('a'), false);
+});
+
+test('summary round trip preserves each event source and picker, including snapshots', () => {
+  const input = ['playback-start', 'playback-pause', 'playback-complete', 'user-skip'].map((eventType, i) => ({
+    id: String(i), songKey: 'a::b', createdAt: `2026-10-01T10:0${i}:00Z`, eventType,
+    pickedBy: i % 2 ? 'user' : 'dj', sourceType: i % 2 ? 'search' : 'dj', positionSeconds: 20,
+  }));
+  const output = summariesToEvents(compactEventsIntoSummaries({}, input));
+  assert.deepEqual(output.map(e => [e.pickedBy, e.sourceType]), input.map(e => [e.pickedBy, e.sourceType]));
+  const legacy = summariesToEvents({ '2026-10-01': { 'a::b': { starts: 1 } } });
+  assert.equal(legacy[0].pickedBy, undefined);
+  assert.equal(legacy[0].sourceType, undefined);
+});
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
