@@ -13,10 +13,14 @@ class Clock {
       this.now++;
       for (const [id, timer] of [...this.timers]) if (timer.at <= this.now) { this.timers.delete(id); timer.fn(); }
       await settle();
-      for (const deck of this.decks) {
-        if (deck.paused || !deck.src) continue;
-        if (!deck.handoffMuted && deck.fadeAt(this.now) > 0 && deck.volume > 0) this.samples.push({ time: this.now, src: deck.src, deck, play: deck.plays, position: deck.currentTime });
+      const active = this.decks.filter(deck => !deck.paused && deck.src);
+      for (const deck of active) {
+        if (!deck.handoffMuted && deck.fadeAt(this.now) > 0 && deck.volume > 0) {
+          this.samples.push({ time: this.now, src: deck.src, deck, play: deck.plays, position: deck.currentTime });
+        }
         deck.currentTime = Math.min(deck.duration, deck.currentTime + 0.001);
+      }
+      for (const deck of active) {
         if (deck.currentTime >= deck.duration - 1e-9) {
           deck.currentTime = deck.duration; deck.paused = true; this.ends.push({ time: this.now + 1, src: deck.src, play: deck.plays }); deck.emit('ended');
         } else if (this.now % 50 === 0) deck.emit('timeupdate');
@@ -28,7 +32,7 @@ class Clock {
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 class Deck {
   constructor(clock) {
-    this.clock = clock; clock.decks.push(this); this.listeners = new Map(); this.src = ''; this.duration = 0; this.currentTime = 0; this.paused = true; this.volume = 1; this.plays = 0; this.targetMotorRate = 1; this.pitchModifier = 1; this.rpm = 45;
+    this.clock = clock; clock.decks.push(this); this.listeners = new Map(); this.src = ''; this.duration = 0; this.currentTime = 0; this.paused = true; this.volume = 1; this.plays = 0; this.playToken = 0; this.targetMotorRate = 1; this.pitchModifier = 1; this.rpm = 45;
     this.fade = { from: 1, to: 1, start: 0, end: 0 };
     this.element = { readyState: 4, seeking: false, buffered: { length: 0 } };
   }
@@ -36,9 +40,14 @@ class Deck {
   emit(type) { for (const cb of this.listeners.get(type) || []) cb({ type }); }
   async loadUrl(url) { this.src = url; this.currentTime = 0; this.duration = 2; this.emit('durationchange'); }
   getAttribute() { return this.src; }
-  async play() { await new Promise(resolve => this.clock.setTimeout(resolve, 30)); this.paused = false; this.plays++; this.emit('play'); }
-  pause() { this.paused = true; this.emit('pause'); }
-  clear() { this.src = ''; this.currentTime = 0; this.duration = 0; this.paused = true; }
+  async play() {
+    const token = ++this.playToken;
+    await new Promise(resolve => this.clock.setTimeout(resolve, 30));
+    if (token !== this.playToken || !this.src) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    this.paused = false; this.plays++; this.emit('play');
+  }
+  pause() { this.playToken++; this.paused = true; this.emit('pause'); }
+  clear() { this.playToken++; this.src = ''; this.currentTime = 0; this.duration = 0; this.paused = true; this.handoffMuted = false; }
   seek(time) { this.currentTime = time; this.emit('timeupdate'); }
   setVolume(value) { this.volume = value; }
   setHandoffMuted(value) { this.handoffMuted = value; }
@@ -51,33 +60,47 @@ class Deck {
   dispose() { this.clear(); }
 }
 
-async function measure({ crossfade = 0, repeat = false, repeatAll = false, last = false, dj = false } = {}) {
+async function measure({ crossfade = 0, repeat = false, repeatAll = false, last = false, dj = false, seekPct = null, shuffle = false, smartShuffle = false, ios = false, tickMs = 2400 } = {}) {
   const clock = new Clock();
   const original = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  const prevNav = globalThis.navigator;
+  if (ios) Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' }, configurable: true });
   globalThis.setTimeout = clock.setTimeout; globalThis.clearTimeout = clock.clearTimeout;
   const songs = ['a', 'b'].map(songKey => ({ songKey, track: songKey, driveFileId: songKey }));
+  const listens = [];
   const c = new PlaybackController({ resolveUrl: async song => song.driveFileId, createAudio: () => new Deck(clock), storage: { getItem() {}, setItem() {} }, now: () => clock.now, sleep: async () => {} });
   try {
-    c.activate(); c.configurePlayback({ enabled: true });
+    c.activate(); c.configurePlayback({ enabled: true, onRealListen: (songKey, info) => listens.push({ songKey, ...info }) });
     if (crossfade) c.setCrossfade(crossfade);
     if (repeat || repeatAll) c.toggleRepeat();
     if (repeatAll) c.toggleRepeat();
     c.setQueueAndPlay(last || repeat || repeatAll ? [songs[0]] : songs); await settle(); await clock.tick(30);
+    if (shuffle) c.toggleShuffle();
+    if (smartShuffle) { c.toggleShuffle(); c.toggleShuffle(); }
     assert.equal(c.audio.src, 'a'); assert.equal(c.audio.paused, false);
+    if (seekPct != null) { c.seek(seekPct); await settle(); }
     if (dj) c.setDjModeEnabled(true);
     if (dj) assert.equal(c.planDjTransition({ sourceSongKey: 'a', candidate: songs[1], transitionAtSeconds: 1, crossfadeSeconds: 0.5 }), true);
     await settle();
-    await clock.tick(2400);
+    await clock.tick(tickMs);
     const aEnd = clock.ends.find(end => end.src === 'a')?.time ?? 2030;
-    const first = clock.samples.find(sample => repeat || repeatAll ? sample.src === 'a' && (sample.deck !== clock.decks[0] || sample.play > 1) : sample.src === 'b');
-    return { gapMs: first ? Math.max(0, first.time - aEnd) : null, firstMs: first?.time ?? null, firstPosition: first?.position ?? null, aEnd, controller: c, decks: clock.decks };
-  } finally { c.dispose(); globalThis.setTimeout = original.setTimeout; globalThis.clearTimeout = original.clearTimeout; }
+    const isNextSample = sample => repeat || repeatAll ? sample.src === 'a' && (sample.deck !== clock.decks[0] || sample.play > 1) : sample.src === 'b';
+    const first = clock.samples.find(isNextSample);
+    const earlyNextSamples = clock.samples.filter(sample => isNextSample(sample) && sample.time < aEnd);
+    return { gapMs: first ? Math.max(0, first.time - aEnd) : null, firstMs: first?.time ?? null, firstPosition: first?.position ?? null, aEnd, controller: c, decks: clock.decks, earlyNextSamples, listens, events: c.state.playbackEventQueue };
+  } finally {
+    c.dispose();
+    globalThis.setTimeout = original.setTimeout; globalThis.clearTimeout = original.clearTimeout;
+    if (ios) Object.defineProperty(globalThis, 'navigator', { value: prevNav, configurable: true });
+  }
 }
 
-test('measures silence at zero fade, crossfade, DJ, repeat-one and queue end', async t => {
+test('measures silence at zero fade, crossfade, DJ, repeat-one, seek-near-end, shuffle, iOS and queue end', async t => {
   for (const [name, options] of [
     ['zero fade', {}], ['crossfade', { crossfade: 0.5 }], ['DJ', { dj: true }],
-    ['repeat one', { repeat: true }], ['last song', { last: true }],
+    ['repeat one', { repeat: true }], ['seek near end', { seekPct: 90 }],
+    ['shuffle', { shuffle: true }], ['smart shuffle', { smartShuffle: true }],
+    ['iOS crossfade fallback', { crossfade: 0.5, ios: true }], ['last song', { last: true }],
   ]) {
     const result = await measure(options);
     t.diagnostic(`${name}: ${result.gapMs === null ? 'no next sample' : `${result.gapMs} ms`}`);
@@ -85,12 +108,29 @@ test('measures silence at zero fade, crossfade, DJ, repeat-one and queue end', a
     else {
       assert.notEqual(result.gapMs, null, `${name} should produce a next sample`);
       assert.equal(result.gapMs, 0, `${name} must have no silence`);
-      if (!options.crossfade && !options.dj) {
+      if ((!options.crossfade || options.ios) && !options.dj) {
+        assert.equal(result.earlyNextSamples.length, 0, `${name} standby deck must never be audible before handoff`);
         assert.equal(result.firstMs, result.aEnd, 'next track starts at the end boundary');
         assert.ok(result.firstPosition < 0.002, 'next track starts at its first sample');
       }
     }
   }
+});
+
+test('gapless handoff and repeat-one emit one playback-complete and one real listen per play', async () => {
+  const zero = await measure({ tickMs: 3500 });
+  const zeroCompletes = zero.events.filter(e => e.eventType === 'playback-complete' && e.songKey === 'a');
+  assert.equal(zeroCompletes.length, 1);
+  assert.equal(zero.listens.filter(l => l.songKey === 'a').length, 1);
+  assert.equal(zero.listens.filter(l => l.songKey === 'b').length, 1);
+  assert.equal(new Set(zero.listens.map(l => l.listenInstanceId)).size, zero.listens.length);
+
+  const rep = await measure({ repeat: true, tickMs: 4500 });
+  const repCompletes = rep.events.filter(e => e.eventType === 'playback-complete' && e.songKey === 'a');
+  assert.equal(repCompletes.length, 2);
+  const repListens = rep.listens.filter(l => l.songKey === 'a');
+  assert.equal(new Set(repListens.map(l => l.listenInstanceId)).size, repListens.length);
+  assert.equal(repListens.length, 2);
 });
 
 test('single-track repeat-all with crossfade restarts without getting stuck transitioning', async () => {

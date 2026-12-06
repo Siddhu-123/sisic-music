@@ -132,3 +132,40 @@ test('handoff mute gates attached graph and restores its latest volume', t => {
   assert.equal(engine.element.volume, 1);
   assert.equal(engine.element.muted, false);
 });
+
+test('clear resets handoffMuted and dispose removes native listeners and releases element', async t => {
+  const engine = nativeFixture(t);
+  const el = engine.element;
+  const loading = engine.loadUrl('a');
+  engine.element.ready();
+  await loading;
+  engine.setVolume(0.8);
+  engine.setHandoffMuted(true);
+  assert.equal(el.muted, true);
+  engine.clear();
+  assert.equal(engine.handoffMuted, false);
+  assert.equal(el.muted, false);
+  assert.equal(el.volume, 0.8);
+
+  let emittedAfterDispose = 0;
+  engine.addEventListener('timeupdate', () => { emittedAfterDispose += 1; });
+  engine.dispose();
+  assert.equal(engine.element, null);
+  el.dispatchEvent(new Event('timeupdate'));
+  assert.equal(emittedAfterDispose, 0);
+});
+
+test('late resolving native play after pause immediately pauses native element and aborts', async t => {
+  const engine = nativeFixture(t);
+  const loading = engine.loadUrl('a'); engine.element.ready(); await loading;
+  let resolvePlay;
+  engine.element.play = () => new Promise(resolve => { resolvePlay = resolve; });
+  const playing = engine.play();
+  const rejected = assert.rejects(playing, { name: 'AbortError' });
+  engine.pause({ immediate: true });
+  engine.element.paused = false;
+  resolvePlay();
+  await rejected;
+  assert.equal(engine.element.paused, true);
+  assert.equal(engine.isPlaying, false);
+});

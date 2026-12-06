@@ -75,21 +75,27 @@ export class VinylAudioEngine {
     this.handleNativeEnded = this.handleNativeEnded.bind(this);
     this.handleNativeError = this.handleNativeError.bind(this);
 
+    this.nativeEventBindings = [];
+
     if (this.element) {
       this.element.preload = 'auto';
       this.element.crossOrigin = 'anonymous';
       this.element.preservesPitch = false;
       this.element.mozPreservesPitch = false;
       this.element.webkitPreservesPitch = false;
-      this.element.addEventListener('loadedmetadata', this.handleLoadedMetadata);
-      this.element.addEventListener('durationchange', this.handleDurationChange);
-      this.element.addEventListener('play', this.handleNativePlay);
-      this.element.addEventListener('pause', this.handleNativePause);
-      this.element.addEventListener('timeupdate', this.handleNativeTimeUpdate);
-      this.element.addEventListener('ended', this.handleNativeEnded);
-      this.element.addEventListener('error', this.handleNativeError);
+      const bind = (type, handler) => {
+        this.element.addEventListener(type, handler);
+        this.nativeEventBindings.push([type, handler]);
+      };
+      bind('loadedmetadata', this.handleLoadedMetadata);
+      bind('durationchange', this.handleDurationChange);
+      bind('play', this.handleNativePlay);
+      bind('pause', this.handleNativePause);
+      bind('timeupdate', this.handleNativeTimeUpdate);
+      bind('ended', this.handleNativeEnded);
+      bind('error', this.handleNativeError);
       for (const type of ['waiting', 'playing', 'seeking', 'seeked', 'progress', 'stalled']) {
-        this.element.addEventListener(type, () => this._emit(type));
+        bind(type, () => this._emit(type));
       }
     }
   }
@@ -249,6 +255,8 @@ export class VinylAudioEngine {
     this.pendingLoadCancel?.();
     this.pendingSeek = null;
     this.needleLifted = false;
+    this.handoffMuted = false;
+    this._applyOutputVolume();
     this.graph.setFade(1);
     this.graph.setSweep('off');
     this.graph.setEcho(0);
@@ -529,7 +537,10 @@ export class VinylAudioEngine {
       throw error;
     }
 
-    if (request !== this.playRequest || source !== this.sourceRequest) throw abortError();
+    if (request !== this.playRequest || source !== this.sourceRequest) {
+      if (!this.playRequested) this.element?.pause();
+      throw abortError();
+    }
     if (!this.isPlaying) {
       this.isPlaying = true;
       this._startTicker();
@@ -755,6 +766,12 @@ export class VinylAudioEngine {
   dispose() {
     this.sourceRequest += 1;
     this._releaseCurrentSource();
+    if (this.element && this.nativeEventBindings?.length) {
+      for (const [type, handler] of this.nativeEventBindings) {
+        this.element.removeEventListener(type, handler);
+      }
+      this.nativeEventBindings = [];
+    }
     this.graph.dispose();
     this.listeners.clear();
     this.element = null;
