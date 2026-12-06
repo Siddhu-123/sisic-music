@@ -3,10 +3,6 @@
 
 export const PLAYBACK_LOG_SCHEMA_VERSION = 2;
 export const MAX_PLAYBACK_LOG_EVENTS = 2000;
-export const MAX_PLAYBACK_LOG_REPRESENTED = 1000;
-export const MAX_PLAYBACK_LOG_SUMMARY_DAYS = 365;
-export const MAX_PLAYBACK_LOG_SUMMARY_ENTRIES = 4000;
-export const MAX_PLAYBACK_LOG_BYTES = 768 * 1024;
 export const EARLY_SKIP_SECONDS = 60;
 export const FLUSH_BATCH_SIZE = 20;
 export const FLUSH_DELAY_MS = 8000;
@@ -23,24 +19,6 @@ const COMPACTABLE_EVENT_TYPES = new Set([
   'user-prev',
   'playback-stream-error',
   'playback-resume',
-]);
-const POSITION_EVENT_TYPES = new Set([
-  'playback-complete',
-  'playback-short-ended',
-  'playback-pause',
-  'playback-stop',
-  'user-skip',
-  'user-prev',
-  'playback-stream-error',
-  'dj-transition',
-]);
-const TERMINAL_EVENT_TYPES = new Set([
-  'playback-complete',
-  'playback-short-ended',
-  'user-skip',
-  'user-prev',
-  'playback-stream-error',
-  'dj-transition',
 ]);
 
 const COUNTED_PLAYBACK_KEY = 'sisic:counted-playback:v1';
@@ -143,38 +121,6 @@ export function canCompactPlaybackEvent(event, { requireId = false } = {}) {
   const type = String(event.eventType || '');
   if (COMPACTABLE_EVENT_TYPES.has(type)) return true;
   return isQualifyingDjTransition(event);
-}
-
-function representedListenedSeconds(represented = []) {
-  if (!Array.isArray(represented) || !represented.length) return 0;
-  const ordered = [...represented].filter(Boolean).sort((a, b) => timeOf(a.createdAt) - timeOf(b.createdAt));
-  let total = 0;
-  let activeMax = 0;
-  let hasActive = false;
-  const flush = () => {
-    if (!hasActive) return;
-    if (activeMax > 0) total += activeMax;
-    activeMax = 0;
-    hasActive = false;
-  };
-  for (const entry of ordered) {
-    const type = entry.kind === 'start' ? 'playback-start'
-      : entry.kind === 'complete' ? 'playback-complete'
-      : entry.kind === 'dj-complete' ? 'dj-transition'
-      : (entry.kind === 'early-skip' || entry.kind === 'late-skip') ? 'user-skip'
-      : String(entry.eventType || '');
-    if (type === 'playback-start' || type === 'playback-replay') {
-      flush();
-      hasActive = true;
-      continue;
-    }
-    if (!POSITION_EVENT_TYPES.has(type)) continue;
-    hasActive = true;
-    activeMax = Math.max(activeMax, eventPosition(entry));
-    if (TERMINAL_EVENT_TYPES.has(type)) flush();
-  }
-  flush();
-  return total;
 }
 
 function resolveCompactedPicker(event = {}, fallback = null) {
@@ -286,114 +232,12 @@ export function compactEventsIntoSummaries(summaries, events) {
   return out;
 }
 
-function stripRepresentedEntries(summary, keepCount = 0) {
-  if (!Array.isArray(summary?.represented) || summary.represented.length <= keepCount) return summary;
-  const next = { ...summary };
-  if (keepCount <= 0) {
-    const addedSeconds = Math.round(representedListenedSeconds(summary.represented));
-    if (addedSeconds > 0) next.listenedSeconds = (Number(next.listenedSeconds) || 0) + addedSeconds;
-    delete next.represented;
-    return next;
-  }
-  const dropCount = summary.represented.length - keepCount;
-  const dropped = summary.represented.slice(0, dropCount);
-  const addedSeconds = Math.round(representedListenedSeconds(dropped));
-  if (addedSeconds > 0) next.listenedSeconds = (Number(next.listenedSeconds) || 0) + addedSeconds;
-  next.represented = summary.represented.slice(dropCount);
-  return next;
-}
-
-function pruneDriveSummaries(dailySummaries, events, {
-  maxRepresented = MAX_PLAYBACK_LOG_REPRESENTED,
-  maxSummaryDays = MAX_PLAYBACK_LOG_SUMMARY_DAYS,
-  maxSummaryEntries = MAX_PLAYBACK_LOG_SUMMARY_ENTRIES,
-  maxBytes = MAX_PLAYBACK_LOG_BYTES,
-} = {}) {
-  const out = { ...(isPlainObject(dailySummaries) ? dailySummaries : {}) };
-  let days = Object.keys(out).filter(day => DAY_RE.test(day) && isPlainObject(out[day])).sort();
-  let totalRepresented = 0;
-  let totalEntries = 0;
-  for (const day of days) {
-    const bucket = out[day];
-    for (const summary of Object.values(bucket)) {
-      totalEntries += 1;
-      if (Array.isArray(summary?.represented)) totalRepresented += summary.represented.length;
-    }
-  }
-
-  if (totalRepresented > maxRepresented) {
-    for (const day of days) {
-      if (totalRepresented <= maxRepresented) break;
-      const bucket = { ...out[day] };
-      let changed = false;
-      for (const [songKey, summary] of Object.entries(bucket)) {
-        if (totalRepresented <= maxRepresented) break;
-        const len = Array.isArray(summary?.represented) ? summary.represented.length : 0;
-        if (!len) continue;
-        const keep = len > maxRepresented ? maxRepresented : 0;
-        bucket[songKey] = stripRepresentedEntries(summary, keep);
-        totalRepresented -= (len - keep);
-        changed = true;
-      }
-      if (changed) out[day] = bucket;
-    }
-  }
-
-  while (days.length > maxSummaryDays) {
-    const oldest = days.shift();
-    totalEntries -= Object.keys(out[oldest] || {}).length;
-    delete out[oldest];
-  }
-
-  while (totalEntries > maxSummaryEntries && days.length > 0) {
-    const oldest = days[0];
-    const keys = Object.keys(out[oldest] || {});
-    if (totalEntries - keys.length >= maxSummaryEntries) {
-      days.shift();
-      totalEntries -= keys.length;
-      delete out[oldest];
-    } else {
-      const bucket = { ...out[oldest] };
-      const removeCount = totalEntries - maxSummaryEntries;
-      for (const key of keys.slice(0, removeCount)) delete bucket[key];
-      out[oldest] = bucket;
-      totalEntries -= removeCount;
-    }
-  }
-
-  if (Number.isFinite(maxBytes) && maxBytes > 0 && JSON.stringify({ events, dailySummaries: out }).length > maxBytes) {
-    for (const day of days) {
-      if (JSON.stringify({ events, dailySummaries: out }).length <= maxBytes) break;
-      const bucket = { ...out[day] };
-      let changed = false;
-      for (const [songKey, summary] of Object.entries(bucket)) {
-        if (Array.isArray(summary?.represented) && summary.represented.length) {
-          bucket[songKey] = stripRepresentedEntries(summary, 0);
-          changed = true;
-        }
-      }
-      if (changed) out[day] = bucket;
-    }
-    while (days.length > 0 && JSON.stringify({ events, dailySummaries: out }).length > maxBytes) {
-      delete out[days.shift()];
-    }
-  }
-
-  return out;
-}
-
 /**
  * Merge a batch into an existing log body. Returns { events, dailySummaries }.
  * Dedupes by id (incoming wins), newest first, caps raw events and compacts
- * evicted ones into bounded dailySummaries.
+ * evicted ones into dailySummaries without pruning long-term history or IDs.
  */
-export function mergePlaybackLog(current = {}, incoming = [], {
-  cap = MAX_PLAYBACK_LOG_EVENTS,
-  maxRepresented = MAX_PLAYBACK_LOG_REPRESENTED,
-  maxSummaryDays = MAX_PLAYBACK_LOG_SUMMARY_DAYS,
-  maxSummaryEntries = MAX_PLAYBACK_LOG_SUMMARY_ENTRIES,
-  maxBytes = MAX_PLAYBACK_LOG_BYTES,
-} = {}) {
+export function mergePlaybackLog(current = {}, incoming = [], { cap = MAX_PLAYBACK_LOG_EVENTS } = {}) {
   const byId = new Map();
   const existing = Array.isArray(current.events) ? current.events : [];
   for (const event of [...existing, ...incoming]) {
@@ -402,15 +246,9 @@ export function mergePlaybackLog(current = {}, incoming = [], {
   const sorted = [...byId.values()].sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt));
   const events = sorted.slice(0, cap);
   const evicted = sorted.slice(cap);
-  const compacted = evicted.length
+  const dailySummaries = evicted.length
     ? compactEventsIntoSummaries(current.dailySummaries, evicted)
     : (isPlainObject(current.dailySummaries) ? current.dailySummaries : {});
-  const dailySummaries = pruneDriveSummaries(compacted, events, {
-    maxRepresented,
-    maxSummaryDays,
-    maxSummaryEntries,
-    maxBytes,
-  });
   return { events, dailySummaries };
 }
 
@@ -616,11 +454,100 @@ export function driveLogToEvents({ events = [], dailySummaries = {} } = {}) {
   return dropShadowedSynthetic([...events, ...summariesToEvents(dailySummaries)]);
 }
 
-function defaultRequestLock(lockName, fn) {
-  if (lockName && typeof globalThis.navigator?.locks?.request === 'function') {
+const LOCK_STORAGE_PREFIX = 'sisic:lock:';
+const DEFAULT_LOCK_LEASE_MS = 30000;
+const DEFAULT_LOCK_VERIFY_MS = 10;
+const DEFAULT_LOCK_RETRY_MS = 25;
+
+const waitMs = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function getLockStorage(explicitStorage) {
+  if (explicitStorage) return explicitStorage;
+  try {
+    const candidate = globalThis.localStorage;
+    if (candidate && typeof candidate.getItem === 'function' && typeof candidate.setItem === 'function' && typeof candidate.removeItem === 'function') {
+      return candidate;
+    }
+  } catch { /* storage can be unavailable */ }
+  return null;
+}
+
+function readLeaseRecord(storage, key) {
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed.owner === 'string' && Number.isFinite(parsed.expiresAt) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Cross-tab lease fallback using Web Storage when navigator.locks is unavailable.
+ * Uses write-then-verify with a unique owner token and a bounded renewable TTL.
+ */
+export async function requestCrossTabLock(lockName, fn, {
+  storage: explicitStorage,
+  leaseMs = DEFAULT_LOCK_LEASE_MS,
+  verifyMs = DEFAULT_LOCK_VERIFY_MS,
+  retryMs = DEFAULT_LOCK_RETRY_MS,
+} = {}) {
+  if (!lockName) return fn();
+  if (typeof globalThis.navigator?.locks?.request === 'function') {
     return globalThis.navigator.locks.request(lockName, fn);
   }
-  return fn();
+  const storage = getLockStorage(explicitStorage);
+  if (!storage) return fn();
+
+  const key = `${LOCK_STORAGE_PREFIX}${lockName}`;
+  const token = globalThis.crypto?.randomUUID?.()
+    || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+  while (true) {
+    const now = Date.now();
+    const existing = readLeaseRecord(storage, key);
+    if (existing && existing.expiresAt > now && existing.owner !== token) {
+      await waitMs(retryMs + Math.floor(Math.random() * 15));
+      continue;
+    }
+    try {
+      storage.setItem(key, JSON.stringify({ owner: token, expiresAt: now + leaseMs }));
+    } catch {
+      return fn();
+    }
+    await waitMs(verifyMs);
+    const verified = readLeaseRecord(storage, key);
+    if (verified?.owner === token) break;
+    await waitMs(retryMs + Math.floor(Math.random() * 15));
+  }
+
+  let renewTimer = null;
+  const renewEvery = Math.max(50, Math.floor(leaseMs / 3));
+  if (typeof setInterval === 'function') {
+    renewTimer = setInterval(() => {
+      try {
+        const current = readLeaseRecord(storage, key);
+        if (current?.owner === token) {
+          storage.setItem(key, JSON.stringify({ owner: token, expiresAt: Date.now() + leaseMs }));
+        }
+      } catch { /* ignore lease renewal errors */ }
+    }, renewEvery);
+  }
+
+  try {
+    return await fn();
+  } finally {
+    if (renewTimer !== null) clearInterval(renewTimer);
+    try {
+      const current = readLeaseRecord(storage, key);
+      if (current?.owner === token) storage.removeItem(key);
+    } catch { /* ignore lease release errors */ }
+  }
+}
+
+function defaultRequestLock(lockName, fn) {
+  return requestCrossTabLock(lockName, fn);
 }
 
 /**

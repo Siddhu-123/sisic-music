@@ -14,9 +14,50 @@ export async function newestPlaybackEvents(table, limit = PLAYBACK_LIMIT) {
   return (await table.orderBy('createdAt').reverse().limit(limit).toArray()).reverse();
 }
 
+const TABLE_TRACKERS = new WeakMap();
+
+function ensureTableTracker(table) {
+  if (!table || typeof table !== 'object' || typeof table.hook !== 'function') return null;
+  let tracker = TABLE_TRACKERS.get(table);
+  if (tracker) return tracker;
+  tracker = {
+    seq: 0,
+    nonAppendSeq: 0,
+    recentCreates: [],
+  };
+  table.hook('creating', (_primKey, obj) => {
+    tracker.seq += 1;
+    tracker.recentCreates.push({ seq: tracker.seq, createdAt: obj?.createdAt ?? '' });
+    if (tracker.recentCreates.length > INCREMENTAL_READ_MAX_DELTA * 2) {
+      tracker.recentCreates.shift();
+    }
+  });
+  table.hook('updating', () => {
+    tracker.seq += 1;
+    tracker.nonAppendSeq += 1;
+  });
+  table.hook('deleting', () => {
+    tracker.seq += 1;
+    tracker.nonAppendSeq += 1;
+  });
+  TABLE_TRACKERS.set(table, tracker);
+  return tracker;
+}
+
+function isAtOrAfterCreatedAt(candidate, baseline) {
+  if (!baseline) return candidate !== '' && candidate != null;
+  if (candidate === '' || candidate == null) return false;
+  if (typeof candidate === 'number' && typeof baseline === 'number') return candidate >= baseline;
+  const candidateMs = Date.parse(candidate);
+  const baselineMs = Date.parse(baseline);
+  if (Number.isFinite(candidateMs) && Number.isFinite(baselineMs)) return candidateMs >= baselineMs;
+  return String(candidate) >= String(baseline);
+}
+
 /**
- * Incremental reader for `useLiveQuery` on `playbackEvents`: when only a small
- * append batch (`1..32` rows) arrives at the newest end, reads only `delta + 1`
+ * Incremental reader for `useLiveQuery` on `playbackEvents`: only when table
+ * mutation hooks confirm an append-only batch (`1..32` rows at the newest end,
+ * with no updates, deletes, or unhooked/cross-tab writes), reads `delta + 1`
  * rows instead of loading and reversing all `PLAYBACK_LIMIT` events.
  */
 export function createNewestPlaybackEventsReader(limit = PLAYBACK_LIMIT) {
@@ -24,36 +65,67 @@ export function createNewestPlaybackEventsReader(limit = PLAYBACK_LIMIT) {
   let cachedCount = 0;
   let lastCreatedAt = '';
   let lastEventId = '';
+  let lastSeq = null;
+  let lastNonAppendSeq = null;
 
-  const reset = rows => {
+  const reset = (rows, seq = null, nonAppendSeq = null) => {
     cachedRows = rows;
     const tail = rows[rows.length - 1];
-    lastCreatedAt = tail?.createdAt || '';
+    lastCreatedAt = tail?.createdAt ?? '';
     lastEventId = tail?.eventId || tail?.id || '';
+    lastSeq = seq;
+    lastNonAppendSeq = nonAppendSeq;
     return rows;
   };
 
   return async function readNewest(table) {
+    const tracker = ensureTableTracker(table);
+    const startSeq = tracker ? tracker.seq : null;
+    const startNonAppendSeq = tracker ? tracker.nonAppendSeq : null;
+
     if (typeof table?.count !== 'function') {
-      return reset(await newestPlaybackEvents(table, limit));
+      const rows = await newestPlaybackEvents(table, limit);
+      const clean = tracker && tracker.seq === startSeq && tracker.nonAppendSeq === startNonAppendSeq;
+      return reset(rows, clean ? startSeq : null, clean ? startNonAppendSeq : null);
     }
+
     const totalCount = await table.count();
     const delta = totalCount - cachedCount;
-    if (cachedRows && cachedRows.length > 0 && delta > 0 && delta <= INCREMENTAL_READ_MAX_DELTA) {
+    const createdSinceLast = tracker && lastSeq !== null
+      ? tracker.recentCreates.filter(entry => entry.seq > lastSeq && entry.seq <= startSeq)
+      : [];
+    const knownAppendOnly = Boolean(
+      tracker
+      && lastSeq !== null
+      && lastNonAppendSeq !== null
+      && cachedRows
+      && cachedRows.length > 0
+      && delta > 0
+      && delta <= INCREMENTAL_READ_MAX_DELTA
+      && startNonAppendSeq === lastNonAppendSeq
+      && (startSeq - lastSeq) === delta
+      && createdSinceLast.length === delta
+      && createdSinceLast.every(entry => isAtOrAfterCreatedAt(entry.createdAt, lastCreatedAt)),
+    );
+
+    if (knownAppendOnly) {
       const tail = await table.orderBy('createdAt').reverse().limit(delta + 1).toArray();
       const anchor = tail[delta];
       const anchorId = anchor?.eventId || anchor?.id || '';
-      if (tail.length === delta + 1 && anchorId === lastEventId && (anchor?.createdAt || '') === lastCreatedAt) {
+      const stillClean = tracker.seq === startSeq && tracker.nonAppendSeq === startNonAppendSeq;
+      if (stillClean && tail.length === delta + 1 && anchorId === lastEventId && (anchor?.createdAt ?? '') === lastCreatedAt) {
         const appended = tail.slice(0, delta).reverse();
         const combined = cachedRows.concat(appended);
         const nextRows = combined.length > limit ? combined.slice(combined.length - limit) : combined;
         cachedCount = totalCount;
-        return reset(nextRows);
+        return reset(nextRows, startSeq, startNonAppendSeq);
       }
     }
+
     const rows = await newestPlaybackEvents(table, limit);
     cachedCount = totalCount;
-    return reset(rows);
+    const clean = tracker && tracker.seq === startSeq && tracker.nonAppendSeq === startNonAppendSeq;
+    return reset(rows, clean ? startSeq : null, clean ? startNonAppendSeq : null);
   };
 }
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compactPlaybackBatch, newestPlaybackEvents, createNewestPlaybackEventsReader, compactRetentionBatch, compactRetentionBatchDetailed, schedulePlaybackRetention, expandPlaybackSummaries, RETENTION_BATCH_SIZE } from './playbackRetention.js';
+import { compactPlaybackBatch, newestPlaybackEvents, createNewestPlaybackEventsReader, compactRetentionBatch, schedulePlaybackRetention, expandPlaybackSummaries, RETENTION_BATCH_SIZE } from './playbackRetention.js';
 import { summariesToEvents } from './playbackLogSync.js';
 
 test('compaction preserves counts and source and picker details, leaving unsupported events raw', () => {
@@ -198,12 +198,14 @@ test('retention loop continues past batches with unrepresentable rows and stops 
     assert.equal(batches, 2);
     assert.deepEqual(remaining.map(r => r.eventId), ['unrep']);
 
-    // Now test spin protection: if 500 unrepresentable rows match and 0 compact, loop stops after 1 batch.
+    // Now test spin protection on the scheduled loop itself: if 500 unrepresentable rows match and 0 compact, loop terminates after 1 batch.
     const unrepOnly = Array.from({ length: RETENTION_BATCH_SIZE }, (_, i) => ({
       eventId: `bad-${i}`, songKey: 'a::b', eventType: 'other', createdAt: '2025-01-01T00:00:00.000Z',
     }));
     let spinBatches = 0;
+    let spinLastRun;
     const spinDb = {
+      metadata: { get: async () => spinLastRun, put: async row => { spinLastRun = row; } },
       playbackEvents: {
         where: () => ({ below: () => ({ filter: () => ({ limit: n => ({ toArray: async () => { spinBatches += 1; return unrepOnly.slice(0, n); } }) }) }) }),
         bulkDelete: async () => {},
@@ -211,15 +213,25 @@ test('retention loop continues past batches with unrepresentable rows and stops 
       playbackSummaries: { bulkGet: async () => [], bulkPut: async () => {} },
       transaction: async (...args) => args.at(-1)(),
     };
-    const res = await compactRetentionBatchDetailed(spinDb, '2025-07-01');
-    assert.deepEqual(res, { scanned: RETENTION_BATCH_SIZE, compacted: 0 });
+    schedulePlaybackRetention(spinDb);
+    let spinDone = false;
+    let ticks = 0;
+    const spinRun = callbacks.shift()().finally(() => { spinDone = true; });
+    while (!spinDone) {
+      ticks += 1;
+      if (ticks > 20) throw new Error('Scheduled retention loop did not terminate on 0-compacted batch');
+      if (callbacks.length) callbacks.shift()();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    await spinRun;
     assert.equal(spinBatches, 1);
+    assert.ok(spinLastRun?.value > 0);
   } finally {
     globalThis.requestIdleCallback = originalIdle;
   }
 });
 
-test('multi-tab retention respects Web Lock availability and incremental reader avoids full scans on append', async () => {
+test('multi-tab retention respects Web Lock availability and incremental reader reloads unless append-only', async () => {
   const callbacks = [];
   const originalIdle = globalThis.requestIdleCallback;
   globalThis.requestIdleCallback = callback => callbacks.push(callback);
@@ -239,36 +251,106 @@ test('multi-tab retention respects Web Lock availability and incremental reader 
     globalThis.requestIdleCallback = originalIdle;
   }
 
-  // Incremental live query reader: appends read only delta + 1 instead of all limit rows.
+  // Incremental live query reader: appends with creating hook read delta + 1; updates/deletes/unhooked writes reload.
   const rows = Array.from({ length: 10 }, (_, i) => ({
     eventId: `e${i}`,
+    positionSeconds: 10,
     createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
   }));
   const limits = [];
+  const hooks = { creating: [], updating: [], deleting: [] };
   const table = {
+    hook(name, fn) { hooks[name].push(fn); },
     count: async () => rows.length,
     orderBy: () => ({
       reverse: () => ({
         limit(n) {
           limits.push(n);
-          return { toArray: async () => rows.slice().reverse().slice(0, n) };
+          return {
+            toArray: async () => rows
+              .slice()
+              .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+              .slice(0, n)
+              .map(row => ({ ...row })),
+          };
         },
       }),
     }),
+    append(row) {
+      rows.push(row);
+      for (const fn of hooks.creating) fn(row.eventId, row);
+    },
+    bulkUpdateAndAppend(existingId, patch, appendedRow) {
+      const target = rows.find(r => r.eventId === existingId);
+      Object.assign(target, patch);
+      for (const fn of hooks.updating) fn(patch, existingId, target);
+      rows.push(appendedRow);
+      for (const fn of hooks.creating) fn(appendedRow.eventId, appendedRow);
+    },
+    removeFirst() {
+      const [removed] = rows.splice(0, 1);
+      for (const fn of hooks.deleting) fn(removed.eventId, removed);
+    },
   };
   const readNewest = createNewestPlaybackEventsReader(50);
   const first = await readNewest(table);
   assert.equal(first.length, 10);
   assert.equal(limits.at(-1), 50);
 
-  rows.push({ eventId: 'e10', createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 10)).toISOString() });
+  table.append({ eventId: 'e10', positionSeconds: 10, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 10)).toISOString() });
   const second = await readNewest(table);
   assert.equal(limits.at(-1), 2);
   assert.deepEqual(second.map(r => r.eventId), rows.map(r => r.eventId));
 
+  // Bulk update changing an existing event while also appending a newer one must reload (not serve stale e2).
+  table.bulkUpdateAndAppend(
+    'e2',
+    { positionSeconds: 99 },
+    { eventId: 'e11', positionSeconds: 10, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 11)).toISOString() },
+  );
+  const afterBulkUpdate = await readNewest(table);
+  assert.equal(limits.at(-1), 50);
+  assert.equal(afterBulkUpdate.find(r => r.eventId === 'e2')?.positionSeconds, 99);
+  assert.deepEqual(afterBulkUpdate.map(r => r.eventId), rows.map(r => r.eventId));
+
+  // Out-of-order backdated insert must reload.
+  table.append({ eventId: 'e-old', positionSeconds: 15, createdAt: new Date(Date.UTC(2025, 0, 1)).toISOString() });
+  const afterOutOfOrder = await readNewest(table);
+  assert.equal(limits.at(-1), 50);
+  assert.equal(afterOutOfOrder[0].eventId, 'e-old');
+
+  // External/unhooked append (e.g. another tab) must reload instead of trusting unverified append.
+  rows.push({ eventId: 'e12', positionSeconds: 20, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 12)).toISOString() });
+  const afterExternal = await readNewest(table);
+  assert.equal(limits.at(-1), 50);
+  assert.equal(afterExternal.at(-1).eventId, 'e12');
+
   // Deletion triggers a full reload instead of appending stale cached rows.
-  rows.shift();
+  table.removeFirst();
   const third = await readNewest(table);
   assert.equal(limits.at(-1), 50);
-  assert.deepEqual(third.map(r => r.eventId), rows.map(r => r.eventId));
+  assert.deepEqual(
+    third.map(r => r.eventId),
+    rows.slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))).map(r => r.eventId),
+  );
+
+  // Table without hooks never takes the incremental fast path.
+  const unhookedRows = rows.slice();
+  const unhookedLimits = [];
+  const unhookedTable = {
+    count: async () => unhookedRows.length,
+    orderBy: () => ({
+      reverse: () => ({
+        limit(n) {
+          unhookedLimits.push(n);
+          return { toArray: async () => unhookedRows.slice().reverse().slice(0, n) };
+        },
+      }),
+    }),
+  };
+  const unhookedReader = createNewestPlaybackEventsReader(50);
+  await unhookedReader(unhookedTable);
+  unhookedRows.push({ eventId: 'e13', positionSeconds: 10, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 13)).toISOString() });
+  await unhookedReader(unhookedTable);
+  assert.equal(unhookedLimits.at(-1), 50);
 });
