@@ -1,13 +1,14 @@
-import { APP_SKIP_MULTIPLIER } from './listeningMemory.js';
+import { APP_SKIP_MULTIPLIER, skipWeight } from './listeningMemory.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DAY_KEY = date => date.toISOString().slice(0, 10);
 
 export const WEIGHTS = Object.freeze({
   earlySkip: -1.0,
-  skip: -0.5,
-  lateSkip: -0.15,
-  nearCompleteSkip: -0.05,
+  skip: -0.8,
+  midSkip: -0.6,
+  lateSkip: -0.25,
+  nearCompleteSkip: 0,
   complete: 0.5,
   replay: 1.0,
   like: 1.5,
@@ -38,15 +39,8 @@ export function outcomeWeight(event = {}) {
     // Session-ending navigation is neutral; only user-skip carries a negative song judgement.
     case 'user-prev': return 0;
     case 'user-skip': {
-      const position = eventPosition(event);
-      const duration = Number(event.durationSeconds);
-      let weight;
-      if (position < 10) weight = WEIGHTS.earlySkip;
-      else if (Number.isFinite(duration) && duration > 0 && position / duration >= 0.8) weight = WEIGHTS.nearCompleteSkip;
-      else if (position <= 60) weight = WEIGHTS.skip;
-      else weight = WEIGHTS.lateSkip;
-      // Skipping something the app chose is a rejected suggestion, so it counts for more.
-      return APP_PICKERS.has(event.pickedBy) ? weight * APP_SKIP_MULTIPLIER : weight;
+      const weight = skipWeight(event);
+      return weight ? -weight * (APP_PICKERS.has(event.pickedBy) ? APP_SKIP_MULTIPLIER : 1) : 0;
     }
     case 'playback-complete': return WEIGHTS.complete;
     // The DJ crossfades out of a song near its end without logging playback-complete.
@@ -135,7 +129,6 @@ function meanUnit(vectors) {
   return unit(mean);
 }
 
-// Unused by the application: retained for future queue-replacement training.
 export function queueReplaceSignals(events = [], vectorOf = () => null) {
   const signals = [];
   for (const replacement of events) {

@@ -18,6 +18,7 @@ import {
   buildContextualTasteProfile,
   buildUpNextRecommendations,
   enrichPlaybackEvent,
+  extractContextualCandidateFeatures,
   getPlaybackContext,
   isLearnedAudioProvider,
   PLAYBACK_SESSION_GAP_MS,
@@ -38,6 +39,59 @@ import {
 } from './embeddingService.js';
 
 const baseTime = Date.parse('2026-08-01T10:00:00.000Z');
+
+test('skip records share position weights and retain actual skip counts and timestamps', () => {
+  const events = [playbackEvent('a', 'user-skip', 0, { positionSeconds: 12, pickedBy: 'dj' }), playbackEvent('a', 'user-skip', 1000, { positionSeconds: 180 }), playbackEvent('a', 'playback-complete', 2000)];
+  const track = sessionizePlaybackEvents(events)[0].tracks[0];
+  assert.equal(track.negativeWeight, 1);
+  const profile = buildContextualTasteProfile([{ songKey: 'a', track: 'A' }], events, { now: baseTime + 3000 });
+  assert.equal(profile.skipCountByKey.get('a'), 2);
+  assert.equal(profile.lastSkippedAtByKey.get('a'), baseTime + 1000);
+});
+
+test('vectorless candidates use metadata similarity for taste and skip affinity', () => {
+  const songs = [{ songKey: 'liked', artist: 'Same Artist', track: 'Electric Lights', genre: 'electronic' }, { songKey: 'near', artist: 'Same Artist', track: 'Electric Lights Remix', genre: 'electronic' }, { songKey: 'far', artist: 'Other Artist', track: 'Different Song', genre: 'folk' }];
+  const profile = buildContextualTasteProfile(songs, [], { targetSpace: 'gemma', targetDimensions: 2, likedSongKeys: ['liked'], now: baseTime });
+  const near = extractContextualCandidateFeatures(songs[1], { profile }).features[0];
+  const far = extractContextualCandidateFeatures(songs[2], { profile }).features[0];
+  assert.ok(near > far && near <= 1 && far >= 0);
+  const skipped = buildContextualTasteProfile(songs, [playbackEvent('liked', 'user-skip', 0, { positionSeconds: 5 })], { targetSpace: 'gemma', targetDimensions: 2, now: baseTime });
+  const nearSkip = extractContextualCandidateFeatures(songs[1], { profile: skipped }).features[3];
+  const farSkip = extractContextualCandidateFeatures(songs[2], { profile: skipped }).features[3];
+  assert.ok(nearSkip > farSkip && nearSkip <= 1 && farSkip >= 0);
+});
+
+test('stage one retains metadata matches without audio vectors', () => {
+  const seed = { songKey: 'seed', artist: 'Unique Artist', track: 'Distinctive Song', genre: 'folk' };
+  const near = { songKey: 'near', artist: 'Unique Artist', track: 'Distinctive Song Remix', genre: 'folk' };
+  const others = Array.from({ length: 160 }, (_, i) => ({ songKey: `v${i}`, artist: `Artist ${i}`, track: `Song ${i}`, playCount: 10 }));
+  const vectors = new Map([[seed.songKey, { vector: [1, 0] }], ...others.map(song => [song.songKey, { vector: [1, 0] }])]);
+  const songs = [seed, ...others, near];
+  const profile = buildContextualTasteProfile(songs, [], { gemmaVectors: vectors, likedSongKeys: ['seed'], now: baseTime });
+  const ranked = rankContextualSongs(songs, { profile, gemmaVectors: vectors, fullScanBelow: 1, stage1Limit: 1, limit: 200, now: baseTime });
+  assert.ok(ranked.some(song => song.songKey === 'near'));
+});
+
+test('Up Next normalizes audio and metadata similarities with contextual scores', async () => {
+  const songs = [{ songKey: 'current', track: 'Current', artist: 'A' }, { songKey: 'a', track: 'Current remix', artist: 'A' }, { songKey: 'b', track: 'Other', artist: 'B' }];
+  const gemmaVectors = new Map([['current', { vector: [1, 0] }], ['b', { vector: [-1, 0] }]]);
+  const recs = await buildUpNextRecommendations({ currentSong: songs[0], librarySongs: songs, gemmaVectors, now: baseTime });
+  assert.equal(recs.length, 2);
+  assert.ok(recs.every(rec => rec.recommendationScore >= 0 && rec.recommendationScore <= 1));
+  assert.ok(recs.find(rec => rec.songKey === 'a').recommendationScore > recs.find(rec => rec.songKey === 'b').recommendationScore);
+});
+
+test('Up Next steers away from a rejected queue in the current session', async () => {
+  const songs = ['current', 'old', 'near', 'far'].map(songKey => ({ songKey, track: songKey, artist: songKey }));
+  const gemmaVectors = new Map([['current', { vector: [0, 1] }], ['old', { vector: [1, 0] }], ['near', { vector: [1, 0] }], ['far', { vector: [-1, 0] }]]);
+  const starts = [playbackEvent('old', 'playback-start', 0, { queueId: 'old-q' })];
+  const replacement = playbackEvent('current', 'queue-replaced', 1000, { previousQueueId: 'old-q', skipsInPreviousQueue: 2 });
+  const run = playbackEvents => buildUpNextRecommendations({ currentSong: songs[0], librarySongs: songs, gemmaVectors, playbackEvents, now: baseTime + 2000 });
+  const before = await run([...starts, { ...replacement, skipsInPreviousQueue: 1 }]);
+  const after = await run([...starts, replacement]);
+  const gap = recs => recs.find(r => r.songKey === 'far').recommendationScore - recs.find(r => r.songKey === 'near').recommendationScore;
+  assert.ok(gap(after) > gap(before));
+});
 
 function playbackEvent(songKey, eventType, offsetMs, extra = {}) {
   return {
