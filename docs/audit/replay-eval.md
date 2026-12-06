@@ -1,30 +1,64 @@
 # Offline replay evaluation
 
-Run locally with exports from the same library:
+Run strictly offline and locally on exported library and playback history files. The script never makes network calls or uploads any data; keep all exports and evaluation outputs private because playback logs reflect personal listening habits.
 
 ```sh
 node scripts/replay-eval.mjs --events events.json --songs songs.json \
   --vectors vectors.json --warmup 20 > replay-results.json
 ```
 
-`--events` and `--songs` are required; `--vectors` and `--warmup` are optional. Standard output contains JSON; progress and a compact Markdown table go to standard error. Omit `--vectors` when vectors are already on song records. Keep the exports and results private: playback history can reveal personal listening habits.
+## CLI usage
 
-## Inputs
+```sh
+node scripts/replay-eval.mjs --events <path> [--songs <path>] [--vectors <path>] [options]
+```
 
-- Events: a JSON array of IndexedDB `playbackEvents` rows. Playback rows need a `songKey`, an `eventType`, and a parseable `createdAt`; `recommendation-shown` rows can instead have a `songKeys` array. User-picked playback starts and playback completions are evaluation targets; skip events contribute to the prior listening history. Starts with no resolved picker are treated as user picks, including imported history where the picker is unknown; this can include auto-advance starts with incomplete provenance. Fields such as `pickedBy`, `startedBy`, `positionSeconds`, and `durationSeconds` affect interpretation of the events.
-- Songs: a JSON array of library song records keyed by `songKey`. Song metadata and optional numeric `vector` arrays are used by the recommendation functions.
-- Vectors: an optional JSON object mapping each `songKey` to a numeric array or an object with a `vector` array. Entries override vectors on matching songs. Use vectors from a consistent embedding space.
+- `--events <path>` (required): playback history JSON.
+- `--songs <path>` (required unless `--events` is an analytics export that already embeds `songs`): library song records.
+- `--vectors <path>` (optional): external vectors JSON. Omit when vectors are already stored on song records or when evaluating metadata-only fallback.
+- `--warmup <N>` (optional, default `20`): non-negative integer number of chronologically ordered events processed before scoring begins.
+- `--profile-refresh <N>` (optional, default `20`): positive integer interval between contextual taste profile rebuilds; listening memory, play counts, likes, and session seed state still update on every event. Set `--profile-refresh 1` for exact per-event profile recalculation.
+- `--quiet` (optional): suppresses `Replay X/Y events` progress lines on stderr while still printing the Markdown summary tables.
+- `-h`, `--help`: prints usage and exits with status `0`.
 
-Events are processed in chronological order. The evaluator builds each prediction from earlier events only. The taste profile is refreshed every 20 processed events; listening memory and play counts update for every event. Rankings between profile refreshes are therefore an approximation of a full recalculation. For a completion paired with a start, it uses the prediction made before that start. A completion is not counted again when its start was already an eligible target. A completion without a recorded start is scored at the completion event. Warm-up is measured in events, so it should be large enough to provide useful listening history. Targets outside the candidate library are excluded from ranking metrics and counted as `skippedMissing`.
+Standard output receives JSON; progress and Markdown summary tables go to standard error. Bad CLI flags, unreadable files, invalid JSON, malformed shapes, empty song libraries, or event logs with no valid timestamped events exit with status `1` and an explanatory error on standard error.
+
+## Supported input formats
+
+- **Events (`--events`)**:
+  - Plain JSON array of `playbackEvents` objects (`songKey`, `eventType`, parseable `createdAt`, plus optional `pickedBy`, `sourceType`, `positionSeconds`, `durationSeconds`, `sessionId`, `songKeys`).
+  - Drive log format (`sisic-playback-log.json`): `{ schemaVersion, events, dailySummaries }` (or `playbackEvents` / `playbackSummaries`). Expanded with `driveLogToEvents` so `dailySummaries` extend history without double-counting events already present in `events`. Tracked `represented` summary entries with source timestamps are evaluated normally; coarse legacy daily summary counts (without per-event timestamps) update prior listening history only and are excluded from ranking/skip-risk targets (`syntheticHistoryEvents`).
+  - Analytics export (`sisic-music-export-*.json`): `{ schemaVersion, songs, playbackEvents }`.
+- **Songs (`--songs`)**:
+  - Plain JSON array of library song records, or `{ songs: [...] }` (such as a Drive song index).
+  - Deleted, duplicate, and keyless rows are excluded, and library order is canonicalised by `songKey`. Present-day aggregates (`playCount`, `playlistKeys`, `lastPlayedAt`, `vector`) are stripped so future state cannot leak into historical predictions.
+- **Vectors (`--vectors`)**:
+  - Object map `{ [songKey]: number[] | { vector, embeddingModel?, model? } }`.
+  - Array of vector rows `[{ songKey, vector, embeddingModel? }]`.
+  - Vector pack `{ model, dimensions, songs: [{ songKey, vector | vectorI8, vectorScale, ... }] }` (such as `vectors-v4.json`), matched via `matchExportToLibrary` and decoded with `decodeInt8Base64Unit`.
+  - External vectors override vectors attached to song records. The active compatible vector space `(model, dimensions)` is selected deterministically (preferring pack metadata, then `GEMMA_MODEL_PREFERENCE`, then largest group). Songs lacking a valid vector in that active space are treated as unvectored (`vectorSpace.unvectoredSongs`) and use the metadata fallback.
+
+## Chronological replay and leakage prevention
+
+Events are sorted chronologically by `createdAt` with a deterministic tie-breaker (`eventType` phase, `songKey`, `eventType`, event id, input index) so permuted exports produce identical results. At each evaluated event `i >= warmup`:
+
+- Predictions use only `previous` events strictly prior to `i` (never the target event, future events, or present-day song counts).
+- The taste profile is first built at the start of post-warmup evaluation so warmup history is included immediately, and refreshes every `--profile-refresh` events thereafter.
+- User-picked starts (including starts with unknown provenance) and completions whose start was not already an eligible target are scored as ranking queries. Plays whose start occurred before `warmup` are not scored on later completion.
 
 ## Reading the results
 
-Hit@10 and hit@60 are the fractions of evaluated targets whose song appears in the respective top ranks. MRR is the mean reciprocal rank of the target; targets outside the candidate library are excluded. Higher is better. Compare variants on the same inputs and warm-up, and check the sample counts before drawing conclusions.
+- **Ranking metrics** (per variant `current` and `split`):
+  - `hitAt10`, `hitAt60`: fraction of evaluated queries whose target ranks in the top 10 or top 60.
+  - `ndcgAt10`, `ndcgAt60`: normalised discounted cumulative gain ($1 / \log_2(\text{rank} + 1)$ when within cutoff, else `0`).
+  - `mrr`: mean reciprocal rank ($1 / \text{rank}$) across all evaluated queries.
+- **Calibration gap (`calibrationGap`, `byTargetVector`, `bySeedVector`)**:
+  - `scoreDistribution` compares candidate score `mean`, `p10`, `p50`, and `p90` (deterministic Knuth-hashed bounded sample of up to 64 per query, 50,000 overall) between vectored and unvectored candidates.
+  - `calibrationGap` reports `meanScoreGap`, `medianScoreGap`, `p90ScoreGap` (vectored minus unvectored), `catalogVectoredShare`, `top10VectoredShare`, and `top10ShareGap`.
+  - `byTargetVector` splits ranking metrics by whether the evaluated target song has a compatible vector (`withVector` vs `withoutVector`, plus `gap`).
+  - `bySeedVector` splits ranking metrics by whether the preceding track in the listening session (within the 20-minute session gap or matching `sessionId`) has a compatible vector (`withVector`, `withoutVector`, `noSeed`, plus `gap`).
+- **Skip-risk reliability (`skipRiskAuc`, `skipRiskCalibration`)**:
+  - Evaluates `predictSkip` predictions made at post-warmup starts against subsequent `user-skip` (`1`) vs completion (`0`) outcomes.
+  - Reports ROC AUC (`skipRiskAuc`), Brier score (`brier`), 10-bin reliability table (`bins`), Expected Calibration Error (`ece`), and Maximum Calibration Error (`mce`).
 
-Skip AUC measures how well the predicted skip risk at a start orders subsequent skips versus completions. It needs both outcome classes; a missing value means the available labels do not support the calculation, not that performance is zero.
-
-The score distributions compare candidate scores for tracks with and without vectors using the mean and p10, p50, and p90. The vectored share of the top 10 shows whether that group dominates the recommendations; the unvectored share is its complement. Percentiles use up to 64 sampled scores per group per query, retained in a bounded sample; the JSON reports its size. Means use all candidate scores. These are calibration diagnostics, not measures of listening quality; catalog composition also affects them.
-
-The baseline uses the current skip weighting. The split variant separates negative vectors by early, mid, and late skip kind, with weights 1, 0.6, and 0.25 respectively, so their effect on ranking can be compared against the baseline. Scores use the app’s contextual features and prior weights, ranked by raw score without stage-one filtering or artist/work diversification. The split sums are cumulative and do not apply forgiveness or time decay, so the variant changes more than the separation by skip kind. The split variant is an offline experiment and does not change the app’s production ranker.
-
-Historical playback reflects what was available and previously chosen, not a randomized experiment. Catalog changes, missing vectors, imported histories with limited picker information, and the choice of warm-up all affect the results. Replay scores are useful for comparing changes on the same export, but they do not prove an online improvement.
+The `split` variant separates negative skip vectors by early (`< 10s`), mid (`10s–60s`), and late (`>= 60s`) skip positions with weights `1`, `0.6`, and `0.25`. It is an offline diagnostic only and does not alter the production ranker. Replay metrics reflect historical choices rather than a randomized online test.
