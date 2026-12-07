@@ -51,6 +51,7 @@ function cacheRequestKey(request) {
   return typeof request === 'string' ? request : request?.url || '';
 }
 
+// Cross-tab safety relies on Web Locks (including iOS Safari 15.4+); the fallback is per-tab only.
 function serialized(task) {
   const run = () => globalThis.navigator?.locks?.request
     ? navigator.locks.request('sisic-offline-storage', task)
@@ -393,9 +394,9 @@ export function getOfflineState(song) {
     return { status: 'saving', loaded: active.loaded, total: active.total, progress, bytes: 0, error: '' };
   }
 
-  const error = failedSaves.get(fileId);
-  if (error) {
-    return { status: 'failed', loaded: 0, total: null, progress: null, bytes: 0, error };
+  const failure = failedSaves.get(fileId);
+  if (failure) {
+    return { status: 'failed', loaded: 0, total: null, progress: null, bytes: 0, error: failure.error, operation: failure.operation };
   }
 
   if (savedBytesByFileId.has(fileId)) {
@@ -407,7 +408,7 @@ export function getOfflineState(song) {
 
 /** Compares two UI offline state snapshots for equality. */
 export function sameOfflineState(a, b) {
-  return a.status === b.status && a.loaded === b.loaded && a.total === b.total && a.progress === b.progress && a.bytes === b.bytes && a.error === b.error;
+  return a.status === b.status && a.loaded === b.loaded && a.total === b.total && a.progress === b.progress && a.bytes === b.bytes && a.error === b.error && a.operation === b.operation;
 }
 
 /** Runs the offline cache action matching a song's current UI status. */
@@ -545,7 +546,7 @@ export async function removeOffline(song) {
   const fileId = song.driveFileId;
   if (!globalThis.caches) {
     const error = new Error('Offline storage is unavailable in this browser.');
-    failedSaves.set(fileId, formatStorageError(error, 'Offline storage is unavailable in this browser.'));
+    failedSaves.set(fileId, { operation: 'remove', error: formatStorageError(error, 'Offline storage is unavailable in this browser.') });
     notifyListeners(fileId);
     throw error;
   }
@@ -557,7 +558,7 @@ export async function removeOffline(song) {
       await cleanupOfflineEntry(audio, metadata, fileId);
       changed(fileId);
     } catch (error) {
-      failedSaves.set(fileId, formatStorageError(error, 'Could not remove offline copy.'));
+      failedSaves.set(fileId, { operation: 'remove', error: formatStorageError(error, 'Could not remove offline copy.') });
       notifyListeners(fileId);
       throw error;
     }
@@ -568,7 +569,7 @@ export function cancelOffline(song) {
   const fileId = song?.driveFileId;
   if (!fileId) return false;
   const active = inFlightSaves.get(fileId);
-  if (!active) return false;
+  if (!active || active.committed) return false;
   active.userAborted = true;
   active.abortController.abort();
   return true;
@@ -634,13 +635,13 @@ export async function saveOffline(
   const fileId = song.driveFileId;
   if (!globalThis.caches) {
     const error = new Error('Offline storage is unavailable in this browser.');
-    failedSaves.set(fileId, formatStorageError(error, 'Offline storage is unavailable in this browser.'));
+    failedSaves.set(fileId, { operation: 'save', error: formatStorageError(error, 'Offline storage is unavailable in this browser.') });
     notifyListeners(fileId);
     throw error;
   }
   if (!Number.isFinite(budget) || budget < 0) {
     const error = new Error('Invalid offline storage budget.');
-    failedSaves.set(fileId, formatStorageError(error, 'Invalid offline storage budget.'));
+    failedSaves.set(fileId, { operation: 'save', error: formatStorageError(error, 'Invalid offline storage budget.') });
     notifyListeners(fileId);
     throw error;
   }
@@ -794,39 +795,46 @@ export async function saveOffline(
       const getProtectedIds = () => getProtectedOfflineFileIds([fileId, activeDriveFileId]);
       let remainingEntries = [...cleanEntries];
 
-      try {
-        while (true) {
-          if (controller.signal.aborted) throw createAbortError();
-          const protectedFileIds = getProtectedIds();
-          const currentBytes = remainingEntries.reduce((sum, entry) => sum + Math.max(0, Number(entry.bytes) || 0), 0);
-          if (currentBytes + blob.size <= effectiveBudget) break;
-
-          const evictions = selectOfflineEvictions(remainingEntries, blob.size, effectiveBudget, { protectedFileIds });
-          const plannedIds = new Set(evictions.map(item => item.driveFileId));
-          const bytesAfterEviction = remainingEntries
-            .filter(item => !plannedIds.has(item.driveFileId))
-            .reduce((sum, entry) => sum + Math.max(0, Number(entry.bytes) || 0), 0);
-
-          if (!evictions.length || bytesAfterEviction + blob.size > effectiveBudget) {
-            throw new Error(
+      const evictToBudget = async (forceOne = false) => {
+        try {
+          while (true) {
+            const protectedFileIds = getProtectedIds();
+            const currentBytes = remainingEntries.reduce((sum, entry) => sum + Math.max(0, Number(entry.bytes) || 0), 0);
+            if (!forceOne && currentBytes + blob.size <= effectiveBudget) break;
+            const evictions = selectOfflineEvictions(remainingEntries, blob.size, effectiveBudget, { protectedFileIds });
+            const selectedIds = new Set(evictions.map(item => item.driveFileId));
+            const remainingBytes = remainingEntries.filter(item => !selectedIds.has(item.driveFileId))
+              .reduce((sum, entry) => sum + Math.max(0, Number(entry.bytes) || 0), 0);
+            if (remainingBytes + blob.size > effectiveBudget) throw new Error(
               protectedFileIds.size > 1
                 ? 'Not enough offline storage space without removing the currently playing song.'
                 : 'This song exceeds the offline storage budget.',
             );
+            const candidates = evictions.length ? evictions : selectOfflineEvictions(remainingEntries, 0, 0, { protectedFileIds });
+            const victim = candidates[0];
+            if (!victim) throw new Error(protectedFileIds.size > 1
+              ? 'Not enough offline storage space without removing the currently playing song.'
+              : 'This song exceeds the offline storage budget.');
+            if (getProtectedIds().has(victim.driveFileId)) continue;
+            evictedAny = await cleanupOfflineEntry(audio, metadata, victim.driveFileId) || evictedAny;
+            remainingEntries = remainingEntries.filter(item => item.driveFileId !== victim.driveFileId);
+            forceOne = false;
           }
-
-          const victim = evictions[0];
-          // Recheck active songs across tabs immediately before each deletion.
-          if (getProtectedIds().has(victim.driveFileId)) continue;
-          evictedAny = await cleanupOfflineEntry(audio, metadata, victim.driveFileId) || evictedAny;
-          remainingEntries = remainingEntries.filter(item => item.driveFileId !== victim.driveFileId);
+        } finally {
+          if (evictedAny) changed();
         }
-      } finally {
-        if (evictedAny) changed();
-      }
+      };
 
-      const remainingEvictable = remainingEntries
-        .sort((a, b) => (Number(a.lastPlayedAt || a.savedAt) || 0) - (Number(b.lastPlayedAt || b.savedAt) || 0));
+      // Check feasibility without deleting anything before the new copy is written.
+      const planned = selectOfflineEvictions(remainingEntries, blob.size, effectiveBudget, { protectedFileIds: getProtectedIds() });
+      const plannedIds = new Set(planned.map(item => item.driveFileId));
+      const bytesAfterEviction = remainingEntries.filter(item => !plannedIds.has(item.driveFileId))
+        .reduce((sum, entry) => sum + Math.max(0, Number(entry.bytes) || 0), 0);
+      if (bytesAfterEviction + blob.size > effectiveBudget) {
+        throw new Error(getProtectedIds().size > 1
+          ? 'Not enough offline storage space without removing the currently playing song.'
+          : 'This song exceeds the offline storage budget.');
+      }
 
       const now = Date.now();
       const pendingMeta = {
@@ -847,34 +855,21 @@ export async function saveOffline(
       try {
         if (controller.signal.aborted) throw createAbortError();
         await writeMetadata(metadata, pendingMeta);
-        while (true) {
+        try {
+          await audio.put(url, new Response(blob, { headers: audioHeaders }));
+        } catch (putError) {
           if (controller.signal.aborted) throw createAbortError();
-          try {
-            await audio.put(url, new Response(blob, { headers: audioHeaders }));
-            break;
-          } catch (putError) {
-            if (controller.signal.aborted) throw createAbortError();
-            if (isQuotaExceededError(putError)) {
-              let victim = null;
-              while (remainingEvictable.length > 0) {
-                const candidate = remainingEvictable.shift();
-                if (!getProtectedIds().has(candidate.driveFileId)) {
-                  victim = candidate;
-                  break;
-                }
-              }
-              if (victim) {
-                await cleanupOfflineEntry(audio, metadata, victim.driveFileId);
-                changed();
-                continue;
-              }
-            }
-            throw putError;
-          }
+          if (!isQuotaExceededError(putError)) throw putError;
+          if (!remainingEntries.some(entry => !getProtectedIds().has(entry.driveFileId))) throw putError;
+          await evictToBudget(true);
+          if (controller.signal.aborted) throw createAbortError();
+          await audio.put(url, new Response(blob, { headers: audioHeaders }));
         }
         if (controller.signal.aborted) throw createAbortError();
         await writeMetadata(metadata, { ...pendingMeta, complete: true, status: 'saved' });
         if (controller.signal.aborted) throw createAbortError();
+        state.committed = true;
+        await evictToBudget();
       } catch (writeError) {
         await cleanupOfflineEntry(audio, metadata, fileId);
         if (writeError?.name === 'AbortError' || controller.signal.aborted) {
@@ -901,7 +896,7 @@ export async function saveOffline(
     if (state.userAborted) {
       failedSaves.delete(fileId);
     } else if (error?.name !== 'AbortError' || !signal?.aborted) {
-      failedSaves.set(fileId, formatStorageError(error, 'Could not update offline storage.'));
+      failedSaves.set(fileId, { operation: 'save', error: formatStorageError(error, 'Could not update offline storage.') });
     }
     throw error;
   }).finally(() => {
@@ -917,8 +912,8 @@ export async function saveOffline(
 }
 
 export async function retryOffline(song, options = {}) {
-  if (song?.driveFileId) failedSaves.delete(song.driveFileId);
-  return saveOffline(song, options);
+  const operation = failedSaves.get(song?.driveFileId)?.operation;
+  return operation === 'remove' ? removeOffline(song) : saveOffline(song, options);
 }
 
 function isAbortOrAuthOrNetworkError(error, driveService, message) {

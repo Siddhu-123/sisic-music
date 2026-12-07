@@ -681,12 +681,55 @@ test('cancelOffline after download finishes aborts while waiting for storage loc
       { 'Content-Type': 'audio/mpeg', 'Content-Length': '6' },
     );
     await assert.rejects(
-      saveOffline(songB, { streamUrl: 'https://example.test/stream/mid-write-id' }),
+      saveOffline(songB, { budget: 8, streamUrl: 'https://example.test/stream/mid-write-id' }),
       err => err.name === 'AbortError',
     );
     assert.equal(getOfflineState(songB).status, 'idle');
     assert.equal(await audio.match(offlineAudioUrl(songB.driveFileId)), undefined);
     assert.equal(await metadata.match('http://localhost/offline-metadata/mid-write-id'), undefined);
+    assert.equal(await isOffline(existing), true, 'cancelled write must preserve previously saved copies');
+  } finally {
+    globalThis.caches = prevCaches;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('retryOffline retries a failed removal', async () => {
+  const prevCaches = globalThis.caches;
+  const prevFetch = globalThis.fetch;
+  const base = storage();
+  let failRemoval = false;
+  globalThis.caches = {
+    async open(name) {
+      if (failRemoval && name === OFFLINE_AUDIO_CACHE) {
+        failRemoval = false;
+        throw new Error('temporary removal failure');
+      }
+      const cache = await base.open(name);
+      if (name !== OFFLINE_AUDIO_CACHE) return cache;
+      return {
+        match: key => cache.match(key),
+        put: (key, response) => cache.put(key, response),
+        keys: () => cache.keys(),
+        delete: key => cache.delete(key),
+      };
+    },
+  };
+  try {
+    const song = { songKey: 'retry-remove', driveFileId: 'retry-remove-id' };
+    let downloads = 0;
+    globalThis.fetch = async () => {
+      downloads += 1;
+      return makeStreamResponse([new Uint8Array(4)], { 'Content-Type': 'audio/mpeg', 'Content-Length': '4' });
+    };
+    await saveOffline(song, { streamUrl: 'https://example.test/retry-remove' });
+    failRemoval = true;
+    await assert.rejects(removeOffline(song), /temporary removal failure/);
+    assert.equal(getOfflineState(song).status, 'failed');
+    await retryOffline(song);
+    assert.equal(await isOffline(song), false);
+    assert.equal(getOfflineState(song).status, 'idle');
+    assert.equal(downloads, 1);
   } finally {
     globalThis.caches = prevCaches;
     globalThis.fetch = prevFetch;
