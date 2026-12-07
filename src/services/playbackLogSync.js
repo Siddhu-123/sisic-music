@@ -182,12 +182,19 @@ export function compactEventsIntoSummaries(summaries, events) {
       represented,
     };
 
+    // Legacy aggregates have no IDs. Treat matching song/day/type events as
+    // retries until their anonymous slots are filled; then count new events.
+    const kind = isStart ? 'start' : isComplete ? 'complete' : isDjComplete ? 'dj-complete'
+      : isSkip ? (eventPosition(event) < EARLY_SKIP_SECONDS ? 'early-skip' : 'late-skip') : null;
+    const field = { start: 'starts', complete: 'completes', 'dj-complete': 'djCompletes', 'early-skip': 'earlySkips', 'late-skip': 'lateSkips' }[kind];
+    const covered = field && (Number(s[field]) || 0) > represented.filter(entry => entry?.kind === kind).length;
     const rawPos = event.positionSeconds ?? event.secondsPlayed ?? event.currentTime;
     const rawDur = event.durationSeconds ?? event.duration;
     const posNum = rawPos != null && Number.isFinite(Number(rawPos)) ? Number(rawPos) : null;
     const durNum = rawDur != null && Number.isFinite(Number(rawDur)) ? Number(rawDur) : null;
     const details = {
       createdAt: event.createdAt,
+      ...(covered ? { legacyCovered: true } : {}),
       ...(event.sessionId ? { sessionId: event.sessionId } : {}),
       ...(event.sourceType ? { sourceType: event.sourceType } : {}),
       ...(posNum != null ? { positionSeconds: posNum } : {}),
@@ -199,30 +206,32 @@ export function compactEventsIntoSummaries(summaries, events) {
     } else if (isStart) {
       const picker = resolveCompactedPicker(event);
       lastStartPicker.set(songKey, picker);
-      s.starts += 1;
-      if (picker === 'user') s.userStarts += 1; else if (picker) s.appStarts += 1;
-      if (picker) s.startPickers = incrementBucket(s.startPickers, picker);
+      if (!covered) {
+        s.starts += 1;
+        if (picker === 'user') s.userStarts += 1; else if (picker) s.appStarts += 1;
+        if (picker) s.startPickers = incrementBucket(s.startPickers, picker);
+      }
       s.lastPlayedAt = laterIso(s.lastPlayedAt, event.createdAt);
       s.represented.push({ id: eventId, kind: 'start', ...(picker ? { pickedBy: picker } : {}), ...details });
     } else if (isComplete) {
       const picker = resolveCompactedPicker(event, lastStartPicker.get(songKey) || null);
-      s.completes += 1;
+      if (!covered) s.completes += 1;
       s.lastPlayedAt = laterIso(s.lastPlayedAt, event.createdAt);
       s.represented.push({ id: eventId, kind: 'complete', ...details, ...(picker ? { pickedBy: picker } : {}) });
     } else if (isDjComplete) {
       const picker = resolveCompactedPicker(event, lastStartPicker.get(songKey) || null);
-      s.djCompletes += 1;
+      if (!covered) s.djCompletes += 1;
       s.lastPlayedAt = laterIso(s.lastPlayedAt, event.createdAt);
       s.represented.push({ id: eventId, kind: 'dj-complete', ...details, ...(picker ? { pickedBy: picker } : {}) });
     } else if (isSkip) {
       const picker = resolveCompactedPicker(event, lastStartPicker.get(songKey) || null);
       const isEarly = eventPosition(event) < EARLY_SKIP_SECONDS;
       if (isEarly) {
-        s.earlySkips += 1;
-        if (picker) s.earlySkipPickers = incrementBucket(s.earlySkipPickers, picker);
+        if (!covered) s.earlySkips += 1;
+        if (!covered && picker) s.earlySkipPickers = incrementBucket(s.earlySkipPickers, picker);
       } else {
-        s.lateSkips += 1;
-        if (picker) s.lateSkipPickers = incrementBucket(s.lateSkipPickers, picker);
+        if (!covered) s.lateSkips += 1;
+        if (!covered && picker) s.lateSkipPickers = incrementBucket(s.lateSkipPickers, picker);
       }
       s.lastSkippedAt = laterIso(s.lastSkippedAt, event.createdAt);
       s.represented.push({ id: eventId, kind: isEarly ? 'early-skip' : 'late-skip', ...details, ...(picker ? { pickedBy: picker } : {}) });
@@ -244,8 +253,9 @@ export function mergePlaybackLog(current = {}, incoming = [], { cap = MAX_PLAYBA
     if (event && event.id) byId.set(event.id, event);
   }
   const sorted = [...byId.values()].sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt));
-  const events = sorted.slice(0, cap);
-  const evicted = sorted.slice(cap);
+  const evicted = sorted.slice(cap).filter(event => canCompactPlaybackEvent(event, { requireId: true }));
+  const evictedIds = new Set(evicted.map(event => event.id));
+  const events = sorted.filter(event => !evictedIds.has(event.id));
   const dailySummaries = evicted.length
     ? compactEventsIntoSummaries(current.dailySummaries, evicted)
     : (isPlainObject(current.dailySummaries) ? current.dailySummaries : {});
@@ -352,6 +362,7 @@ export function summariesToEvents(dailySummaries) {
           }
         }
         remainder.userStarts = Math.max(0, (Number(s.userStarts) || 0) - raw.represented.filter(entry => entry?.kind === 'start' && entry.pickedBy === 'user').length);
+        remainder.listenedSeconds = Math.max(0, (Number(s.listenedSeconds) || 0) - raw.represented.filter(entry => entry?.legacyCovered).reduce((n, entry) => n + eventPosition(entry), 0));
         delete remainder.represented;
         const legacy = summariesToEvents({ [day]: { [songKey]: remainder } });
         events.push(...legacy.map(event => ({ ...event, id: `${event.id}:legacy` })));
@@ -395,58 +406,74 @@ export function summariesToEvents(dailySummaries) {
       if (storedSeconds > 0) {
         const emittedSeconds = s.djCompletes * 180 + s.earlySkips * 15 + s.lateSkips * 120;
         const remaining = Math.max(0, storedSeconds - emittedSeconds);
-        if (remaining > 0) {
-          push('listening', 0, { eventType: 'playback-stop', positionSeconds: remaining, summaryListeningTime: true });
-        }
+        push('listening', 0, { eventType: 'playback-stop', positionSeconds: remaining, summaryListeningTime: true });
       }
     }
   }
   return events;
 }
 
-/**
- * Drop synthetic events that are already represented by raw events and dedupe both raw
- * (by id/eventId) and synthetic (by sourceEventId or synthetic id) events:
- * - Tracked summaries (carrying `sourceEventId`) are dropped only when that raw event id is present.
- * - Legacy summaries (without `sourceEventId`) fall back to day-level shadowing.
- */
+/** Reconcile raw rows with represented IDs and anonymous per-song/day counts. */
 export function dropShadowedSynthetic(events = []) {
+  const scope = event => `${utcDay(event.createdAt)}\0${event.songKey || ''}`;
+  const category = event => {
+    if (event.eventType === 'playback-start') return 'start';
+    if (event.eventType === 'playback-complete' || event.eventType === 'complete') return 'complete';
+    if (isQualifyingDjTransition(event)) return 'dj-complete';
+    if (event.eventType === 'user-skip') return eventPosition(event) < EARLY_SKIP_SECONDS ? 'early-skip' : 'late-skip';
+    return null;
+  };
   const rawIds = new Set();
-  const realDays = new Set();
+  const raw = [];
   for (const event of events) {
-    if (event && !event.synthetic) {
-      const id = event.id || event.eventId;
-      if (id) rawIds.add(id);
-      const day = utcDay(event.createdAt);
-      if (day) realDays.add(day);
-    }
+    if (!event || event.synthetic) continue;
+    const id = event.id || event.eventId;
+    const key = id && `${scope(event)}\0${id}`;
+    if (key && rawIds.has(key)) continue;
+    if (key) rawIds.add(key);
+    raw.push(event);
   }
-  const seenRawIds = new Set();
-  const seenSyntheticKeys = new Set();
-  return events.filter(event => {
-    if (!event) return false;
-    if (!event.synthetic) {
-      const id = event.id || event.eventId;
-      if (!id) return true;
-      if (seenRawIds.has(id)) return false;
-      seenRawIds.add(id);
-      return true;
+  const represented = new Set(events.filter(e => e?.synthetic && e.sourceEventId)
+    .map(e => `${scope(e)}\0${e.sourceEventId}`));
+  const available = new Map();
+  for (const event of raw) {
+    const id = event.id || event.eventId;
+    if (id && represented.has(`${scope(event)}\0${id}`)) continue;
+    const type = category(event);
+    if (!type || !event.songKey || !utcDay(event.createdAt)) continue;
+    const key = `${scope(event)}\0${type}`;
+    const rows = available.get(key) || [];
+    rows.push(event);
+    available.set(key, rows);
+  }
+  const seen = new Set();
+  const synthetic = [];
+  const adjustments = new Map();
+  for (const event of events) {
+    if (!event?.synthetic) continue;
+    const key = event.sourceEventId ? `${scope(event)}\0source:${event.sourceEventId}` : `synthetic:${event.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (event.sourceEventId && rawIds.has(`${scope(event)}\0${event.sourceEventId}`)) continue;
+    if (!event.sourceEventId) {
+      const match = `${scope(event)}\0${category(event)}`;
+      const candidates = available.get(match);
+      if (candidates?.length) {
+        const matched = candidates.shift();
+        const key = scope(event);
+        adjustments.set(key, (adjustments.get(key) || 0) + eventPosition(event) - eventPosition(matched));
+        continue;
+      }
     }
-    if (event.sourceEventId) {
-      if (rawIds.has(event.sourceEventId)) return false;
-      const key = `source:${event.sourceEventId}`;
-      if (seenSyntheticKeys.has(key)) return false;
-      seenSyntheticKeys.add(key);
-      return true;
-    }
-    if (realDays.has(utcDay(event.createdAt))) return false;
-    if (event.id) {
-      const key = `synthetic:${event.id}`;
-      if (seenSyntheticKeys.has(key)) return false;
-      seenSyntheticKeys.add(key);
-    }
-    return true;
-  });
+    synthetic.push(event);
+  }
+  for (const event of synthetic) {
+    if (!event.summaryListeningTime) continue;
+    const key = scope(event);
+    event.positionSeconds = Math.max(0, eventPosition(event) + (adjustments.get(key) || 0));
+    adjustments.delete(key);
+  }
+  return [...raw, ...synthetic];
 }
 
 /** Raw Drive events plus synthetic events from summaries, without double counting. */
@@ -484,7 +511,7 @@ function readLeaseRecord(storage, key) {
 }
 
 /**
- * Cross-tab lease fallback using Web Storage when navigator.locks is unavailable.
+ * Cross-tab safety relies on Web Locks; the Web Storage lease is only a best-effort fallback.
  * Uses write-then-verify with a unique owner token and a bounded renewable TTL.
  */
 export async function requestCrossTabLock(lockName, fn, {

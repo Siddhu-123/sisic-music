@@ -299,8 +299,14 @@ test('multi-tab retention respects Web Lock availability and incremental reader 
 
   table.append({ eventId: 'e10', positionSeconds: 10, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 10)).toISOString() });
   const second = await readNewest(table);
-  assert.equal(limits.at(-1), 2);
+  assert.equal(limits.at(-1), 50);
   assert.deepEqual(second.map(r => r.eventId), rows.map(r => r.eventId));
+
+  // A remote update has no local hook; a subsequent local append must not hide it.
+  rows.find(r => r.eventId === 'e1').positionSeconds = 77;
+  table.append({ eventId: 'remote-test', positionSeconds: 1, createdAt: '2026-01-01T00:00:10.500Z' });
+  const afterRemoteUpdate = await readNewest(table);
+  assert.equal(afterRemoteUpdate.find(r => r.eventId === 'e1').positionSeconds, 77);
 
   // Bulk update changing an existing event while also appending a newer one must reload (not serve stale e2).
   table.bulkUpdateAndAppend(
