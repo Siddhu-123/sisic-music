@@ -125,19 +125,15 @@ async function probeDriveStream(streamUrl, signal) {
   }
 }
 
-export async function resolvePlaybackUrl(song, signal) {
+export async function resolveDrivePlaybackUrl(song, signal) {
   signal?.throwIfAborted();
-  if (song?.isTestTrack && typeof window !== 'undefined' && import.meta.env.DEV
-    && isAgentTestSessionActive(import.meta.env.VITE_AGENT_TEST_TOKEN, import.meta.env.VITE_AGENT_TEST_TOKEN_SHA256)) {
-    if (song.testAudioUrl) {
-      return new URL(song.testAudioUrl, window.location.href).href;
-    }
-    return createSynthWavUrl(song.testFreqHz || 220);
-  }
   if (!song?.driveFileId) throw new Error(`"${song?.track || 'This song'}" is queued for Mac preparation.`);
-  const offlineUrl = await getOfflinePlaybackUrl(song).catch(() => null);
-  signal?.throwIfAborted();
-  if (offlineUrl) return offlineUrl;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw Object.assign(
+      new Error('You are offline. Save this track offline or reconnect to stream.'),
+      { name: 'OfflineError' },
+    );
+  }
   if (!driveService.isAuthenticated && driveService.hasAuthorizedSession) {
     await driveService.refreshTokenSilently?.().catch(() => false);
     signal?.throwIfAborted();
@@ -159,4 +155,31 @@ export async function resolvePlaybackUrl(song, signal) {
     if (!probe.ready) throw new Error(probe.message);
   }
   return streamUrl;
+}
+
+export async function resolvePlaybackUrl(song, signal) {
+  signal?.throwIfAborted();
+  if (song?.isTestTrack && typeof window !== 'undefined' && import.meta.env.DEV
+    && isAgentTestSessionActive(import.meta.env.VITE_AGENT_TEST_TOKEN, import.meta.env.VITE_AGENT_TEST_TOKEN_SHA256)) {
+    if (song.testAudioUrl) {
+      return new URL(song.testAudioUrl, window.location.href).href;
+    }
+    return createSynthWavUrl(song.testFreqHz || 220);
+  }
+  if (!song?.driveFileId) throw new Error(`"${song?.track || 'This song'}" is queued for Mac preparation.`);
+  const offlineUrl = await getOfflinePlaybackUrl(song).catch(() => null);
+  signal?.throwIfAborted();
+  if (offlineUrl) {
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      const worker = await waitForStreamWorker(signal);
+      signal?.throwIfAborted();
+      if (worker) return offlineUrl;
+      if (navigator.onLine === false) {
+        throw new Error('Offline playback requires the service worker to be active. Reload once to activate it.');
+      }
+    } else {
+      return offlineUrl;
+    }
+  }
+  return resolveDrivePlaybackUrl(song, signal);
 }
