@@ -242,7 +242,7 @@ export class PlaybackController {
         if (this.pendingGaplessUnmute?.audio === audio) {
           if (type === 'error') this.clearGaplessUnmute({ unmute: true });
           else if ((type === 'seeked' && !audio.element?.seeking)
-            || (type === 'timeupdate' && this.isGaplessSeekReady(audio))) {
+            || (type === 'timeupdate' && this.isGaplessSeekReady(audio, this.pendingGaplessUnmute.threshold))) {
             this.completeGaplessUnmute(audio);
           }
         }
@@ -479,14 +479,21 @@ export class PlaybackController {
     pending.incoming.seek(0);
     pending.incoming.setHandoffMuted(false);
   }
-  isGaplessSeekReady(audio) {
-    return !audio?.element?.seeking && (Number(audio?.currentTime) || 0) < GAPLESS_SEEK_READY_MAX_SECONDS;
+  // The seek has landed once the playhead is back well below where the muted pre-roll had reached.
+  // Comparing with the pre-roll position (not a fixed 2 ms) still works after playback moves on from 0.
+  gaplessSeekThreshold(preRollTime) {
+    const from = Number(preRollTime) || 0;
+    return from > 0 ? Math.max(GAPLESS_SEEK_READY_MAX_SECONDS, Math.min(from / 2, 0.25)) : GAPLESS_SEEK_READY_MAX_SECONDS;
+  }
+  isGaplessSeekReady(audio, threshold = GAPLESS_SEEK_READY_MAX_SECONDS) {
+    return !audio?.element?.seeking && (Number(audio?.currentTime) || 0) < threshold;
   }
   clearGaplessUnmute({ unmute = false } = {}) {
     const pending = this.pendingGaplessUnmute;
     if (!pending) return;
     this.pendingGaplessUnmute = null;
     clearTimeout(pending.timer);
+    clearInterval(pending.interval);
     if (unmute && this.gapless?.incoming !== pending.audio) pending.audio.setHandoffMuted?.(false);
   }
   completeGaplessUnmute(audio) {
@@ -496,10 +503,11 @@ export class PlaybackController {
   }
   // Keep the handed-off deck muted until its seek to 0 settles so buffered pre-roll frames or
   // mid-seek stalls are never heard at the boundary, with a short fallback if seeked never fires.
-  waitGaplessSeekUnmute(audio) {
+  waitGaplessSeekUnmute(audio, preRollTime = 0) {
     this.clearGaplessUnmute({ unmute: true });
     if (!this.active || !audio || (this.audio !== audio && this.pendingAudio !== audio)) return;
-    if (this.isGaplessSeekReady(audio)) {
+    const threshold = this.gaplessSeekThreshold(preRollTime);
+    if (this.isGaplessSeekReady(audio, threshold)) {
       audio.setHandoffMuted?.(false);
       return;
     }
@@ -507,6 +515,10 @@ export class PlaybackController {
     this.lastObservedTime = 0;
     const pending = {
       audio,
+      threshold,
+      interval: setInterval(() => {
+        if (this.pendingGaplessUnmute === pending && this.isGaplessSeekReady(audio, threshold)) this.completeGaplessUnmute(audio);
+      }, 10),
       timer: setTimeout(() => {
         if (this.pendingGaplessUnmute === pending) this.completeGaplessUnmute(audio);
       }, GAPLESS_SEEK_TIMEOUT_MS),
@@ -565,12 +577,13 @@ export class PlaybackController {
       pending.incoming.setHandoffMuted(false);
       return true;
     }
+    const preRollTime = Number(pending.incoming.currentTime) || 0;
     pending.incoming.seek(0);
     this.applySettings(pending.incoming);
     this.loadedSong = null;
     this.select(latestIndex, { keepAudio: true, autoLoad: false, startedBy: 'auto-advance' });
     this.loadAndPlay(nextSong);
-    this.waitGaplessSeekUnmute(pending.incoming);
+    this.waitGaplessSeekUnmute(pending.incoming, preRollTime);
     return true;
   }
   // After a beat-synced mix the new track keeps the tempo it was matched to, then eases back to the user's

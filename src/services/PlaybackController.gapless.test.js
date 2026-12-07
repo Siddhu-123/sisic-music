@@ -8,10 +8,12 @@ class Clock {
   constructor() { this.now = 0; this.id = 0; this.timers = new Map(); this.decks = []; this.samples = []; this.ends = []; }
   setTimeout = (fn, delay = 0) => { const id = ++this.id; this.timers.set(id, { at: this.now + Math.max(1, delay), fn }); return id; };
   clearTimeout = id => this.timers.delete(id);
+  setInterval = (fn, delay) => { const id = ++this.id; this.timers.set(id, { at: this.now + delay, fn, interval: delay }); return id; };
+  clearInterval = id => this.timers.delete(id);
   async tick(ms) {
     for (let i = 0; i < ms; i++) {
       this.now++;
-      for (const [id, timer] of [...this.timers]) if (timer.at <= this.now) { this.timers.delete(id); timer.fn(); }
+      for (const [id, timer] of [...this.timers]) if (timer.at <= this.now) { if (timer.interval) timer.at += timer.interval; else this.timers.delete(id); timer.fn(); }
       await settle();
       const active = this.decks.filter(deck => !deck.paused && deck.src);
       for (const deck of active) {
@@ -81,10 +83,11 @@ class Deck {
 
 async function measure({ crossfade = 0, repeat = false, repeatAll = false, last = false, dj = false, seekPct = null, shuffle = false, smartShuffle = false, ios = false, tickMs = 2400, seekMs = 15, immediateSeekTime = false, suppressSeeked = false } = {}) {
   const clock = new Clock();
-  const original = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  const original = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
   const prevNav = globalThis.navigator;
   if (ios) Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' }, configurable: true });
   globalThis.setTimeout = clock.setTimeout; globalThis.clearTimeout = clock.clearTimeout;
+  globalThis.setInterval = clock.setInterval; globalThis.clearInterval = clock.clearInterval;
   const songs = ['a', 'b'].map(songKey => ({ songKey, track: songKey, driveFileId: songKey }));
   const listens = [];
   const c = new PlaybackController({ resolveUrl: async song => song.driveFileId, createAudio: () => new Deck(clock, { seekMs, immediateSeekTime, suppressSeeked }), storage: { getItem() {}, setItem() {} }, now: () => clock.now, sleep: async () => {} });
@@ -111,6 +114,7 @@ async function measure({ crossfade = 0, repeat = false, repeatAll = false, last 
   } finally {
     c.dispose();
     globalThis.setTimeout = original.setTimeout; globalThis.clearTimeout = original.clearTimeout;
+    globalThis.setInterval = original.setInterval; globalThis.clearInterval = original.clearInterval;
     if (ios) Object.defineProperty(globalThis, 'navigator', { value: prevNav, configurable: true });
   }
 }
@@ -155,6 +159,46 @@ test('asynchronous seek to zero keeps incoming muted until seek completes withou
   const stalled = await measure({ seekMs: 500, suppressSeeked: true, tickMs: 2600 });
   assert.notEqual(stalled.gapMs, null, 'timeout fallback must unmute if seeked never arrives');
   assert.ok(stalled.gapMs >= 100 && stalled.gapMs <= 200, `expected short timeout fallback, got ${stalled.gapMs} ms`);
+});
+
+test('unmutes promptly when seek finishes without events', async () => {
+  const clock = new Clock();
+  const original = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
+  Object.assign(globalThis, { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, setInterval: clock.setInterval, clearInterval: clock.clearInterval });
+  const audio = { element: { seeking: true }, currentTime: 0, muted: true, setHandoffMuted(value) { this.muted = value; } };
+  const c = Object.assign(Object.create(PlaybackController.prototype), { active: true, audio, pendingGaplessUnmute: null });
+  try {
+    c.waitGaplessSeekUnmute(audio);
+    await clock.tick(5);
+    assert.equal(audio.muted, true);
+    audio.element.seeking = false;
+    await clock.tick(20);
+    assert.equal(audio.muted, false, 'unmutes without seeked or timeupdate');
+    assert.equal(clock.timers.size, 0, 'clears the polling interval and fallback');
+  } finally {
+    c.clearGaplessUnmute();
+    Object.assign(globalThis, original);
+  }
+});
+
+test('unmutes when the seek lands but playback has already moved past 0 before the poll', async () => {
+  const clock = new Clock();
+  const original = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
+  Object.assign(globalThis, { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, setInterval: clock.setInterval, clearInterval: clock.clearInterval });
+  const audio = { element: { seeking: true }, currentTime: 0.4, muted: true, setHandoffMuted(value) { this.muted = value; } };
+  const c = Object.assign(Object.create(PlaybackController.prototype), { active: true, audio, pendingGaplessUnmute: null });
+  try {
+    c.waitGaplessSeekUnmute(audio, 0.4);
+    await clock.tick(5);
+    assert.equal(audio.muted, true, 'still at the pre-roll position, stays muted');
+    audio.element.seeking = false;
+    audio.currentTime = 0.015; // seek landed, then 15 ms of playback before the next poll
+    await clock.tick(12);
+    assert.equal(audio.muted, false, 'unmutes within one poll, not after the 150 ms fallback');
+  } finally {
+    c.clearGaplessUnmute();
+    Object.assign(globalThis, original);
+  }
 });
 
 test('gapless handoff and repeat-one emit one playback-complete and one real listen per play', async () => {
