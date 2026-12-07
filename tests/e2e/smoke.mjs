@@ -178,6 +178,18 @@ export function gemmaNeighbors() { return []; }\n`;
     }));
     assert.ok(plutoDriveId, 'Expected Pluto Projector synthetic song in SisicMusicDB');
 
+    // A synthetic song has no Drive session; resolve its Drive download to the
+    // same local fixture used by playback while exercising the real save path.
+    await page.route('**/src/services/playbackSource.js*', async route => {
+      const original = await (await route.fetch()).text();
+      assert.ok(original.includes('export async function resolveDrivePlaybackUrl('), 'Drive fixture resolver did not apply');
+      const body = original.replace('export async function resolveDrivePlaybackUrl(', 'async function realResolveDrivePlaybackUrl(')
+        + `\nexport async function resolveDrivePlaybackUrl(song, signal) {
+          if (song?.isTestTrack && song.testAudioUrl) return new URL(song.testAudioUrl, window.location.href).href;
+          return realResolveDrivePlaybackUrl(song, signal);
+        }\n`;
+      await route.fulfill({ contentType: 'text/javascript', body });
+    });
     await page.goto(`${base}/?test-token=${token}`, { waitUntil: 'domcontentloaded' });
     await page.getByText('Agent test session active', { exact: false }).waitFor();
     await page.getByRole('button', { name: /(?:Play|Resume) Pluto Projector/ }).first().waitFor();
@@ -190,10 +202,15 @@ export function gemmaNeighbors() { return []; }\n`;
     await saveItem.waitFor();
     await saveItem.click();
 
-    await page.waitForFunction(async url => {
-      const cache = await caches.open('sisic-offline-audio-v1');
-      return Boolean(await cache.match(url));
-    }, offlineCacheUrl, { timeout: 15000, polling: 100 });
+    const waitForCached = async expected => {
+      for (let i = 0; i < 150; i++) {
+        const cached = await page.evaluate(async url => Boolean(await (await caches.open('sisic-offline-audio-v1')).match(url)), offlineCacheUrl);
+        if (cached === expected) return;
+        await delay(100);
+      }
+      throw new Error(`Offline cache entry did not ${expected ? 'appear' : 'disappear'}`);
+    };
+    await waitForCached(true);
 
     await plutoCard.focus();
     await page.keyboard.press('Shift+F10');
@@ -201,10 +218,7 @@ export function gemmaNeighbors() { return []; }\n`;
     await removeItem.waitFor();
     await removeItem.click();
 
-    await page.waitForFunction(async url => {
-      const cache = await caches.open('sisic-offline-audio-v1');
-      return !(await cache.match(url));
-    }, offlineCacheUrl, { timeout: 15000, polling: 100 });
+    await waitForCached(false);
 
     await plutoCard.focus();
     await page.keyboard.press('Shift+F10');
@@ -275,8 +289,7 @@ export function gemmaNeighbors() { return []; }\n`;
       nextSrc: standbySrc,
       maxGapMs: 250,
     });
-    await page.locator('body').click({ position: { x: 3, y: 3 } });
-    await page.keyboard.press('Space');
+    await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
     await page.getByRole('button', { name: 'Play', exact: true }).first().waitFor();
   });
 

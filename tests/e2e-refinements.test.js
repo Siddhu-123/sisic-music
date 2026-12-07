@@ -25,10 +25,10 @@ import {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('resolveE2ePort defaults to 5191, honors E2E_PORT, and rejects invalid values', () => {
-  assert.equal(DEFAULT_E2E_PORT, 5191);
-  assert.equal(resolveE2ePort({}), 5191);
-  assert.equal(resolveE2ePort({ E2E_PORT: '  ' }), 5191);
+test('resolveE2ePort defaults to 5291, honors E2E_PORT, and rejects invalid values', () => {
+  assert.equal(DEFAULT_E2E_PORT, 5291);
+  assert.equal(resolveE2ePort({}), 5291);
+  assert.equal(resolveE2ePort({ E2E_PORT: '  ' }), 5291);
   assert.equal(resolveE2ePort({ E2E_PORT: '5197' }), 5197);
   for (const bad of ['0', '65536', '-5', 'abc', '51.5']) {
     assert.throws(() => resolveE2ePort({ E2E_PORT: bad }), RangeError);

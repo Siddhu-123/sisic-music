@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export const DEFAULT_E2E_PORT = 5191;
+export const DEFAULT_E2E_PORT = 5291; // 5191 is used by another local project; its origin must never be cleared
 export const E2E_ORIGIN_MARKER_KEY = 'sisic-e2e-origin';
 export const E2E_ORIGIN_MARKER_VALUE = '1';
 
