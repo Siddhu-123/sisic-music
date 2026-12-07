@@ -168,7 +168,9 @@ function qaAnonymizePlugin(enabled) {
 // https://vite.dev/config/
 export default defineConfig(({ command, mode, isPreview }) => {
   const isQa = mode === 'qa' || process.env.VITE_QA_ANONYMIZE === 'true';
-  const env = command === 'serve' && !isPreview ? loadEnv(mode, process.cwd(), 'VITE_AGENT_TEST_TOKEN') : {};
+  const env = process.env.SISIC_VITE_CACHE_DIR
+    ? process.env
+    : command === 'serve' && !isPreview ? loadEnv(mode, process.cwd(), 'VITE_AGENT_TEST_TOKEN') : {};
   const rawAgentToken = (env.VITE_AGENT_TEST_TOKEN || '').trim();
   const explicitTokenHash = (env.VITE_AGENT_TEST_TOKEN_SHA256 || '').trim().toLowerCase();
   const agentTokenHash = explicitTokenHash || (rawAgentToken
@@ -176,7 +178,8 @@ export default defineConfig(({ command, mode, isPreview }) => {
     : '');
 
   return {
-    cacheDir: 'node_modules/.vite/sisic-music',
+    cacheDir: process.env.SISIC_VITE_CACHE_DIR || 'node_modules/.vite/sisic-music',
+    ...(process.env.SISIC_VITE_CACHE_DIR ? { envDir: process.env.SISIC_VITE_CACHE_DIR } : {}),
     base: './', // Using relative paths to make it easier for GitHub Pages sub-directories
     define: {
       'import.meta.env.VITE_AGENT_TEST_TOKEN': JSON.stringify(''),
