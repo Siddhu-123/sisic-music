@@ -5,18 +5,21 @@ import assert from 'node:assert/strict';
 import { chromium } from '/Users/sidslaptop/dev/node_modules/playwright/index.mjs';
 import {
   assertAudibleOutput,
+  assertGaplessHandoff,
   buildAudioRangeResponse,
   createSessionCleaner,
   createSilentWav,
   installAudioTrackingInBrowser,
   registerSignalCleanup,
+  resetE2eOriginStorage,
+  resolveE2eOrigin,
   resolveE2ePort,
 } from './helpers.mjs';
 
-// Use a fresh, local-only test credential and a separate origin from the user's app.
+// Use a fresh, local-only test credential and an isolated origin from the user's app.
 const token = randomBytes(32).toString('hex');
 const port = resolveE2ePort();
-const base = `http://localhost:${port}`;
+const base = resolveE2eOrigin(process.env, port);
 const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--port', String(port), '--strictPort'], {
   env: { ...process.env, VITE_AGENT_TEST_TOKEN: token, VITE_AGENT_TEST_TOKEN_SHA256: '' },
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -44,7 +47,7 @@ try {
     await delay(100);
   }
   const browser = await chromium.connectOverCDP('http://127.0.0.1:9333');
-  const page = await browser.contexts()[0].newPage(); pages.push(page);
+  const page = await cleanup.openPage(browser.contexts()[0]);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -53,25 +56,35 @@ try {
     const response = buildAudioRangeResponse(silentWav, route.request().headers().range);
     return route.fulfill(response);
   });
-  // Reset any leftover origin state from prior runs on this port before booting the app.
+  // Verify the origin is a safe local test origin (empty or E2E-marked) before clearing prior state.
   await page.goto(`${base}/favicon.svg`, { waitUntil: 'domcontentloaded' });
-  await page.evaluate(async () => {
-    localStorage.clear();
-    sessionStorage.clear();
-    if (typeof caches !== 'undefined') {
-      for (const name of await caches.keys()) await caches.delete(name);
-    }
-    await new Promise(resolve => {
-      const req = indexedDB.deleteDatabase('SisicMusicDB');
-      req.onsuccess = req.onerror = req.onblocked = resolve;
-    });
-  });
+  await resetE2eOriginStorage(page, { expectedPort: port });
   await page.goto(`${base}/?test-token=${token}`, { waitUntil: 'domcontentloaded' });
 
   await check('app and synthetic library', async () => {
     await page.getByText('Agent test session active', { exact: false }).waitFor();
     await page.getByRole('button', { name: /Play Pluto Projector/ }).first().waitFor();
     assert.deepEqual(errors, []);
+  });
+
+  await check('first-screen font preloads', async () => {
+    const weights = await page.evaluate(() => {
+      const counts = {};
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.textContent.trim()) continue;
+        const element = node.parentElement;
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        if (!style.fontFamily.toLowerCase().includes('inter') || style.visibility !== 'visible' || style.display === 'none'
+          || rect.width === 0 || rect.height === 0 || rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) continue;
+        counts[style.fontWeight] = (counts[style.fontWeight] || 0) + node.textContent.trim().length;
+      }
+      return counts;
+    });
+    console.log(`First-screen Inter weights (visible text characters): ${JSON.stringify(weights)}`);
+    for (const weight of ['400', '600']) assert.ok(weights[weight], `Preloaded weight ${weight} is absent from visible first-screen Inter text`);
   });
 
   await check('keyboard playback and progress', async () => {
@@ -103,7 +116,7 @@ try {
   });
 
   await check('recommendations loading and missing seed vector', async () => {
-    const modalPage = await page.context().newPage(); pages.push(modalPage);
+    const modalPage = await cleanup.openPage(page.context());
     await modalPage.addInitScript(installAudioTrackingInBrowser);
     await modalPage.route('**/src/services/gemmaVectors.js*', async route => {
       // Keep the real module's other exports; override only the two functions under test.
@@ -228,27 +241,40 @@ export function gemmaNeighbors() { return []; }\n`;
       throw new Error(`Standby deck did not preload next track: ${JSON.stringify(await page.evaluate(() => window.getTestAudioSnapshot()))}`);
     });
 
+    const standbySrc = await page.evaluate(src => {
+      const snap = window.getTestAudioSnapshot();
+      return snap.find(el => el.paused && el.readyState >= 3 && el.src && el.src !== src)?.src || '';
+    }, initialSrc);
+    assert.ok(standbySrc, 'Expected preloaded standby deck src');
+    await page.evaluate(() => window.clearTestAudioTransitions());
+
     await page.evaluate(() => {
       const el = window.testAudioElements.find(audio => !audio.paused && Number.isFinite(audio.duration) && audio.duration > 1);
       if (!el) throw new Error('No active playing audio element to seek');
       el.currentTime = Math.max(0, el.duration - 0.75);
     });
 
-    await page.waitForFunction(({ expectedTitle, previousSrc }) => {
+    await page.waitForFunction(({ expectedTitle, nextSrc }) => {
       const playerTitle = document.querySelector('.player-track')?.textContent?.trim() || '';
       const snap = window.getTestAudioSnapshot();
       const playing = snap.filter(el => !el.paused);
-      return playerTitle === expectedTitle && playing.length === 1 && playing[0].src !== previousSrc && playing[0].currentTime >= 0;
-    }, { expectedTitle: secondTitle, previousSrc: initialSrc }, { timeout: 15000, polling: 150 }).catch(async () => {
+      return playerTitle === expectedTitle && playing.length === 1 && playing[0].src === nextSrc && playing[0].currentTime >= 0;
+    }, { expectedTitle: secondTitle, nextSrc: standbySrc }, { timeout: 5000, polling: 50 }).catch(async () => {
       const state = await page.evaluate(() => ({
         playerTitle: document.querySelector('.player-track')?.textContent?.trim() || '',
         hidden: document.hidden,
         snap: window.getTestAudioSnapshot(),
+        transitions: window.getTestAudioTransitions(),
       }));
       throw new Error(`Did not auto-advance to "${secondTitle}": ${JSON.stringify(state)}`);
     });
 
     assertAudibleOutput(await page.evaluate(() => window.getTestAudioSnapshot()), 'gapless auto-advance');
+    assertGaplessHandoff(await page.evaluate(() => window.getTestAudioTransitions()), {
+      previousSrc: initialSrc,
+      nextSrc: standbySrc,
+      maxGapMs: 250,
+    });
     await page.locator('body').click({ position: { x: 3, y: 3 } });
     await page.keyboard.press('Space');
     await page.getByRole('button', { name: 'Play', exact: true }).first().waitFor();

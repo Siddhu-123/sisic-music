@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const DEFAULT_E2E_PORT = 5191;
+export const E2E_ORIGIN_MARKER_KEY = 'sisic-e2e-origin';
+export const E2E_ORIGIN_MARKER_VALUE = '1';
 
 export function resolveE2ePort(env = process.env) {
   const raw = env?.E2E_PORT;
@@ -15,6 +17,130 @@ export function resolveE2ePort(env = process.env) {
     throw new RangeError(`Invalid E2E_PORT "${raw}": expected an integer between 1 and 65535`);
   }
   return port;
+}
+
+export function isAllowedTestOrigin(origin, expectedPort) {
+  if (!Number.isInteger(expectedPort) || expectedPort < 1 || expectedPort > 65535) {
+    return { ok: false, reason: `Invalid expected E2E port: ${expectedPort}` };
+  }
+  let parsed;
+  try {
+    parsed = new URL(String(origin || ''));
+  } catch {
+    return { ok: false, reason: `Invalid origin URL "${origin}"` };
+  }
+  if (parsed.protocol !== 'http:') {
+    return { ok: false, reason: `Refusing non-http origin "${parsed.origin}" for E2E storage reset` };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1';
+  if (!isLoopback) {
+    return { ok: false, reason: `Refusing non-local origin "${parsed.origin}" for E2E storage reset` };
+  }
+  const actualPort = parsed.port === '' ? 80 : Number(parsed.port);
+  if (actualPort !== expectedPort) {
+    return { ok: false, reason: `Refusing origin "${parsed.origin}": expected E2E port ${expectedPort}, got ${actualPort}` };
+  }
+  return { ok: true, origin: parsed.origin };
+}
+
+export function resolveE2eOrigin(env = process.env, port = resolveE2ePort(env)) {
+  const raw = env?.E2E_ORIGIN;
+  if (raw === undefined || String(raw).trim() === '') {
+    return `http://localhost:${port}`;
+  }
+  const check = isAllowedTestOrigin(String(raw).trim(), port);
+  if (!check.ok) throw new Error(check.reason);
+  return check.origin;
+}
+
+export function validateE2eStorageReset({ origin, expectedPort, state }) {
+  const originCheck = isAllowedTestOrigin(origin, expectedPort);
+  if (!originCheck.ok) return originCheck;
+
+  const {
+    localStorageKeys = [],
+    markerValue = null,
+    sessionStorageKeys = [],
+    cacheNames = [],
+    databaseNames = [],
+    canInspectDatabases = true,
+  } = state || {};
+
+  if (markerValue === E2E_ORIGIN_MARKER_VALUE) {
+    return { ok: true, origin: originCheck.origin, empty: false, marked: true };
+  }
+  if (!canInspectDatabases) {
+    return {
+      ok: false,
+      reason: `Refusing to clear origin "${originCheck.origin}": IndexedDB cannot be inspected and localStorage '${E2E_ORIGIN_MARKER_KEY}' marker is absent.`,
+    };
+  }
+  const isEmpty = localStorageKeys.length === 0
+    && sessionStorageKeys.length === 0
+    && cacheNames.length === 0
+    && databaseNames.length === 0;
+  if (isEmpty) {
+    return { ok: true, origin: originCheck.origin, empty: true, marked: false };
+  }
+  return {
+    ok: false,
+    reason: `Refusing to clear non-empty origin "${originCheck.origin}" without localStorage '${E2E_ORIGIN_MARKER_KEY}' marker (found localStorage=${localStorageKeys.length}, sessionStorage=${sessionStorageKeys.length}, caches=${cacheNames.length}, indexedDB=${databaseNames.length}).`,
+  };
+}
+
+/**
+ * Verifies the current page origin is an allowed local E2E origin and is either empty
+ * or carries the E2E harness marker before clearing storage and re-stamping the marker.
+ */
+export async function resetE2eOriginStorage(
+  page,
+  { expectedPort, markerKey = E2E_ORIGIN_MARKER_KEY, markerValue = E2E_ORIGIN_MARKER_VALUE },
+) {
+  const inspected = await page.evaluate(async key => {
+    const canInspectDatabases = typeof indexedDB?.databases === 'function';
+    const databases = canInspectDatabases ? await indexedDB.databases() : [];
+    const cacheNames = typeof caches !== 'undefined' ? await caches.keys() : [];
+    return {
+      origin: window.location.origin,
+      state: {
+        localStorageKeys: Object.keys(localStorage),
+        markerValue: localStorage.getItem(key),
+        sessionStorageKeys: Object.keys(sessionStorage),
+        cacheNames,
+        databaseNames: databases.map(db => db?.name).filter(Boolean),
+        canInspectDatabases,
+      },
+    };
+  }, markerKey);
+
+  const decision = validateE2eStorageReset({
+    origin: inspected.origin,
+    expectedPort,
+    state: inspected.state,
+  });
+  if (!decision.ok) {
+    throw new Error(decision.reason);
+  }
+
+  await page.evaluate(async ({ key, value, existingDbs, expectedOrigin }) => {
+    if (window.location.origin !== expectedOrigin) throw new Error('Refusing storage reset: page origin changed during inspection');
+    localStorage.clear();
+    localStorage.setItem(key, value);
+    sessionStorage.clear();
+    if (typeof caches !== 'undefined') {
+      for (const name of await caches.keys()) await caches.delete(name);
+    }
+    const dbNames = new Set(['SisicMusicDB', ...existingDbs]);
+    await Promise.all([...dbNames].map(name => new Promise((resolve, reject) => {
+      const req = indexedDB.deleteDatabase(name);
+      req.onsuccess = resolve;
+      req.onerror = () => reject(new Error(`Failed to delete IndexedDB database ${name}`));
+      req.onblocked = () => reject(new Error(`IndexedDB deletion blocked for ${name}`));
+    })));
+  }, { key: markerKey, value: markerValue, existingDbs: inspected.state.databaseNames, expectedOrigin: decision.origin });
+
+  return decision;
 }
 
 /**
@@ -132,23 +258,119 @@ export function assertAudibleOutput(elements, label = 'playback') {
 }
 
 /**
+ * Asserts that a track transition happened via gapless handoff rather than
+ * ordinary end-of-track fallback: the incoming deck pre-rolled silently
+ * (playing with volume === 0 and not muted) before the outgoing track stopped,
+ * then unmuted to audible playback without pausing and within maxGapMs.
+ */
+export function assertGaplessHandoff(transitions, { previousSrc, nextSrc, maxGapMs = 250 } = {}) {
+  assert.ok(Array.isArray(transitions), 'gapless handoff: expected audio transitions array');
+  assert.ok(previousSrc, 'gapless handoff: expected previousSrc');
+  assert.ok(nextSrc, 'gapless handoff: expected nextSrc');
+
+  const isOutgoingStop = event =>
+    event?.src === previousSrc && (event.event === 'ended' || event.event === 'pause' || event.event === 'emptied');
+  const outgoingStop = transitions.find(isOutgoingStop) || null;
+
+  const preroll = transitions.find(event =>
+    event?.src === nextSrc
+    && event.paused === false
+    && (event.muted === true || Number(event.volume) === 0)
+    && (event.event === 'play' || event.event === 'playing' || event.event === 'volumechange'),
+  );
+  assert.ok(
+    preroll,
+    `gapless handoff: standby deck (${nextSrc}) never pre-rolled silently (paused=false, muted=true or volume=0); transitions=${JSON.stringify(transitions)}`,
+  );
+
+  if (outgoingStop) {
+    assert.ok(
+      preroll.at <= outgoingStop.at,
+      `gapless handoff: standby pre-roll (${preroll.at.toFixed(1)}ms) started after outgoing stopped (${outgoingStop.at.toFixed(1)}ms)`,
+    );
+  }
+
+  const audible = transitions.find(event =>
+    event?.id === preroll.id
+    && event.src === nextSrc
+    && event.at >= preroll.at
+    && event.paused === false
+    && event.muted === false
+    && Number.isFinite(event.volume)
+    && event.volume > 0,
+  );
+  assert.ok(audible, `gapless handoff: pre-rolled standby deck (${nextSrc}) never unmuted into audible playback`);
+
+  const pausedBetween = transitions.some(event =>
+    event?.id === preroll.id
+    && event.event === 'pause'
+    && event.at >= preroll.at
+    && event.at <= audible.at,
+  );
+  assert.equal(pausedBetween, false, 'gapless handoff: standby deck paused between silent pre-roll and audible handoff');
+
+  const gapMs = outgoingStop ? audible.at - outgoingStop.at : 0;
+  assert.ok(
+    gapMs <= maxGapMs,
+    `gapless handoff: audible handoff lag ${gapMs.toFixed(1)}ms exceeded ${maxGapMs}ms bound`,
+  );
+
+  return {
+    prerollAt: preroll.at,
+    audibleAt: audible.at,
+    outgoingStopAt: outgoingStop ? outgoingStop.at : null,
+    gapMs,
+  };
+}
+
+/**
  * Browser init script injected via page.addInitScript to track HTMLAudioElements,
  * AudioContexts, MediaElementAudioSourceNodes, GainNodes, and node connections.
  */
 export function installAudioTrackingInBrowser() {
   const audioElements = [];
   const audioContexts = [];
+  const audioTransitions = [];
   const sourceByElement = new WeakMap();
   const edges = new Map();
   const gainNodes = new Set();
+  let nextAudioId = 1;
+
+  const attachTransitionListeners = audio => {
+    if (!audio || audio.__sisicTrackedId) return;
+    const id = nextAudioId++;
+    audio.__sisicTrackedId = id;
+    let lastSrc = audio.currentSrc || audio.src || '';
+    const record = eventType => {
+      const currentSrc = audio.currentSrc || audio.src || '';
+      if (currentSrc) lastSrc = currentSrc;
+      audioTransitions.push({
+        id,
+        event: eventType,
+        at: performance.now(),
+        src: currentSrc || lastSrc,
+        paused: Boolean(audio.paused),
+        muted: Boolean(audio.muted),
+        volume: Number(audio.volume),
+        currentTime: Number(audio.currentTime),
+        ended: Boolean(audio.ended),
+      });
+    };
+    for (const eventType of ['play', 'playing', 'pause', 'ended', 'volumechange', 'emptied']) {
+      audio.addEventListener(eventType, () => record(eventType));
+    }
+  };
 
   window.testAudioElements = audioElements;
   window.testAudioContexts = audioContexts;
+  window.getTestAudioTransitions = () => [...audioTransitions];
+  window.clearTestAudioTransitions = () => { audioTransitions.length = 0; };
 
   window.Audio = new Proxy(window.Audio, {
     construct(target, args) {
       const audio = Reflect.construct(target, args);
       audioElements.push(audio);
+      attachTransitionListeners(audio);
       return audio;
     },
   });
@@ -322,24 +544,64 @@ export async function pausePageMedia(page, timeoutMs = 1500) {
 }
 
 /**
- * Idempotently pauses media on every tracked page, closes all tabs, and terminates
- * the Vite dev server (SIGTERM then SIGKILL fallback).
+ * Idempotently settles/cancels in-flight page creations, pauses media on every
+ * tracked page, closes all tabs, and terminates the Vite dev server (SIGTERM then SIGKILL fallback).
  */
-export function createSessionCleaner({ pages, server, pauseTimeoutMs = 1500, killTimeoutMs = 2000 }) {
+export function createSessionCleaner({ pages, pendingPages, server, pauseTimeoutMs = 1500, killTimeoutMs = 2000 }) {
   let cleanupPromise = null;
+  let closing = false;
+  const trackedPages = pages || [];
+  const pending = pendingPages || new Set();
 
-  return function cleanup() {
+  const closeTrackedPage = async page => {
+    await pausePageMedia(page, pauseTimeoutMs);
+    if (!page?.isClosed?.()) {
+      await Promise.race([page.close(), delay(pauseTimeoutMs)]).catch(() => {});
+    }
+  };
+
+  async function openPage(context) {
+    if (closing) {
+      throw new Error('Session cleanup already in progress; page creation cancelled');
+    }
+    const creation = (async () => {
+      if (closing) return null;
+      const page = await context.newPage();
+      if (closing) {
+        await closeTrackedPage(page);
+        return null;
+      }
+      if (!trackedPages.includes(page)) trackedPages.push(page);
+      return page;
+    })();
+    const settled = creation.catch(() => null);
+    pending.add(settled);
+    try {
+      const page = await creation;
+      if (!page) {
+        throw new Error('Session cleanup started while page creation was in flight');
+      }
+      return page;
+    } finally {
+      pending.delete(settled);
+    }
+  }
+
+  function cleanup() {
     if (cleanupPromise) return cleanupPromise;
+    closing = true;
     cleanupPromise = (async () => {
-      const openPages = [...(pages || [])];
-      await Promise.allSettled(
-        openPages.map(async page => {
-          await pausePageMedia(page, pauseTimeoutMs);
-          if (!page?.isClosed?.()) {
-            await Promise.race([page.close(), delay(pauseTimeoutMs)]).catch(() => {});
+      while (pending.size > 0) {
+        const snapshot = [...pending];
+        const results = await Promise.allSettled(snapshot);
+        for (const entry of results) {
+          if (entry.status === 'fulfilled' && entry.value && !trackedPages.includes(entry.value)) {
+            trackedPages.push(entry.value);
           }
-        }),
-      );
+        }
+      }
+      const openPages = [...trackedPages];
+      await Promise.allSettled(openPages.map(closeTrackedPage));
       if (server && server.exitCode === null && server.signalCode === null) {
         const exited = new Promise(resolve => server.once('exit', resolve));
         try { server.kill('SIGTERM'); } catch { /* already exited */ }
@@ -351,7 +613,10 @@ export function createSessionCleaner({ pages, server, pauseTimeoutMs = 1500, kil
       }
     })();
     return cleanupPromise;
-  };
+  }
+
+  cleanup.openPage = openPage;
+  return cleanup;
 }
 
 /**
