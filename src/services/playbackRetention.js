@@ -1,13 +1,22 @@
-import { compactEventsIntoSummaries, summariesToEvents, utcDay } from './playbackLogSync.js';
+import { canCompactPlaybackEvent, compactEventsIntoSummaries, summariesToEvents, utcDay } from './playbackLogSync.js';
 
 export const PLAYBACK_LIMIT = 5000;
 export const RETENTION_BATCH_SIZE = 500;
+const MAX_RETENTION_BATCHES_PER_RUN = 500;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RETENTION_KEY = 'playbackRetentionLastRun';
+const RETENTION_LOCK_NAME = 'sisic:playback-retention';
+const activeRetentionDbs = new WeakSet();
 
 // The newest `limit` events, returned oldest-first as every consumer expects.
 export async function newestPlaybackEvents(table, limit = PLAYBACK_LIMIT) {
   return (await table.orderBy('createdAt').reverse().limit(limit).toArray()).reverse();
+}
+
+// Remote IndexedDB writes do not trigger this tab's table hooks. Always reload so
+// a local append cannot conceal an update made by another tab.
+export function createNewestPlaybackEventsReader(limit = PLAYBACK_LIMIT) {
+  return table => newestPlaybackEvents(table, limit);
 }
 
 // Only delete records the shared compactor can actually represent.
@@ -35,13 +44,18 @@ export function compactPlaybackBatch(summaries, events) {
       next[day] = { ...next[day], [event.songKey]: { ...summary, represented } };
     }
   }
-  const compactedIds = events.filter((event, index) => {
+  const compactedSet = new Set();
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index];
+    const normalizedId = normalized[index].id;
+    if (!event?.eventId || !normalizedId) continue;
     const day = utcDay(event.createdAt);
     const represented = next[day]?.[event.songKey]?.represented;
-    return event.eventId && normalized[index].id && Array.isArray(represented)
-      && represented.some(item => item.id === normalized[index].id);
-  }).map(event => event.eventId);
-  return { summaries: next, compactedIds };
+    if (Array.isArray(represented) && represented.some(item => item.id === normalizedId)) {
+      compactedSet.add(event.eventId);
+    }
+  }
+  return { summaries: next, compactedIds: [...compactedSet] };
 }
 
 export function expandPlaybackSummaries(summaries) {
@@ -64,18 +78,13 @@ export function expandPlaybackSummaries(summaries) {
   }));
 }
 
-export async function compactRetentionBatch(db, cutoff) {
+export async function compactRetentionBatchDetailed(db, cutoff) {
   return db.transaction('rw', db.playbackEvents, db.playbackSummaries, async () => {
-    // Filtering avoids getting stuck behind unrepresentable records.
+    // Shared predicate keeps filter-in aligned with what the compactor can represent.
     const rows = await db.playbackEvents.where('createdAt').below(cutoff)
-      .filter(event => {
-        if (!event.eventId || !event.songKey || !utcDay(event.createdAt)) return false;
-        if (['playback-start', 'playback-complete', 'complete', 'user-skip', 'playback-stop', 'playback-pause', 'playback-short-ended', 'user-prev', 'playback-stream-error', 'playback-resume'].includes(event.eventType)) return true;
-        const position = Number(event.positionSeconds ?? event.secondsPlayed ?? event.currentTime ?? 0);
-        const duration = Number(event.durationSeconds ?? event.duration ?? 0);
-        return event.eventType === 'dj-transition' && duration > 0 && position / duration >= 0.8;
-      }).limit(RETENTION_BATCH_SIZE).toArray();
-    if (!rows.length) return 0;
+      .filter(event => canCompactPlaybackEvent(event, { requireId: true }))
+      .limit(RETENTION_BATCH_SIZE).toArray();
+    if (!rows.length) return { scanned: 0, compacted: 0 };
     const keys = [...new Map(rows.map(row => {
       const day = utcDay(row.createdAt);
       return [JSON.stringify([day, row.songKey]), [day, row.songKey]];
@@ -84,10 +93,27 @@ export async function compactRetentionBatch(db, cutoff) {
     const summaries = {};
     for (const row of existing) if (row) (summaries[row.day] ||= {})[row.songKey] = row.summary;
     const result = compactPlaybackBatch(summaries, rows);
-    await db.playbackSummaries.bulkPut(keys.map(([day, songKey]) => ({ day, songKey, summary: result.summaries[day][songKey] })));
-    await db.playbackEvents.bulkDelete(result.compactedIds);
-    return result.compactedIds.length;
+    const toPut = [];
+    const writtenIds = new Set();
+    for (const [day, songKey] of keys) {
+      const summary = result.summaries[day]?.[songKey];
+      if (!summary || !Array.isArray(summary.represented)) continue;
+      toPut.push({ day, songKey, summary });
+      for (const entry of summary.represented) {
+        if (entry?.id) writtenIds.add(entry.id);
+      }
+    }
+    // Never delete a raw event unless its ID is present in a stored summary written before delete.
+    const deletableIds = result.compactedIds.filter(id => writtenIds.has(id));
+    if (toPut.length) await db.playbackSummaries.bulkPut(toPut);
+    if (deletableIds.length) await db.playbackEvents.bulkDelete(deletableIds);
+    return { scanned: rows.length, compacted: deletableIds.length };
   });
+}
+
+export async function compactRetentionBatch(db, cutoff) {
+  const { compacted } = await compactRetentionBatchDetailed(db, cutoff);
+  return compacted;
 }
 
 export async function getPlaybackSummaries(db) {
@@ -102,25 +128,57 @@ function idle(callback) {
   else setTimeout(callback, 1000);
 }
 
-// Claim a daily run in the database so multiple open tabs share the same schedule.
-export function schedulePlaybackRetention(db) {
+function idleYield() {
+  return new Promise(resolve => idle(resolve));
+}
+
+function hasBrowserWebLocks() {
+  return typeof globalThis.navigator?.locks?.request === 'function';
+}
+
+// Claim a daily run across tabs (via Web Locks when available, or metadata transaction fallback).
+export function schedulePlaybackRetention(db, { requestLock } = {}) {
+  if (!db || activeRetentionDbs.has(db)) return;
+  activeRetentionDbs.add(db);
   idle(async () => {
     try {
-      const now = Date.now();
-      const claimed = await db.transaction('rw', db.metadata, async () => {
-        const previous = await db.metadata.get(RETENTION_KEY);
-        if (now - Number(previous?.value || 0) < DAY_MS) return false;
-        await db.metadata.put({ key: RETENTION_KEY, value: now });
-        return true;
-      });
-      if (!claimed) return;
-      const cutoff = new Date(now - 180 * DAY_MS).toISOString();
-      const nextBatch = async () => {
-        try {
-          if (await compactRetentionBatch(db, cutoff) === RETENTION_BATCH_SIZE) idle(nextBatch);
-        } catch (error) { console.error('Playback retention failed:', error); }
+      const useLock = typeof requestLock === 'function' || hasBrowserWebLocks();
+      const runWithLock = typeof requestLock === 'function'
+        ? (name, fn) => requestLock(name, { ifAvailable: true }, lock => (lock ? fn() : false))
+        : (name, fn) => globalThis.navigator.locks.request(name, { ifAvailable: true }, lock => (lock ? fn() : false));
+
+      const execute = async () => {
+        const now = Date.now();
+        if (useLock) {
+          const previous = await db.transaction('r', db.metadata, () => db.metadata.get(RETENTION_KEY));
+          if (now - Number(previous?.value || 0) < DAY_MS) return;
+        } else {
+          const claimed = await db.transaction('rw', db.metadata, async () => {
+            const previous = await db.metadata.get(RETENTION_KEY);
+            if (now - Number(previous?.value || 0) < DAY_MS) return false;
+            await db.metadata.put({ key: RETENTION_KEY, value: now });
+            return true;
+          });
+          if (!claimed) return;
+        }
+
+        const cutoff = new Date(now - 180 * DAY_MS).toISOString();
+        for (let batch = 0; batch < MAX_RETENTION_BATCHES_PER_RUN; batch += 1) {
+          const { scanned, compacted } = await compactRetentionBatchDetailed(db, cutoff);
+          if (compacted === 0 || scanned < RETENTION_BATCH_SIZE) break;
+          await idleYield();
+        }
+        if (useLock) {
+          await db.transaction('rw', db.metadata, () => db.metadata.put({ key: RETENTION_KEY, value: now }));
+        }
       };
-      await nextBatch();
-    } catch (error) { console.error('Playback retention failed:', error); }
+
+      if (useLock) await runWithLock(RETENTION_LOCK_NAME, execute);
+      else await execute();
+    } catch (error) {
+      console.error('Playback retention failed:', error);
+    } finally {
+      activeRetentionDbs.delete(db);
+    }
   });
 }

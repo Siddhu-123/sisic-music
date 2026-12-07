@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { compactPlaybackBatch, expandPlaybackSummaries } from './playbackRetention.js';
 import {
   buildListeningMemory,
   isCoolingDown,
@@ -187,4 +188,19 @@ test('a completion at the same millisecond as the last skip, later in the log, c
     { songKey: 's', eventType: 'playback-complete', pickedBy: 'dj', positionSeconds: 200, durationSeconds: 200, createdAt: h(1) },
   ];
   assert.equal(buildListeningMemory(events, { now: t0 + 2 * 3600e3 }).get('s').cooldownUntil, null);
+});
+
+test('buildListeningMemory does not double count skips present in both raw events and summaries', () => {
+  const t0 = Date.parse('2026-12-01T00:00:00Z');
+  const raw = [
+    { eventId: 'sk1', songKey: 's', eventType: 'user-skip', pickedBy: 'dj', positionSeconds: 5, durationSeconds: 200, createdAt: new Date(t0).toISOString() },
+  ];
+  const { summaries } = compactPlaybackBatch({}, raw);
+  const single = buildListeningMemory(raw, { now: t0 + 1000 }).get('s');
+  const overlap = buildListeningMemory([...raw, ...expandPlaybackSummaries(summaries)], { now: t0 + 1000 }).get('s');
+  const withOption = buildListeningMemory(raw, { now: t0 + 1000, playbackSummaries: summaries }).get('s');
+  assert.equal(overlap.cooldownUntil, null);
+  assert.equal(withOption.cooldownUntil, null);
+  assert.equal(overlap.skipScore, single.skipScore);
+  assert.equal(withOption.skipScore, single.skipScore);
 });

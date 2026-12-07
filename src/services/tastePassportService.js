@@ -25,6 +25,8 @@ import { chooseGalaxySpace, labelClusters } from './galaxyService.js';
 import { getSongGenres, getSongMoods } from './exploreService.js';
 import { EMBEDDING_DIMENSIONS, METADATA_EMBEDDING_MODEL, getSongEmbedding } from './tasteEmbeddingService.js';
 import { buildInterests, dot, interestAffinity, unit } from './tasteInterests.js';
+import { dropShadowedSynthetic } from './playbackLogSync.js';
+import { expandPlaybackSummaries } from './playbackRetention.js';
 
 export const TASTE_PASSPORT_SCHEMA = 'sisic.taste-passport';
 export const TASTE_PASSPORT_VERSION = 1;
@@ -50,9 +52,12 @@ const LISTENING_TIME_EVENTS = new Set([
 ]);
 
 /** Returns qualified artist listen counts, merged case-insensitively and split at collaboration markers. */
-export function rankCoreArtists(songs = [], events = []) {
+export function rankCoreArtists(songs = [], events = [], options = {}) {
+  const combined = options?.playbackSummaries
+    ? [...expandPlaybackSummaries(options.playbackSummaries), ...(events || [])]
+    : events;
   const eventPlayCounts = new Map();
-  for (const segment of playbackSegments(events)) {
+  for (const segment of playbackSegments(combined)) {
     if (!segment.songKey || !segment.qualified) continue;
     eventPlayCounts.set(segment.songKey, (eventPlayCounts.get(segment.songKey) || 0) + 1);
   }
@@ -77,16 +82,8 @@ const COMPLETED_PLAY_EVENTS = new Set(['playback-complete', 'playback-replay', '
 const DEFAULT_ESTIMATED_TRACK_SECONDS = 180;
 
 function playbackSegments(...sources) {
-  const unique = new Map();
-  let index = 0;
-  for (const event of sources.flat()) {
-    if (!event) continue;
-    const id = event.eventId || event.id;
-    const key = id ? `id:${id}` : `row:${index}`;
-    if (!unique.has(key)) unique.set(key, { event, index });
-    index += 1;
-  }
-  const ordered = [...unique.values()].sort((a, b) => {
+  const deduped = dropShadowedSynthetic(sources.flat());
+  const ordered = deduped.map((event, index) => ({ event, index })).sort((a, b) => {
     const aTime = Date.parse(a.event.createdAt || '');
     const bTime = Date.parse(b.event.createdAt || '');
     return Number.isFinite(aTime) && Number.isFinite(bTime) ? aTime - bTime || a.index - b.index : a.index - b.index;
@@ -118,14 +115,15 @@ function playbackSegments(...sources) {
   return segments;
 }
 
-function collectEventListenedSeconds(events, externalEvents) {
-  if (!Array.isArray(events) && !Array.isArray(externalEvents)) return null;
-  return playbackSegments(events || [], externalEvents || []).reduce((sum, segment) => sum + segment.position, 0);
+function collectEventListenedSeconds(events, externalEvents, options = {}) {
+  if (!Array.isArray(events) && !Array.isArray(externalEvents) && !options?.playbackSummaries) return null;
+  const summaryEvents = options?.playbackSummaries ? expandPlaybackSummaries(options.playbackSummaries) : [];
+  return playbackSegments(summaryEvents, events || [], externalEvents || []).reduce((sum, segment) => sum + segment.position, 0);
 }
 
 /** Sum terminal listening positions, excluding intermediate pause snapshots. */
-export function estimateListeningMinutes(events, externalEvents) {
-  const totalSeconds = collectEventListenedSeconds(events, externalEvents);
+export function estimateListeningMinutes(events, externalEvents, options = {}) {
+  const totalSeconds = collectEventListenedSeconds(events, externalEvents, options);
   if (totalSeconds === null || !(totalSeconds > 0)) return null;
   return Math.max(1, Math.round(totalSeconds / 60));
 }
@@ -140,8 +138,8 @@ function positiveDurationSeconds(record) {
  * carry positions, falling back to an estimate from completed play durations,
  * or null when no listening data exists.
  */
-export function resolveListeningTime({ events, externalEvents, songs = [], fallbackMinutes = null } = {}) {
-  const realMinutes = estimateListeningMinutes(events, externalEvents);
+export function resolveListeningTime({ events, externalEvents, songs = [], fallbackMinutes = null, playbackSummaries = null } = {}) {
+  const realMinutes = estimateListeningMinutes(events, externalEvents, { playbackSummaries });
   if (realMinutes !== null) {
     return { minutes: realMinutes, estimated: false };
   }
@@ -150,16 +148,15 @@ export function resolveListeningTime({ events, externalEvents, songs = [], fallb
   }
 
   const unpositionedCompletes = new Map();
-  const seenCompletionIds = new Set();
-  for (const event of [...(events || []), ...(externalEvents || [])]) {
+  const merged = dropShadowedSynthetic([
+    ...(playbackSummaries ? expandPlaybackSummaries(playbackSummaries) : []),
+    ...(events || []),
+    ...(externalEvents || []),
+  ]);
+  for (const event of merged) {
     if (!event || !COMPLETED_PLAY_EVENTS.has(event.eventType)) continue;
     const position = Number(event.positionSeconds ?? event.currentTime);
     if (Number.isFinite(position) && position > 0) continue;
-    const identity = event.eventId || event.id;
-    if (identity) {
-      if (seenCompletionIds.has(identity)) continue;
-      seenCompletionIds.add(identity);
-    }
     const key = event.songKey || getSongKey(event);
     if (!key) continue;
     const entry = unpositionedCompletes.get(key) || { count: 0, durationSeconds: 0 };
@@ -274,6 +271,7 @@ function labelInterests(interests, songSignal) {
 export function buildTastePassport({
   songs = [],
   playbackEvents = [],
+  playbackSummaries = null,
   likedSongKeys = [],
   gemmaVectors = null,
   now = Date.now(),
@@ -301,6 +299,7 @@ export function buildTastePassport({
       targetDimensions: target.dimensions,
       likedSongKeys,
       gemmaVectors: targetVectors,
+      playbackSummaries,
       now,
       userAgent,
       recencyHalfLifeDays: halfLifeDays,

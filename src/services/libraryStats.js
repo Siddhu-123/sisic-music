@@ -1,5 +1,7 @@
 import { getSongKey } from '../songIdentity.js';
 import { canonicalGemmaModel, GEMMA_MODEL_PREFERENCE } from './gemmaVectors.js';
+import { dropShadowedSynthetic } from './playbackLogSync.js';
+import { expandPlaybackSummaries } from './playbackRetention.js';
 
 const POSITION_EVENT_TYPES = new Set([
   'playback-complete',
@@ -235,13 +237,17 @@ export function computeLibraryStats({
  * pause/stop events within a single play segment are not added on top of the
  * final completion or skip position.
  */
-export function computeListenedSeconds(events = [], songByKey = new Map()) {
-  if (!Array.isArray(events) || events.length === 0) {
+export function computeListenedSeconds(events = [], songByKey = new Map(), options = {}) {
+  const rawEvents = Array.isArray(events) ? events : [];
+  const combined = options?.playbackSummaries
+    ? [...expandPlaybackSummaries(options.playbackSummaries), ...rawEvents]
+    : rawEvents;
+  const deduped = dropShadowedSynthetic(combined);
+  if (deduped.length === 0) {
     return { totalSeconds: 0, byArtist: {} };
   }
 
-  const ordered = events
-    .filter(Boolean)
+  const ordered = deduped
     .map((event, index) => ({
       event,
       index,

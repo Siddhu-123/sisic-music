@@ -928,3 +928,21 @@ test('time bucket vector changes contextual ranking', () => {
   assert.ok(contextual.find(s => s.songKey === 'b').recommendationScore > plain.find(s => s.songKey === 'b').recommendationScore);
   assert.ok(contextual.find(s => s.songKey === 'a').recommendationScore < plain.find(s => s.songKey === 'a').recommendationScore);
 });
+
+test('buildContextualTasteProfile dedupes duplicate raw events and ignores summaryListeningTime markers', () => {
+  const songs = [{ songKey: 'a', track: 'Alpha', artist: 'A' }];
+  const raw = [
+    { id: 'e1', songKey: 'a', eventType: 'playback-start', pickedBy: 'user', createdAt: '2026-01-01T10:00:00Z' },
+    { eventId: 'e1', songKey: 'a', eventType: 'playback-start', pickedBy: 'user', createdAt: '2026-01-01T10:00:00Z' },
+    { id: 'e2', songKey: 'a', eventType: 'playback-complete', createdAt: '2026-01-01T10:03:00Z' },
+  ];
+  const summaries = compactEventsIntoSummaries({}, [raw[0], raw[2]]);
+  const profile = buildContextualTasteProfile(songs, [
+    ...raw,
+    { id: 'synthetic:2026-01-01:a:listening:0', songKey: 'a', eventType: 'playback-stop', positionSeconds: 180, synthetic: true, summaryListeningTime: true, createdAt: '2026-01-01T12:00:00Z' },
+  ], { now: Date.parse('2026-01-02T00:00:00Z'), playbackSummaries: summaries });
+  assert.equal(profile.sessions.length, 1);
+  assert.equal(profile.sessions[0].tracks[0].starts, 1);
+  assert.equal(profile.sessions[0].tracks[0].completeCount, 1);
+  assert.equal(profile.sessions[0].tracks[0].stopCount, 0);
+});

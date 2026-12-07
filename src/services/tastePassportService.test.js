@@ -14,6 +14,7 @@ import {
   validateTastePassport,
 } from './tastePassportService.js';
 import { dot } from './tasteInterests.js';
+import { compactPlaybackBatch, expandPlaybackSummaries } from './playbackRetention.js';
 
 const DIMS = 200;
 const MODEL = 'msd-musicnn-1';
@@ -367,4 +368,28 @@ test('listening time groups stopped and resumed snapshots but counts a replay', 
   const events = ['playback-start', 'playback-stop', 'playback-resume', 'playback-complete', 'playback-start', 'playback-complete'].map((eventType, i) => ({ id: String(i), sessionId: 's', songKey: 'a', eventType, positionSeconds: [0, 60, 60, 180, 0, 180][i] }));
   assert.deepEqual(resolveListeningTime({ events }), { minutes: 6, estimated: false });
   assert.deepEqual(resolveListeningTime({ events: events.slice(0, 4) }), { minutes: 3, estimated: false });
+});
+
+test('rankCoreArtists, resolveListeningTime, and buildTastePassport do not double count raw and summary overlaps', () => {
+  const songs = [{ songKey: 'k1', track: 'Song', artist: 'Artist', durationSeconds: 180, playCount: 0 }];
+  const rawEvents = [
+    { eventId: 'r1', songKey: 'k1', eventType: 'playback-start', sessionId: 's1', createdAt: '2026-01-01T10:00:00Z' },
+    { eventId: 'r2', songKey: 'k1', eventType: 'playback-complete', sessionId: 's1', positionSeconds: 180, durationSeconds: 180, createdAt: '2026-01-01T10:03:00Z' },
+  ];
+  const { summaries } = compactPlaybackBatch({}, rawEvents);
+  const overlap = [...rawEvents, ...expandPlaybackSummaries(summaries)];
+  assert.deepEqual(rankCoreArtists(songs, overlap), [{ artist: 'Artist', plays: 1 }]);
+  assert.deepEqual(rankCoreArtists(songs, rawEvents, { playbackSummaries: summaries }), [{ artist: 'Artist', plays: 1 }]);
+  assert.deepEqual(resolveListeningTime({ events: overlap, songs }), { minutes: 3, estimated: false });
+  assert.deepEqual(resolveListeningTime({ events: rawEvents, playbackSummaries: summaries, songs }), { minutes: 3, estimated: false });
+  const passport = buildTastePassport({ songs, playbackEvents: rawEvents, playbackSummaries: summaries, now: Date.parse('2026-01-02T00:00:00Z') });
+  assert.equal(passport.stats.positiveSignals, 1);
+
+  // Unpositioned completions also avoid double counting raw + summary overlap.
+  const unpositionedRaw = [{ eventId: 'u1', songKey: 'k1', eventType: 'playback-complete', createdAt: '2026-01-01T10:00:00Z' }];
+  const unpositionedSummaries = compactPlaybackBatch({}, unpositionedRaw).summaries;
+  assert.deepEqual(
+    resolveListeningTime({ events: [...unpositionedRaw, ...expandPlaybackSummaries(unpositionedSummaries)], songs }),
+    { minutes: 3, estimated: true },
+  );
 });

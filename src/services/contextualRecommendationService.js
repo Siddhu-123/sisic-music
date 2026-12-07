@@ -221,7 +221,7 @@ export function sessionizePlaybackEvents(events = [], options = {}) {
       index,
       timestamp: timestampValue(event?.createdAt, index),
     }))
-    .filter(item => item.event?.songKey)
+    .filter(item => item.event?.songKey && !item.event?.summaryListeningTime)
     .sort((a, b) => a.timestamp - b.timestamp || a.index - b.index);
 
   const sessions = [];
@@ -290,15 +290,7 @@ function addWeightedVector(accumulator, vector, weight) {
 }
 
 export function buildContextualTasteProfile(songs = [], playbackEvents = [], options = {}) {
-  const representedIds = new Set();
-  const profileEvents = dropShadowedSynthetic([...expandPlaybackSummaries(options.playbackSummaries), ...playbackEvents]).filter(event => {
-    if (!event.synthetic) return true;
-    const key = event.sourceEventId ? `source:${event.sourceEventId}` : event.id ? `synthetic:${event.id}` : null;
-    if (!key) return true;
-    if (representedIds.has(key)) return false;
-    representedIds.add(key);
-    return true;
-  });
+  const profileEvents = dropShadowedSynthetic([...expandPlaybackSummaries(options.playbackSummaries), ...playbackEvents]);
   const sessions = sessionizePlaybackEvents(profileEvents, options);
   const songByKey = new Map(songs.map(song => [song.songKey || getSongKey(song), song]));
 

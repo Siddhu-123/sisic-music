@@ -254,17 +254,29 @@ function isPlayable(song) {
   return Boolean(song?.driveFileId);
 }
 
-function mergePlaybackEvents(playbackEvents = [], drivePlaybackEvents = [], syncOutbox = [], playbackSummaries = {}) {
+function mergePlaybackEvents(playbackEvents = [], drivePlaybackEvents = [], syncOutbox = [], playbackSummaries = {}, expandedSummaries = null) {
   const queuedEvents = syncOutbox
     .filter(item => item.entityType === 'playback-event' && item.payload?.id)
     .map(item => item.payload);
-  const eventsById = new Map([...drivePlaybackEvents, ...expandPlaybackSummaries(playbackSummaries), ...playbackEvents, ...queuedEvents]
-    .map(event => [event.synthetic && event.sourceEventId ? `source:${event.sourceEventId}` : (event.id || event.eventId), event]));
-  return dropShadowedSynthetic([...eventsById.values()]).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  const summaryEvents = expandedSummaries || expandPlaybackSummaries(playbackSummaries);
+  const eventsById = new Map();
+  let anonIndex = 0;
+  for (const event of [...drivePlaybackEvents, ...summaryEvents, ...playbackEvents, ...queuedEvents]) {
+    if (!event) continue;
+    const key = event.synthetic && event.sourceEventId
+      ? `source:${event.sourceEventId}`
+      : (event.id || event.eventId || `anon:${anonIndex++}`);
+    eventsById.set(key, event);
+  }
+  return dropShadowedSynthetic([...eventsById.values()]).sort((a, b) => {
+    const left = String(a.createdAt || '');
+    const right = String(b.createdAt || '');
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
 }
 
-function buildAnalyticsExport({ songs = [], playlists = [], downloadJobs = [], importJobs = [], embeddingJobs = [], playbackEvents = [], drivePlaybackEvents = [], syncOutbox = [], externalEvents = [] }) {
-  const nativeEvents = mergePlaybackEvents(playbackEvents, drivePlaybackEvents, syncOutbox);
+function buildAnalyticsExport({ songs = [], playlists = [], downloadJobs = [], importJobs = [], embeddingJobs = [], playbackEvents = [], drivePlaybackEvents = [], syncOutbox = [], playbackSummaries = {}, externalEvents = [] }) {
+  const nativeEvents = mergePlaybackEvents(playbackEvents, drivePlaybackEvents, syncOutbox, playbackSummaries);
   const events = externalEvents?.length ? mergeExternalAndNativeEvents(externalEvents, nativeEvents) : nativeEvents;
   const starts = events.filter(event => ['playback-start', 'playback-resume'].includes(event.eventType));
   const songByKey = new Map(songs.map(song => [song.songKey, song]));
@@ -544,6 +556,7 @@ function App() {
   const [drivePlaybackEvents, setDrivePlaybackEvents] = useState([]);
   // One serialized, batched writer for sisic-playback-log.json (never two overlapping writes).
   const [playbackLogSyncer] = useState(() => createPlaybackLogSyncer({
+      lockName: 'sisic:playback-log-sync',
       write: events => driveService.appendPlaybackLogs(DRIVE_FOLDER_ID, events),
       onFailure: (events, error) => {
         console.warn('Playback log write failed; queued for retry:', error);
@@ -1141,9 +1154,23 @@ function App() {
       .slice(0, 8);
   }, [showStoragePanel, driveReadySongs]);
 
+  const expandedPlaybackSummaries = useMemo(
+    () => expandPlaybackSummaries(safeLibraryData.playbackSummaries),
+    [safeLibraryData.playbackSummaries],
+  );
+  const queuedPlaybackOutboxRef = useRef([]);
+  const queuedPlaybackOutbox = useMemo(() => {
+    const next = syncOutbox.filter(item => item.entityType === 'playback-event' && item.payload?.id);
+    const prev = queuedPlaybackOutboxRef.current;
+    if (prev.length === next.length && next.every((item, i) => (item.opId || item.payload.id) === (prev[i]?.opId || prev[i]?.payload?.id) && item.updatedAt === prev[i]?.updatedAt)) {
+      return prev;
+    }
+    queuedPlaybackOutboxRef.current = next;
+    return next;
+  }, [syncOutbox]);
   const mergedPlaybackEvents = useMemo(
-    () => mergePlaybackEvents(playbackEvents, drivePlaybackEvents, syncOutbox, safeLibraryData.playbackSummaries),
-    [playbackEvents, drivePlaybackEvents, syncOutbox, safeLibraryData.playbackSummaries],
+    () => mergePlaybackEvents(playbackEvents, drivePlaybackEvents, queuedPlaybackOutbox, safeLibraryData.playbackSummaries, expandedPlaybackSummaries),
+    [playbackEvents, drivePlaybackEvents, queuedPlaybackOutbox, safeLibraryData.playbackSummaries, expandedPlaybackSummaries],
   );
 
   const librarySummary = useMemo(() => {
@@ -2017,6 +2044,7 @@ function App() {
       playbackEvents,
       drivePlaybackEvents,
       syncOutbox,
+      playbackSummaries: safeLibraryData.playbackSummaries,
     });
     const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -2028,7 +2056,7 @@ function App() {
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     addToast(`Exported ${exportData.songs.length} songs and ${exportData.playbackEvents.length} playback events`);
-  }, [addToast, allSongs, drivePlaybackEvents, embeddingJobs, importJobs, playbackEvents, playlists, safeLibraryData.downloadJobs, syncOutbox]);
+  }, [addToast, allSongs, drivePlaybackEvents, embeddingJobs, importJobs, playbackEvents, playlists, safeLibraryData.downloadJobs, safeLibraryData.playbackSummaries, syncOutbox]);
 
   const handleImportGemmaVectors = useCallback(async event => {
     const file = event.target.files?.[0];

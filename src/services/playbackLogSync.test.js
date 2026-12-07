@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { GoogleDriveService } from './GoogleDriveService.js';
 import { buildListeningMemory, blockedForAppPick } from './listeningMemory.js';
 import { outcomeWeight } from './behaviourLearning.js';
@@ -9,6 +10,7 @@ import {
   createPlaybackLogSyncer,
   compactEventsIntoSummaries,
   mergePlaybackLog,
+  requestCrossTabLock,
   summariesToEvents,
   driveLogToEvents,
   dropShadowedSynthetic,
@@ -178,8 +180,8 @@ test('cap evicts oldest into dailySummaries without losing counts, provenance, d
   old.push({ id: 'o5', eventType: 'user-skip', songKey: 'a::b', createdAt: '2026-10-01T11:00:00.000Z', positionSeconds: 100, pickedBy: 'user' });
   const fresh = Array.from({ length: MAX_PLAYBACK_LOG_EVENTS }, (_, i) => ({ id: `f${i}`, eventType: 'pause', songKey: 'z::z', createdAt: new Date(Date.UTC(2026, 11, 1) + i * 1000).toISOString() }));
   const merged = mergePlaybackLog({ events: [...fresh, ...old] }, []);
-  assert.equal(merged.events.length, MAX_PLAYBACK_LOG_EVENTS);
-  assert.ok(merged.events.every(e => e.id.startsWith('f')));
+  assert.equal(merged.events.length, MAX_PLAYBACK_LOG_EVENTS + 1);
+  assert.ok(merged.events.some(e => e.id === 'o3short'));
   const summary = merged.dailySummaries['2026-10-01']['a::b'];
   assert.equal(summary.starts, 2);
   assert.equal(summary.userStarts, 1);
@@ -205,7 +207,7 @@ test('cap evicts oldest into dailySummaries without losing counts, provenance, d
   );
   assert.equal(again.dailySummaries['2026-10-01']['a::b'].starts, 3);
   assert.deepEqual(again.dailySummaries['2026-10-01']['a::b'].startPickers, { user: 1, dj: 1, autoplay: 1 });
-  assert.equal(again.events.length, MAX_PLAYBACK_LOG_EVENTS);
+  assert.equal(again.events.length, MAX_PLAYBACK_LOG_EVENTS + 1);
   const evictedLate = mergePlaybackLog(
     { events: again.events, dailySummaries: again.dailySummaries },
     [{ id: 'late', eventType: 'playback-start', songKey: 'a::b', createdAt: '2026-10-01T12:00:00.000Z', pickedBy: 'autoplay' }],
@@ -273,17 +275,36 @@ test('partially compacted UTC day preserves summarized events alongside raw even
   assert.equal(withLocalOverlap.filter(e => e.songKey === 'c::d' && e.eventType === 'dj-transition' && e.synthetic).length, 1);
 });
 
-test('legacy summaries without represented IDs fall back to day-level shadowing', () => {
-  const dailySummaries = {
-    '2026-10-01': { 'a::b': { starts: 1 } },
-    '2026-12-01': { 'a::b': { starts: 5 } },
-  };
-  const raw = [{ id: 'r1', eventType: 'playback-start', songKey: 'a::b', createdAt: '2026-12-01T05:00:00.000Z' }];
-  const merged = driveLogToEvents({ events: raw, dailySummaries });
-  assert.equal(merged.filter(e => e.synthetic).length, 1);
-  assert.equal(merged.filter(e => e.synthetic)[0].createdAt.slice(0, 10), '2026-10-01');
-  const withLocal = dropShadowedSynthetic([...summariesToEvents(dailySummaries), { id: 'local', createdAt: '2026-10-01T01:00:00.000Z' }]);
-  assert.equal(withLocal.filter(e => e.synthetic && e.createdAt.startsWith('2026-10-01')).length, 0);
+test('anonymous summaries reconcile raw events by song, day and type, including retries', () => {
+  const day = '2026-10-01';
+  const dailySummaries = { [day]: { 'a::b': { starts: 2, earlySkips: 1 }, 'c::d': { starts: 1 } } };
+  const start = { id: 'retry', songKey: 'a::b', eventType: 'playback-start', createdAt: `${day}T05:00:00Z` };
+  const unrelated = { id: 'other', songKey: 'x::y', eventType: 'playback-start', createdAt: `${day}T06:00:00Z` };
+  const expanded = driveLogToEvents({ events: [start, unrelated], dailySummaries });
+  assert.equal(expanded.filter(e => e.songKey === 'a::b' && e.eventType === 'playback-start').length, 2);
+  assert.equal(expanded.filter(e => e.songKey === 'a::b' && e.eventType === 'user-skip').length, 1);
+  assert.equal(expanded.filter(e => e.songKey === 'c::d').length, 1);
+  const compacted = mergePlaybackLog({ events: [start], dailySummaries }, [], { cap: 0 });
+  const retried = mergePlaybackLog(compacted, [start], { cap: 0 });
+  assert.equal(driveLogToEvents(retried).filter(e => e.songKey === 'a::b' && e.eventType === 'playback-start').length, 2);
+  assert.equal(retried.dailySummaries[day]['a::b'].starts, 2);
+});
+
+test('anonymous listened seconds survive raw overlap and compaction', () => {
+  const day = '2026-10-01';
+  const dailySummaries = { [day]: { 'a::b': { earlySkips: 1, listenedSeconds: 100 } } };
+  const skip = { id: 'skip', songKey: 'a::b', eventType: 'user-skip', positionSeconds: 30, createdAt: `${day}T05:00:00Z` };
+  const seconds = rows => rows.reduce((n, e) => n + (e.positionSeconds || 0), 0);
+  assert.equal(seconds(driveLogToEvents({ events: [skip], dailySummaries })), 100);
+  const compacted = mergePlaybackLog({ events: [skip], dailySummaries }, [], { cap: 0 });
+  assert.equal(seconds(driveLogToEvents(compacted)), 100);
+});
+
+test('merge retains evicted events the compactor cannot represent', () => {
+  const event = { id: 'dj-early', songKey: 'a::b', eventType: 'dj-transition', positionSeconds: 40, durationSeconds: 200, createdAt: '2026-01-01T00:00:00Z' };
+  const merged = mergePlaybackLog({ events: [event] }, [], { cap: 0 });
+  assert.deepEqual(merged.events, [event]);
+  assert.equal(driveLogToEvents(merged)[0].positionSeconds, 40);
 });
 
 test('compacted DJ completions and app-picked skips preserve listeningMemory and affinity signals', () => {
@@ -308,10 +329,10 @@ test('compacted DJ completions and app-picked skips preserve listeningMemory and
   assert.ok(cdEvents.some(e => e.eventType === 'dj-transition' && outcomeWeight(e) > 0), 'compacted qualifying dj-transition keeps completion weight');
 });
 
-test('compacting into a legacy summary preserves all aggregate counts', () => {
+test('compacting into a legacy summary treats matching events as covered', () => {
   const old = { '2026-10-01': { 'a::b': { starts: 10, userStarts: 10 } } };
   const summaries = compactEventsIntoSummaries(old, [{ id: 'new', songKey: 'a::b', eventType: 'playback-start', createdAt: '2026-10-01T10:00:00Z' }]);
-  assert.equal(summariesToEvents(summaries).filter(event => event.eventType === 'playback-start').length, 11);
+  assert.equal(summariesToEvents(summaries).filter(event => event.eventType === 'playback-start').length, 10);
 });
 
 test('compacted snapshots preserve real positions and playback boundaries', () => {
@@ -320,4 +341,141 @@ test('compacted snapshots preserve real positions and playback boundaries', () =
   const expanded = summariesToEvents(compactEventsIntoSummaries({}, events));
   assert.deepEqual(expanded.map(event => [event.eventType, event.positionSeconds]), events.map(event => [event.eventType, event.positionSeconds]));
   assert.equal(estimateListeningMinutes(expanded), 3);
+});
+
+test('compactEventsIntoSummaries handles IndexedDB eventId and deterministic snapshot IDs, and dropShadowedSynthetic dedupes raw+synthetic overlaps', () => {
+  const events = [
+    { eventId: 'idb-1', songKey: 'a::b', eventType: 'playback-start', createdAt: '2026-10-01T10:00:00Z' },
+    { eventId: 'idb-2', songKey: 'a::b', eventType: 'playback-pause', positionSeconds: 45, createdAt: '2026-10-01T10:00:45Z' },
+  ];
+  const s1 = compactEventsIntoSummaries({}, events);
+  const s2 = compactEventsIntoSummaries(s1, events);
+  assert.equal(s2['2026-10-01']['a::b'].starts, 1);
+  assert.equal(s2['2026-10-01']['a::b'].represented.length, 2);
+
+  // Snapshot IDs are per-(day, songKey) rather than shifting with earlier days.
+  const withEarlierDay = compactEventsIntoSummaries(s1, [
+    { id: 'prev-1', songKey: 'x::y', eventType: 'playback-start', createdAt: '2026-09-30T10:00:00Z' },
+  ]);
+  const snapA = summariesToEvents(s1).find(e => e.eventType === 'playback-pause');
+  const snapB = summariesToEvents(withEarlierDay).find(e => e.eventType === 'playback-pause');
+  assert.equal(snapA.id, snapB.id);
+
+  // Duplicate raw events (id + eventId) and overlapping synthetic events are deduped.
+  const combined = dropShadowedSynthetic([
+    { id: 'idb-1', songKey: 'a::b', eventType: 'playback-start', createdAt: '2026-10-01T10:00:00Z' },
+    { eventId: 'idb-1', songKey: 'a::b', eventType: 'playback-start', createdAt: '2026-10-01T10:00:00Z' },
+    ...summariesToEvents(s1),
+    ...summariesToEvents(s1),
+  ]);
+  assert.equal(combined.length, 2);
+});
+
+test('mergePlaybackLog preserves old song-day summaries and represented IDs, and retrying summarized events does not double count', () => {
+  const oldDay = '2024-01-01';
+  const oldEvents = [
+    { id: 'old-start-1', songKey: 'a::b', eventType: 'playback-start', pickedBy: 'user', createdAt: `${oldDay}T01:00:00Z` },
+    { id: 'old-pause-1', songKey: 'a::b', eventType: 'playback-pause', positionSeconds: 60, durationSeconds: 180, createdAt: `${oldDay}T01:01:00Z` },
+    { id: 'old-complete-1', songKey: 'a::b', eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: `${oldDay}T01:03:00Z` },
+    { id: 'old-skip-1', songKey: 'a::c', eventType: 'user-skip', positionSeconds: 20, durationSeconds: 180, pickedBy: 'dj', createdAt: `${oldDay}T02:00:00Z` },
+  ];
+  // Fill > 400 days of summaries (exceeding the removed 365-day / 4000-entry / 1000-represented limits)
+  // so oldDay would have been pruned under the old logic.
+  let state = { events: oldEvents, dailySummaries: {} };
+  for (let d = 0; d < 420; d += 1) {
+    const day = new Date(Date.UTC(2025, 0, 1 + d)).toISOString().slice(0, 10);
+    const batch = [];
+    for (let i = 0; i < 11; i += 1) {
+      batch.push(
+        { id: `s-${d}-${i}`, songKey: `a::t${i}`, eventType: 'playback-start', createdAt: `${day}T01:${String(i).padStart(2, '0')}:00Z` },
+        { id: `c-${d}-${i}`, songKey: `a::t${i}`, eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: `${day}T01:${String(i).padStart(2, '0')}:30Z` },
+      );
+    }
+    state = mergePlaybackLog(state, batch, { cap: 20 });
+  }
+
+  assert.equal(state.events.length, 20);
+  assert.ok(state.dailySummaries[oldDay]?.['a::b'], 'old song-day summary survives merge');
+  assert.deepEqual(
+    state.dailySummaries[oldDay]['a::b'].represented.map(r => r.id),
+    ['old-start-1', 'old-pause-1', 'old-complete-1'],
+  );
+  assert.deepEqual(
+    state.dailySummaries[oldDay]['a::c'].represented.map(r => r.id),
+    ['old-skip-1'],
+  );
+  assert.ok(Object.values(state.dailySummaries).reduce((n, songs) => n + Object.keys(songs).length, 0) > 4000);
+  assert.ok(Buffer.byteLength(JSON.stringify(state.dailySummaries)) > 1_000_000);
+
+  // Retrying already-summarized old events (evicted again because events is full of newer rows) does not double count.
+  const retriedEvicted = mergePlaybackLog(state, [oldEvents[0], oldEvents[2], oldEvents[3]], { cap: 20 });
+  const summaryAB = retriedEvicted.dailySummaries[oldDay]['a::b'];
+  const summaryAC = retriedEvicted.dailySummaries[oldDay]['a::c'];
+  assert.equal(summaryAB.starts, 1);
+  assert.equal(summaryAB.completes, 1);
+  assert.equal(summaryAB.represented.length, 3);
+  assert.equal(summaryAC.earlySkips, 1);
+  assert.equal(summaryAC.represented.length, 1);
+
+  // Even when a retried old event stays in raw `events`, driveLogToEvents deduplicates against represented IDs.
+  const retriedWithSmallCap = mergePlaybackLog(state, [oldEvents[0]], { cap: 25 });
+  const expanded = driveLogToEvents(retriedWithSmallCap).filter(e => e.songKey === 'a::b' && e.createdAt.startsWith(oldDay));
+  assert.equal(expanded.filter(e => e.eventType === 'playback-start').length, 1);
+  assert.equal(expanded.filter(e => e.eventType === 'playback-complete').length, 1);
+  assert.equal(estimateListeningMinutes(expanded), 3);
+});
+
+test('createPlaybackLogSyncer serializes concurrent tabs through requestLock', async () => {
+  const drive = fakeDrive();
+  let lockChain = Promise.resolve();
+  const sharedLock = (_name, fn) => {
+    const next = lockChain.then(fn);
+    lockChain = next.catch(() => {});
+    return next;
+  };
+  const tabA = createPlaybackLogSyncer({ write: drive.write, lockName: 'sisic:playback-log-sync', requestLock: sharedLock, setTimer: () => 1, clearTimer: () => {} });
+  const tabB = createPlaybackLogSyncer({ write: drive.write, lockName: 'sisic:playback-log-sync', requestLock: sharedLock, setTimer: () => 1, clearTimer: () => {} });
+  await Promise.all([
+    tabA.submit([ev(1), ev(2)]),
+    tabB.submit([ev(3), ev(4)]),
+  ]);
+  assert.equal(drive.log.maxActive, 1);
+  assert.equal(drive.stored.events.length, 4);
+});
+
+test('createPlaybackLogSyncer falls back to localStorage cross-tab lease when navigator.locks is missing', async () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)); },
+    removeItem: key => { store.delete(key); },
+  };
+  const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'localStorage', { value: mockStorage, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true });
+  try {
+    const drive = fakeDrive();
+    const tabA = createPlaybackLogSyncer({ write: drive.write, lockName: 'sisic:playback-log-sync', setTimer: () => 1, clearTimer: () => {} });
+    const tabB = createPlaybackLogSyncer({ write: drive.write, lockName: 'sisic:playback-log-sync', setTimer: () => 1, clearTimer: () => {} });
+    await Promise.all([
+      tabA.submit([ev(1), ev(2)]),
+      tabB.submit([ev(3), ev(4)]),
+    ]);
+    assert.equal(drive.log.maxActive, 1);
+    assert.equal(drive.stored.events.length, 4);
+    assert.equal(store.size, 0, 'lease key is released after completion');
+
+    // Stale lease left behind by a crashed tab is safely reclaimed after expiry.
+    store.set('sisic:lock:sisic:playback-log-sync', JSON.stringify({ owner: 'dead-tab', expiresAt: Date.now() - 10 }));
+    let ran = false;
+    await requestCrossTabLock('sisic:playback-log-sync', async () => { ran = true; }, { storage: mockStorage, verifyMs: 2, retryMs: 2, leaseMs: 100 });
+    assert.equal(ran, true);
+    assert.equal(store.has('sisic:lock:sisic:playback-log-sync'), false);
+  } finally {
+    if (originalDescriptor) Object.defineProperty(globalThis, 'localStorage', originalDescriptor);
+    else delete globalThis.localStorage;
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    else delete globalThis.navigator;
+  }
 });
