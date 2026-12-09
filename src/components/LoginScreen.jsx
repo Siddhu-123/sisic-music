@@ -26,11 +26,11 @@ export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) 
             </span>
           </div>
           <p className="setup-card__copy">
-            GitHub Pages hosts the interface only. Your music stays private in your Google Drive and is accessed after you authorize this site.
+            Your music stays private in your Google Drive and is accessed after you authorize this site.
           </p>
           <ol className="setup-card__steps">
             <li>Create a Google Cloud OAuth web client and enable the Google Drive API.</li>
-            <li>Add this GitHub Pages address as an authorized JavaScript origin.</li>
+            <li>{setupStatus.hasOptionHAuth ? 'Add this site’s /api/auth/callback URL as an authorized Google OAuth redirect URI.' : 'Add this site’s address as an authorized JavaScript origin.'}</li>
             <li>Build the site with the client ID, Drive folder ID, and library JSON file ID.</li>
           </ol>
           <div className="setup-card__links">
@@ -41,7 +41,7 @@ export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) 
               Enable Drive API <ExternalLink size={13} />
             </a>
           </div>
-          <p className="setup-card__permissions"><strong>Session mode:</strong> {setupStatus.hasAuthWorker ? 'Cloudflare Auth Relay active — background token refresh keeps you logged in across refreshes.' : 'Client-only session — tokens expire after 1 hour.'}</p>
+          <p className="setup-card__permissions"><strong>Session mode:</strong> {setupStatus.hasOptionHAuth ? 'Stay signed in across app restarts.' : setupStatus.hasAuthWorker ? 'Background token refresh is available.' : 'Sign in again when your Google session expires.'}</p>
           <p className="setup-card__automation"><strong>Automated:</strong> Google sign-in, Drive authorization, library sync, and Mac-worker source preparation. <strong>One-time manual step:</strong> Google Cloud OAuth and build variables.</p>
           {missing.length > 0 && <p className="setup-card__missing">Missing from this build: {missing.join(', ')}</p>}
         </div>

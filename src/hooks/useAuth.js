@@ -2,7 +2,13 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { driveService } from '../services/GoogleDriveService';
 import { workerAuthMessageAction } from '../services/driveAuth';
 import { syncLibraryToDb, requestPersistentStorage } from '../db';
-import { isAuthWorkerConfigured, getStoredRefreshToken } from '../services/cloudflareAuth';
+import {
+  checkServerSession,
+  getStoredRefreshToken,
+  isAuthBackendAvailable,
+  isSameOriginAuthAvailable,
+  startTopLevelLogin,
+} from '../services/cloudflareAuth';
 import { isAgentTestSessionActive } from '../services/agentTestAuth';
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || '';
@@ -56,7 +62,7 @@ function scheduleIdle(callback, timeout = 1400) {
 
 function getMissingConfig() {
   return Object.entries(REQUIRED_CONFIG)
-    .filter(([, value]) => !value)
+    .filter(([key, value]) => !value && !(key === 'VITE_GOOGLE_CLIENT_ID' && isSameOriginAuthAvailable()))
     .map(([key]) => key);
 }
 
@@ -68,7 +74,8 @@ export function getAuthSetupStatus() {
     hasClientId: Boolean(CLIENT_ID),
     hasDriveFolder: Boolean(DRIVE_FOLDER_ID),
     hasLibraryFile: Boolean(SPOTIFY_JSON_FILE_ID),
-    hasAuthWorker: isAuthWorkerConfigured(),
+    hasAuthWorker: isAuthBackendAvailable(),
+    hasOptionHAuth: isSameOriginAuthAvailable(),
     hasStoredRefreshToken: Boolean(getStoredRefreshToken()),
   };
 }
@@ -77,75 +84,105 @@ function missingConfigMessage(missing = getMissingConfig()) {
   return missing.length > 0 ? `Missing required config: ${missing.join(', ')}.` : '';
 }
 
+function readInitialAuthError() {
+  try {
+    const authErr = new URL(window.location.href).searchParams.get('auth_error');
+    return authErr ? `Google sign-in returned: ${authErr.replace(/_/g, ' ')}` : '';
+  } catch {
+    return '';
+  }
+}
+
 export function useAuth() {
   const [isAuthenticated, setIsAuthenticated] = useState(() => driveService.isAuthenticated);
   const [hasAuthorizedSession, setHasAuthorizedSession] = useState(() => driveService.hasAuthorizedSession || BYPASS_LOGIN_GATE || Boolean(getStoredRefreshToken()));
   const [isAuthorizing, setIsAuthorizing] = useState(false);
+  const [isRestoringSession, setIsRestoringSession] = useState(!BYPASS_LOGIN_GATE);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState('');
+  const [signedOutExplicitly, setSignedOutExplicitly] = useState(false);
   const [error, setError] = useState(() => (AGENT_TEST_SESSION
     ? (driveService.isAuthenticated ? '' : TEST_SESSION_MESSAGE)
-    : (missingConfigMessage()
+    : (readInitialAuthError() || missingConfigMessage()
       || ((driveService.hasAuthorizedSession || DEV_UI_PREVIEW || Boolean(getStoredRefreshToken())) && !driveService.isAuthenticated ? RECONNECT_MESSAGE : ''))));
   const hasSyncedOnMount = useRef(false);
 
   useEffect(() => {
-    const missing = getMissingConfig();
-    if (missing.length > 0) return undefined;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('auth_error')) {
+        url.searchParams.delete('auth_error');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore malformed location URLs
+    }
 
-    const hasStoredRefresh = isAuthWorkerConfigured() && Boolean(getStoredRefreshToken());
-    if (!driveService.hasAuthorizedSession && !hasStoredRefresh) return undefined;
     let cancelled = false;
+    let cancelIdle = () => {};
     const init = async () => {
       try {
-        if (hasStoredRefresh && !driveService.isAuthenticated) {
+        if (AGENT_TEST_SESSION && !driveService.isAuthenticated) return;
+        const session = await checkServerSession();
+        if (cancelled) return;
+        if (session.authenticatedSession) {
+          setHasAuthorizedSession(true);
           const refreshed = await driveService.refreshTokenSilently();
-          if (refreshed && !cancelled) {
+          if (!cancelled && refreshed) {
             setIsAuthenticated(true);
-            setHasAuthorizedSession(true);
             setError('');
             driveService.syncTokenToServiceWorker();
-            return;
           }
         }
-
+        if (isSameOriginAuthAvailable()) {
+          setError(previous => previous.startsWith('Missing required config:') ? missingConfigMessage() : previous);
+          return;
+        }
+        if (getMissingConfig().length > 0) return;
+        // Preload GIS for the popup fallback, including local Vite without Functions.
         await loadGoogleIdentityServices();
         if (cancelled) return;
         driveService.initTokenClient(CLIENT_ID);
         driveService.syncTokenToServiceWorker();
-        if (driveService.hasAuthorizedSession && !driveService.isAuthenticated) {
-          driveService.requestToken({ prompt: '' })
-            .then(() => {
-              if (cancelled) return;
-              setIsAuthenticated(true);
-              setHasAuthorizedSession(true);
-              setError('');
-            })
-            .catch(() => {
-              // Silent restore is best-effort. The reconnect action remains
-              // available when Google requires user interaction.
-            });
+        if (driveService.hasAuthorizedSession && !driveService.isAuthenticated && navigator.onLine !== false) {
+          cancelIdle = scheduleIdle(async () => {
+            try {
+              const refreshed = await driveService.refreshTokenSilently();
+              if (!refreshed) await driveService.requestToken({ prompt: '' });
+              if (!cancelled) {
+                setIsAuthenticated(true);
+                setHasAuthorizedSession(true);
+                setError('');
+              }
+            } catch {
+              if (!cancelled) setError(RECONNECT_MESSAGE);
+            }
+          });
         }
       } catch (error) {
-        if (!cancelled) setError(error instanceof Error ? error.message : 'Google sign-in could not load.');
+        if (!cancelled && navigator.onLine !== false) {
+          setError(error instanceof Error ? error.message : 'Google sign-in could not load.');
+        }
+      } finally {
+        if (!cancelled) setIsRestoringSession(false);
       }
     };
-    const cancel = scheduleIdle(init);
+    init();
     return () => {
       cancelled = true;
-      cancel();
+      cancelIdle();
     };
   }, []);
 
   useEffect(() => {
     const unsubscribe = driveService.subscribeAuthRequired(() => {
       setIsAuthenticated(false);
-      setHasAuthorizedSession(true);
+      setHasAuthorizedSession(driveService.hasAuthorizedSession || BYPASS_LOGIN_GATE);
       setError(RECONNECT_MESSAGE);
       setSyncStatus('');
     });
 
-    const handleServiceWorkerMessage = event => {
+    const handleServiceWorkerMessage = async event => {
       const action = workerAuthMessageAction(event.data, {
         isAuthenticated: driveService.isAuthenticated,
         tokenVersion: driveService.tokenVersion,
@@ -153,7 +190,23 @@ export function useAuth() {
       if (action === 'sync-token') {
         driveService.syncTokenToServiceWorker(event.source);
       } else if (action === 'reauthorize') {
+        const refreshed = navigator.onLine !== false
+          ? await driveService.refreshTokenSilently().catch(() => false)
+          : false;
+        if (refreshed && driveService.isAuthenticated) {
+          setIsAuthenticated(true);
+          setError('');
+          driveService.syncTokenToServiceWorker(event.source);
+          return;
+        }
         driveService.requireAuthentication(new Error(event.data.message || 'Google Drive authorization ended.'));
+      } else if (event.data?.type === 'SISIC_DRIVE_TOKEN_REQUEST' && driveService.hasAuthorizedSession && navigator.onLine !== false) {
+        const refreshed = await driveService.refreshTokenSilently().catch(() => false);
+        if (refreshed && driveService.isAuthenticated) {
+          setIsAuthenticated(true);
+          setError('');
+          driveService.syncTokenToServiceWorker(event.source);
+        }
       }
     };
     const handleStoredToken = () => {
@@ -162,38 +215,77 @@ export function useAuth() {
       setHasAuthorizedSession(true);
       setError('');
     };
+    const handleControllerChange = () => {
+      driveService.syncTokenToServiceWorker();
+    };
     navigator.serviceWorker?.addEventListener('message', handleServiceWorkerMessage);
+    navigator.serviceWorker?.addEventListener('controllerchange', handleControllerChange);
     window.addEventListener('storage', handleStoredToken);
 
     return () => {
       unsubscribe();
       navigator.serviceWorker?.removeEventListener('message', handleServiceWorkerMessage);
+      navigator.serviceWorker?.removeEventListener('controllerchange', handleControllerChange);
       window.removeEventListener('storage', handleStoredToken);
     };
   }, []);
 
   useEffect(() => {
-    if (!isAuthenticated || !driveService.tokenExpiry) return undefined;
+    if (!isAuthBackendAvailable()) return undefined;
 
-    const refreshLeadTimeMs = isAuthWorkerConfigured() ? 60 * 1000 : 0;
-    const timeUntilExpiry = driveService.tokenExpiry - Date.now();
-    const delay = Math.max(0, timeUntilExpiry - refreshLeadTimeMs + 250);
+    const refreshIfStale = async () => {
+      if (navigator.onLine === false) return;
+      const expiringSoon = !driveService.isAuthenticated
+        || (driveService.tokenExpiry && (driveService.tokenExpiry - Date.now() < 120_000));
+      if (!expiringSoon) return;
+      if (isSameOriginAuthAvailable()) {
+        const session = await checkServerSession();
+        if (!session?.authenticatedSession) return;
+      } else if (!(driveService.hasAuthorizedSession || getStoredRefreshToken())) {
+        return;
+      }
+      const refreshed = await driveService.refreshTokenSilently();
+      if (refreshed) {
+        setIsAuthenticated(true);
+        setHasAuthorizedSession(true);
+        setSignedOutExplicitly(false);
+        setError('');
+      }
+    };
 
-    const timer = window.setTimeout(async () => {
-      if (isAuthWorkerConfigured() && getStoredRefreshToken()) {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') refreshIfStale().catch(() => {});
+    };
+    const handleOnline = () => { refreshIfStale().catch(() => {}); };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleOnline);
+    window.addEventListener('online', handleOnline);
+
+    let timer;
+    if (isAuthenticated && driveService.tokenExpiry) {
+      const timeUntilExpiry = driveService.tokenExpiry - Date.now();
+      const delay = Math.max(0, timeUntilExpiry - 60_000 + 250);
+      timer = window.setTimeout(async () => {
         const refreshed = await driveService.refreshTokenSilently();
         if (refreshed) {
           setIsAuthenticated(true);
           setError('');
           return;
         }
-      }
-      if (!driveService.isAuthenticated) {
-        driveService.requireAuthentication(new Error('Google Drive authorization ended.'));
-      }
-    }, delay);
-    return () => window.clearTimeout(timer);
-  }, [isAuthenticated]);
+        if (!driveService.isAuthenticated && navigator.onLine !== false) {
+          driveService.requireAuthentication(new Error('Google Drive authorization ended.'));
+        }
+      }, delay);
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleOnline);
+      window.removeEventListener('online', handleOnline);
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [isAuthenticated, isRestoringSession]);
 
   const syncLibrary = useCallback(async () => {
     setError('');
@@ -242,9 +334,19 @@ export function useAuth() {
   }, []);
 
   const login = useCallback(async () => {
+    setSignedOutExplicitly(false);
     setIsAuthorizing(true);
     try {
       setError('');
+      if (isSameOriginAuthAvailable()) {
+        const currentPath = `${window.location.pathname || '/'}${window.location.search || ''}`;
+        startTopLevelLogin({
+          prompt: 'select_account',
+          returnTo: currentPath,
+        });
+        return;
+      }
+
       const missing = getMissingConfig();
       if (missing.length > 0) {
         setError(missingConfigMessage(missing));
@@ -270,6 +372,20 @@ export function useAuth() {
     }
   }, [syncLibrary]);
 
+  const logout = useCallback(async () => {
+    setIsAuthorizing(true);
+    try {
+      const res = await driveService.logout();
+      setIsAuthenticated(false);
+      setHasAuthorizedSession(false);
+      setSignedOutExplicitly(true);
+      setSyncStatus('');
+      setError(res?.warning || '');
+    } finally {
+      setIsAuthorizing(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (isAuthenticated && !hasSyncedOnMount.current && !isSyncing) {
       const cancel = scheduleIdle(() => { hasSyncedOnMount.current = true; syncLibrary(); }, 1800);
@@ -278,5 +394,5 @@ export function useAuth() {
     return undefined;
   }, [isAuthenticated, isSyncing, syncLibrary]);
 
-  return { isAuthenticated, hasAuthorizedSession, isTestSession: AGENT_TEST_SESSION, isAuthorizing, isSyncing, syncStatus, error, login, syncLibrary, setupStatus: getAuthSetupStatus() };
+  return { isAuthenticated, hasAuthorizedSession, isTestSession: AGENT_TEST_SESSION, signedOutExplicitly, isRestoringSession, isAuthorizing, isSyncing, syncStatus, error, login, logout, syncLibrary, setupStatus: getAuthSetupStatus() };
 }

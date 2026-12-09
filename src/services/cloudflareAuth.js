@@ -2,7 +2,7 @@
  * Sisic Music — Cloudflare Auth Worker Client Service
  * 
  * Communicates with the Cloudflare Worker auth backend to perform
- * authorization code exchange and silent token renewal using stored refresh tokens.
+ * authorization code exchange and silent token renewal through a cookie session.
  */
 
 export const REFRESH_TOKEN_STORAGE_KEY = 'sisic_refresh_token';
@@ -10,14 +10,17 @@ export const REFRESH_TOKEN_STORAGE_KEY = 'sisic_refresh_token';
 let volatileRefreshToken = null;
 
 function clearPersistentRefreshToken() {
-  try {
-    if (typeof localStorage !== 'undefined' && typeof localStorage?.removeItem === 'function') {
-      localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+  for (const name of ['localStorage', 'sessionStorage']) {
+    try {
+      globalThis[name]?.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+    } catch {
+      // Storage can be disabled; tokens still stay in memory.
     }
-  } catch {
-    // Ignore inaccessible storage errors
   }
 }
+
+let sameOriginAvailable = false;
+let sessionProbePromise = null;
 
 export function getAuthWorkerUrl() {
   const url = import.meta.env?.VITE_AUTH_WORKER_URL?.trim()
@@ -26,56 +29,95 @@ export function getAuthWorkerUrl() {
   return url.replace(/\/$/, '');
 }
 
+function sameOriginApiCandidate() {
+  const disabled = (import.meta.env?.VITE_DISABLE_SAME_ORIGIN_AUTH || globalThis.process?.env?.VITE_DISABLE_SAME_ORIGIN_AUTH || '') === '1';
+  if (disabled || typeof window === 'undefined' || !/^https?:$/.test(window.location?.protocol)) return '';
+  const configured = getAuthWorkerUrl();
+  if (!configured) return '/api/auth';
+  try {
+    const url = new URL(configured, window.location.href);
+    if (url.origin !== window.location.origin) return '';
+    return configured.endsWith('/auth') ? configured : `${configured}/auth`;
+  } catch {
+    return '';
+  }
+}
+
+export function isSameOriginAuthAvailable() {
+  return Boolean(sameOriginAvailable && sameOriginApiCandidate());
+}
+
 export function isAuthWorkerConfigured() {
   return Boolean(getAuthWorkerUrl());
 }
 
-export function getStoredRefreshToken() {
-  if (volatileRefreshToken) return volatileRefreshToken;
-  try {
-    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage?.getItem === 'function') {
-      clearPersistentRefreshToken();
-      return sessionStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+export function isAuthBackendAvailable() {
+  return isAuthWorkerConfigured() || isSameOriginAuthAvailable();
+}
+
+export function getAuthApiBaseUrl() {
+  const workerUrl = getAuthWorkerUrl();
+  if (workerUrl) return workerUrl.endsWith('/auth') ? workerUrl : `${workerUrl}/auth`;
+  if (isSameOriginAuthAvailable()) return '/api/auth';
+  return '';
+}
+
+export function buildTopLevelLoginUrl({ prompt = 'select_account', returnTo = '/' } = {}) {
+  const baseUrl = getAuthApiBaseUrl();
+  if (!baseUrl) return '';
+  const safeReturnTo = String(returnTo || '/').startsWith('/') && !String(returnTo || '/').startsWith('//') ? returnTo : '/';
+  const params = new URLSearchParams({ prompt: prompt === 'consent' ? 'consent' : 'select_account', returnTo: safeReturnTo });
+  return `${baseUrl}/login?${params.toString()}`;
+}
+
+export function startTopLevelLogin(options = {}) {
+  const target = buildTopLevelLoginUrl(options);
+  if (!target || typeof window === 'undefined') return false;
+  window.location.assign(target);
+  return true;
+}
+
+/** Detect Pages Functions before selecting redirect login; Vite/Pages HTML is not an API. */
+export async function checkServerSession({ fetchImpl = fetch } = {}) {
+  const baseUrl = sameOriginApiCandidate();
+  if (!baseUrl || typeof fetchImpl !== 'function') return { authenticatedSession: false };
+  if (sessionProbePromise) return sessionProbePromise;
+  sessionProbePromise = (async () => {
+    try {
+      const res = await fetchImpl(`${baseUrl}/session`, {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-store' },
+        signal: AbortSignal.timeout(5000),
+      });
+      const data = res?.ok ? await res.json().catch(() => null) : null;
+      sameOriginAvailable = typeof data?.authenticatedSession === 'boolean';
+      return sameOriginAvailable ? data : { authenticatedSession: false };
+    } catch {
+      // Missing Functions, offline, or a static host: keep the GIS popup available.
+      sameOriginAvailable = false;
+      return { authenticatedSession: false };
+    } finally {
+      sessionProbePromise = null;
     }
-    return typeof localStorage !== 'undefined' ? localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY) : null;
-  } catch {
-    return null;
-  }
+  })();
+  return sessionProbePromise;
+}
+
+// Compatibility for standalone relays: memory only, including environments without storage.
+export function getStoredRefreshToken() {
+  clearPersistentRefreshToken();
+  return volatileRefreshToken;
 }
 
 export function setStoredRefreshToken(token) {
+  clearPersistentRefreshToken();
   volatileRefreshToken = token ? String(token) : null;
-  try {
-    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage?.setItem === 'function') {
-      clearPersistentRefreshToken();
-      if (token) {
-        sessionStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, String(token));
-      } else {
-        sessionStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-      }
-      return;
-    }
-    if (typeof localStorage !== 'undefined') {
-      if (token) {
-        localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, token);
-      } else {
-        localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-      }
-    }
-  } catch (err) {
-    console.warn('Failed to persist refresh token in storage:', err);
-  }
 }
 
 export function clearStoredRefreshToken() {
   volatileRefreshToken = null;
-  try {
-    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage?.removeItem === 'function') {
-      sessionStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore inaccessible sessionStorage
-  }
   clearPersistentRefreshToken();
 }
 
@@ -83,13 +125,15 @@ export function clearStoredRefreshToken() {
  * Exchange an OAuth authorization code with the Cloudflare Worker.
  * Keeps any returned refresh token only in volatile memory (never in localStorage).
  */
-export async function exchangeCodeWithWorker(code, redirectUri = 'postmessage') {
-  const workerUrl = getAuthWorkerUrl();
-  if (!workerUrl) throw new Error('Cloudflare Auth Worker URL is not configured.');
+export async function exchangeCodeWithWorker(code, redirectUri = 'postmessage', { fetchImpl = fetch } = {}) {
+  const baseUrl = getAuthApiBaseUrl();
+  if (!baseUrl) throw new Error('Cloudflare Auth Worker URL is not configured.');
+  const sameOrigin = isSameOriginAuthAvailable();
 
-  const res = await fetch(`${workerUrl}/auth/exchange`, {
+  const res = await fetchImpl(`${baseUrl}/exchange`, {
     method: 'POST',
     credentials: 'include',
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
@@ -104,67 +148,78 @@ export async function exchangeCodeWithWorker(code, redirectUri = 'postmessage') 
   }
 
   clearPersistentRefreshToken();
-  if (data.refresh_token) {
-    volatileRefreshToken = String(data.refresh_token);
-  }
+  // Option H keeps the refresh token sealed server-side; never hold one in the page.
+  if (sameOrigin) volatileRefreshToken = null;
+  else if (data.refresh_token) volatileRefreshToken = String(data.refresh_token);
 
   return data;
 }
 
 /**
- * Silently refresh the access token using the volatile refresh token or server session.
+ * Silently refresh the access token using the same-origin HttpOnly session cookie (Option H)
+ * or legacy volatile refresh token when pointing at a standalone auth worker.
  */
-export async function refreshAccessTokenWithWorker(refreshToken = getStoredRefreshToken()) {
-  const workerUrl = getAuthWorkerUrl();
-  if (!workerUrl) throw new Error('Cloudflare Auth Worker URL is not configured.');
-  if (!refreshToken) throw new Error('No refresh token available.');
+export async function refreshAccessTokenWithWorker(storedRefreshToken = getStoredRefreshToken(), { fetchImpl = fetch } = {}) {
+  const baseUrl = getAuthApiBaseUrl();
+  if (!baseUrl) throw new Error('Cloudflare Auth Worker URL is not configured.');
+  const sameOrigin = isSameOriginAuthAvailable();
+  // Same-origin: the HttpOnly cookie identifies the vault row, so no token leaves the page.
+  const refreshToken = sameOrigin ? '' : storedRefreshToken;
+  if (!refreshToken && !sameOrigin) throw new Error('No refresh token available.');
 
-  const res = await fetch(`${workerUrl}/auth/refresh`, {
+  const res = await fetchImpl(`${baseUrl}/refresh`, {
     method: 'POST',
     credentials: 'include',
+    cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
     },
-    body: JSON.stringify({ refresh_token: refreshToken }),
+    body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
   });
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 || data.error === 'invalid_grant') {
+    if (res.status === 401 || data.error === 'invalid_grant' || data.error === 'session_missing' || data.error === 'session_expired') {
       clearStoredRefreshToken();
     }
     const errorMsg = data.message || data.error || `Token refresh failed with status ${res.status}`;
-    throw new Error(errorMsg);
+    const err = new Error(errorMsg);
+    err.status = res.status;
+    err.code = data.error || '';
+    throw err;
   }
 
   clearPersistentRefreshToken();
-  if (data.refresh_token) {
-    volatileRefreshToken = String(data.refresh_token);
-  }
+  // Option H keeps the refresh token sealed server-side; never hold one in the page.
+  if (sameOrigin) volatileRefreshToken = null;
+  else if (data.refresh_token) volatileRefreshToken = String(data.refresh_token);
 
   return data;
 }
 
 /**
- * Revoke the Google OAuth token/grant remotely (via the auth worker if configured
- * and via Google's OAuth2 revocation endpoint) while always clearing local token state.
+ * Revoke the Google OAuth token/grant remotely (via the Option H /api/auth/logout vault delete +
+ * upstream revoke, or legacy worker /auth/revoke + Google OAuth2 revoke) and clear local state.
  */
 export async function revokeGoogleToken(token = getStoredRefreshToken(), { fetchImpl = fetch } = {}) {
   const targetToken = String(token || getStoredRefreshToken() || '').trim();
   clearStoredRefreshToken();
 
-  const workerUrl = getAuthWorkerUrl();
+  const baseUrl = getAuthApiBaseUrl();
+  const sameOrigin = isSameOriginAuthAvailable();
   let workerRevoked = false;
   let googleRevoked = false;
   let attempted = false;
 
-  if (workerUrl && typeof fetchImpl === 'function') {
+  if (baseUrl && typeof fetchImpl === 'function') {
     attempted = true;
     try {
-      const workerRes = await fetchImpl(`${workerUrl}/auth/revoke`, {
+      const endpoint = sameOrigin ? `${baseUrl}/logout` : `${baseUrl}/revoke`;
+      const workerRes = await fetchImpl(endpoint, {
         method: 'POST',
         credentials: 'include',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           'Cache-Control': 'no-store',
@@ -172,14 +227,16 @@ export async function revokeGoogleToken(token = getStoredRefreshToken(), { fetch
         body: JSON.stringify(targetToken ? { token: targetToken } : {}),
       });
       if (workerRes?.ok) {
-        workerRevoked = true;
+        const body = await workerRes.json().catch(() => ({}));
+        workerRevoked = sameOrigin ? Boolean(body?.revoked ?? true) : true;
       }
     } catch {
-      // Fall through to direct Google revocation
+      // Fall through to direct Google revocation when client holds a token
     }
   }
 
-  if (targetToken && typeof fetchImpl === 'function') {
+  // Same-origin /api/auth/logout already unsealed and revoked the upstream grant server-side.
+  if (!(sameOrigin && workerRevoked) && targetToken && typeof fetchImpl === 'function') {
     attempted = true;
     try {
       const googleRes = await fetchImpl('https://oauth2.googleapis.com/revoke', {

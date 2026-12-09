@@ -12,6 +12,8 @@ import { getKnownDurationSeconds } from './downloadPolicy.js';
 import { getDriveAudioStreamUrl } from './driveStream.js';
 import { sanitizeRhythm } from './djBeatMath.js';
 import {
+  isAuthBackendAvailable,
+  isSameOriginAuthAvailable,
   isAuthWorkerConfigured,
   getStoredRefreshToken,
   exchangeCodeWithWorker,
@@ -48,22 +50,6 @@ const MAX_PLAYBACK_LOGS = 200;
 const JOB_FILE_FIELDS = 'files(id,name,modifiedTime,appProperties)';
 const AUDIO_FILE_FIELDS = 'files(id,name,mimeType,size,modifiedTime,appProperties)';
 const FILE_METADATA_FIELDS = 'id,name,mimeType,size,appProperties';
-
-function safeSessionGet(key) {
-  try {
-    return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
-}
-
-function safeSessionSet(key, value) {
-  try {
-    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(key, value);
-  } catch (error) {
-    console.warn(`Session storage set error for key ${key}:`, error);
-  }
-}
 
 function safeSessionRemove(key) {
   try {
@@ -304,32 +290,16 @@ export class GoogleDriveService {
     safeStorageRemove(TOKEN_VERSION_STORAGE_KEY);
     safeStorageRemove(REFRESH_TOKEN_STORAGE_KEY);
 
-    // Active session tokens are stored in sessionStorage so page refreshes
-    // seamlessly preserve the authenticated session without asking the user
-    // to sign in on every reload.
-    const storedToken = safeSessionGet(TOKEN_STORAGE_KEY);
-    const storedExpiry = Number(safeSessionGet(EXPIRY_STORAGE_KEY)) || 0;
-    if (storedToken && Date.now() < storedExpiry) {
-      this.accessToken = storedToken;
-      this.tokenExpiry = storedExpiry;
-      this.tokenVersion = safeSessionGet(TOKEN_VERSION_STORAGE_KEY) || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
-      this.hasAuthorizedSession = true;
-      this.authRequired = false;
-      // Repair the non-secret marker if it was lost while the tab still had
-      // a valid session token.
-      safeStorageSet(AUTH_HISTORY_STORAGE_KEY, 'true');
-    } else {
-      this.accessToken = null;
-      this.tokenExpiry = null;
-      this.tokenVersion = '';
-      // An expired session token still proves that this tab was previously
-      // authorized. Keep the shell mounted so GIS can renew it silently.
-      this.hasAuthorizedSession = safeStorageGet(AUTH_HISTORY_STORAGE_KEY) === 'true' || Boolean(storedToken);
-      safeSessionRemove(TOKEN_STORAGE_KEY);
-      safeSessionRemove(EXPIRY_STORAGE_KEY);
-      safeSessionRemove(TOKEN_VERSION_STORAGE_KEY);
-      if (storedToken) safeStorageSet(AUTH_HISTORY_STORAGE_KEY, 'true');
-    }
+    // Clear tokens left by older builds. Every mode now keeps access tokens in memory.
+    safeSessionRemove(TOKEN_STORAGE_KEY);
+    safeSessionRemove(EXPIRY_STORAGE_KEY);
+    safeSessionRemove(TOKEN_SCOPE_STORAGE_KEY);
+    safeSessionRemove(TOKEN_VERSION_STORAGE_KEY);
+    safeSessionRemove(REFRESH_TOKEN_STORAGE_KEY);
+    this.accessToken = null;
+    this.tokenExpiry = null;
+    this.tokenVersion = '';
+    this.hasAuthorizedSession = safeStorageGet(AUTH_HISTORY_STORAGE_KEY) === 'true';
     this.indexFileCache = new Map();
     this.songIndexCache = null;
     this.authRequiredListeners = new Set();
@@ -338,6 +308,7 @@ export class GoogleDriveService {
     this.tokenErrorCallback = null;
     this.codeClient = null;
     this.tokenRefreshPromise = null;
+    this.authGeneration = 0;
   }
 
   clearVolatileCaches() {
@@ -354,14 +325,10 @@ export class GoogleDriveService {
     if (token && expiry) {
       this.hasAuthorizedSession = true;
       safeStorageSet(AUTH_HISTORY_STORAGE_KEY, 'true');
-      safeSessionSet(TOKEN_STORAGE_KEY, token);
-      safeSessionSet(EXPIRY_STORAGE_KEY, String(expiry));
-      safeSessionSet(TOKEN_VERSION_STORAGE_KEY, this.tokenVersion);
-    } else {
-      safeSessionRemove(TOKEN_STORAGE_KEY);
-      safeSessionRemove(EXPIRY_STORAGE_KEY);
-      safeSessionRemove(TOKEN_VERSION_STORAGE_KEY);
     }
+    safeSessionRemove(TOKEN_STORAGE_KEY);
+    safeSessionRemove(EXPIRY_STORAGE_KEY);
+    safeSessionRemove(TOKEN_VERSION_STORAGE_KEY);
     if (token) {
       this.syncTokenToServiceWorker();
     } else {
@@ -436,7 +403,7 @@ export class GoogleDriveService {
     if (isAuthWorkerConfigured() && window.google?.accounts?.oauth2?.initCodeClient) {
       this.codeClient = window.google.accounts.oauth2.initCodeClient({
         client_id: clientId,
-        scope: SCOPES,
+        scope: `${SCOPES} openid email`,
         ux_mode: 'popup',
         callback: (resp) => {
           if (resp.error) return;
@@ -456,21 +423,26 @@ export class GoogleDriveService {
   }
 
   async refreshTokenSilently() {
-    if (!isAuthWorkerConfigured()) return false;
+    if (!isAuthBackendAvailable()) return false;
     const refreshToken = getStoredRefreshToken();
-    if (!refreshToken) return false;
+    if (!refreshToken && !isSameOriginAuthAvailable()) return false;
     if (this.tokenRefreshPromise) return this.tokenRefreshPromise;
 
+    const generation = this.authGeneration;
     this.tokenRefreshPromise = (async () => {
       try {
         const data = await refreshAccessTokenWithWorker(refreshToken);
+        if (generation !== this.authGeneration) return false;
         if (data.access_token) {
           this._persistToken(data.access_token, tokenExpiryFromResponse(data));
           return true;
         }
         return false;
       } catch (err) {
-        console.warn('Silent token refresh failed:', err);
+        if (err?.status === 401) {
+          safeStorageRemove(AUTH_HISTORY_STORAGE_KEY);
+          this.hasAuthorizedSession = false;
+        }
         return false;
       } finally {
         this.tokenRefreshPromise = null;
@@ -484,12 +456,13 @@ export class GoogleDriveService {
     const refreshToken = getStoredRefreshToken();
     const accessToken = this.accessToken;
     const tokenToRevoke = refreshToken || accessToken || '';
+    this.authGeneration++;
     clearStoredRefreshToken();
     safeStorageRemove(AUTH_HISTORY_STORAGE_KEY);
     this.hasAuthorizedSession = false;
     this.requireAuthentication(new Error('User signed out.'));
 
-    if (!tokenToRevoke && !isAuthWorkerConfigured()) {
+    if (!tokenToRevoke && !isAuthBackendAvailable()) {
       return { signedOut: true, revoked: false, warning: '' };
     }
 
@@ -582,7 +555,7 @@ export class GoogleDriveService {
 
   async getValidAccessToken() {
     if (this.isAuthenticated) return this.accessToken;
-    if (isAuthWorkerConfigured() && getStoredRefreshToken()) {
+    if (isAuthBackendAvailable() && (isSameOriginAuthAvailable() || getStoredRefreshToken())) {
       const refreshed = await this.refreshTokenSilently();
       if (refreshed && this.isAuthenticated) return this.accessToken;
     }
@@ -598,7 +571,7 @@ export class GoogleDriveService {
     const headers = new Headers(options.headers || {});
     headers.set('Authorization', `Bearer ${token}`);
     let resp = await fetch(url, { ...options, headers });
-    if (resp.status === 401 && isAuthWorkerConfigured() && getStoredRefreshToken()) {
+    if (resp.status === 401 && isAuthBackendAvailable() && (isSameOriginAuthAvailable() || getStoredRefreshToken())) {
       try {
         const refreshed = await this.refreshTokenSilently();
         if (refreshed) {
@@ -1327,6 +1300,15 @@ export class GoogleDriveService {
   async writePlaylistIndex(folderId, playlists = []) {
     const normalized = playlists.map(normalizePlaylistIndexEntry).filter(playlist => playlist.playlistKey && playlist.songKeys.length > 0);
     return await this.mutateJsonIndex(folderId, PLAYLIST_INDEX_FILENAME, 'playlists', [], () => normalized);
+  }
+
+  async isFolderOwnedByMe(folderId) {
+    const params = new URLSearchParams({ fields: 'ownedByMe' });
+    const response = await this.driveGet(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?${params}`,
+      'Drive folder ownership',
+    );
+    return (await response.json()).ownedByMe === true;
   }
 
   async readPlaybackLog(folderId) {

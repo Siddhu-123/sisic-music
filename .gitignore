@@ -34,3 +34,7 @@ dist-ssr
 *.bin
 models/
 .cache/
+
+# Cloudflare Pages local dev
+.dev.vars
+.wrangler/

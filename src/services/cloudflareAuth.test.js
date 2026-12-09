@@ -7,7 +7,7 @@ import {
   REFRESH_TOKEN_STORAGE_KEY,
 } from './cloudflareAuth.js';
 
-test('manages refresh token in storage safely', () => {
+test('keeps refresh token in memory only, never in web storage', () => {
   // Mock localStorage for test environment if not present
   const originalLocalStorage = globalThis.localStorage;
   const store = new Map();
@@ -22,7 +22,8 @@ test('manages refresh token in storage safely', () => {
 
     setStoredRefreshToken('test-refresh-token-123');
     assert.equal(getStoredRefreshToken(), 'test-refresh-token-123');
-    assert.equal(globalThis.localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY), 'test-refresh-token-123');
+    // Option H: refresh tokens live in memory only, never in web storage.
+    assert.equal(globalThis.localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY), null);
 
     clearStoredRefreshToken();
     assert.equal(getStoredRefreshToken(), null);

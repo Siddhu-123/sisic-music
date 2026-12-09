@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { BarChart3, Home, Search, Library, Music2, RefreshCw, TrendingUp, X, FolderOpen, HardDriveDownload, FileDown, Sliders, Sparkles, Compass, Copy, MoreHorizontal, Plus, Trash2 } from 'lucide-react';
+import { BarChart3, Home, Search, Library, Music2, RefreshCw, TrendingUp, X, FolderOpen, HardDriveDownload, FileDown, Sliders, Sparkles, Compass, Copy, MoreHorizontal, Plus, Trash2, LogOut } from 'lucide-react';
 import {
   addSongToPlaylist,
   createPlaylist,
@@ -24,6 +24,7 @@ import {
   db,
 } from './db.js';
 import { driveService } from './services/GoogleDriveService.js';
+import { loadMyPlaybackEvents, migrateLegacyDriveHistoryOnce, writePlaybackEvent } from './services/playbackHistory.js';
 import { useAudioPlayer } from './hooks/useAudioPlayer.js';
 import { useAuth, DRIVE_FOLDER_ID } from './hooks/useAuth.js';
 import { seedTestLibraryIfEmpty } from './services/testLibrarySeed.js';
@@ -286,7 +287,7 @@ function playableStatus(song) {
 }
 
 function App() {
-  const { isAuthenticated, hasAuthorizedSession, isTestSession, isAuthorizing, isSyncing, syncStatus, error: authError, login, syncLibrary, setupStatus } = useAuth();
+  const { isAuthenticated, hasAuthorizedSession, isTestSession, signedOutExplicitly, isRestoringSession, isAuthorizing, isSyncing, syncStatus, error: authError, login, logout, syncLibrary, setupStatus } = useAuth();
 
   useEffect(() => {
     if (!isTestSession) return;
@@ -615,7 +616,7 @@ function App() {
         if (!operation) continue;
         try {
           if (operation.entityType === 'playback-event') {
-            await driveService.appendPlaybackLog(DRIVE_FOLDER_ID, operation.payload);
+            await writePlaybackEvent({ driveService, folderId: DRIVE_FOLDER_ID, event: operation.payload });
           } else if (operation.entityType === 'song-metadata') {
             await driveService.updateSongMetadata(
               DRIVE_FOLDER_ID,
@@ -927,12 +928,18 @@ function App() {
 
     const loadIndexes = async () => {
       try {
-        const result = await driveService.loadDriveIndexes(DRIVE_FOLDER_ID);
+        await migrateLegacyDriveHistoryOnce({ driveService, folderId: DRIVE_FOLDER_ID })
+          .catch(error => console.warn('Playback history migration failed:', error));
+        if (cancelled) return;
+        const [result, history] = await Promise.all([
+          driveService.loadDriveIndexes(DRIVE_FOLDER_ID),
+          loadMyPlaybackEvents({ driveService, folderId: DRIVE_FOLDER_ID }),
+        ]);
         if (cancelled) return;
         setDriveIndexSongs(result.songs || []);
         setDriveDeletedSongs(result.deleted || []);
         setDriveDuplicateSongs(result.duplicates || []);
-        setDrivePlaybackEvents(result.playbackEvents || []);
+        setDrivePlaybackEvents(history.events || []);
         setDriveQuota(result.quota || null);
         await syncDownloadJobsToDb(result.jobs || [], { replaceSnapshot: true });
         await syncPlaylistIndexToDb(result.playlists || []);
@@ -1408,7 +1415,7 @@ function App() {
         return;
       }
       try {
-        await driveService.appendPlaybackLog(DRIVE_FOLDER_ID, event);
+        await writePlaybackEvent({ driveService, folderId: DRIVE_FOLDER_ID, event });
       } catch (error) {
         await enqueueSyncOutbox({
           entityType: 'playback-event',
@@ -1917,8 +1924,8 @@ function App() {
     }
   }, []);
 
-  if (!isAuthenticated && !hasAuthorizedSession) {
-    return <LoginScreen onLogin={login} error={authError} busy={isAuthorizing} setupStatus={setupStatus} />;
+  if (signedOutExplicitly || (!isAuthenticated && !hasAuthorizedSession)) {
+    return <LoginScreen onLogin={login} error={authError} busy={isAuthorizing || isRestoringSession} setupStatus={setupStatus} />;
   }
 
   const bannerError = authError || actionError || player.error || localDbError;
@@ -2001,6 +2008,11 @@ function App() {
             <Sliders size={20} />
             Equalizer
           </button>
+          {(isAuthenticated || hasAuthorizedSession) && (
+            <button className="sidebar__nav-item" onClick={() => { player.stop(); logout(); }} disabled={isAuthorizing}>
+              <LogOut size={20} />Sign out
+            </button>
+          )}
         </nav>
 
         <button className="sidebar__import-btn" onClick={() => fileInputRef.current?.click()} disabled={isImporting}>
@@ -2609,6 +2621,11 @@ function App() {
                 <Sliders size={18} />
                 Equalizer
               </button>
+              {(isAuthenticated || hasAuthorizedSession) && (
+                <button type="button" role="menuitem" onClick={() => { setIsMobileMoreOpen(false); player.stop(); logout(); }} disabled={isAuthorizing}>
+                  <LogOut size={18} />Sign out
+                </button>
+              )}
               <div className="mobile-more-theme-row">
                 <span>Theme</span>
                 <ThemeToggle theme={theme} onToggle={toggleTheme} />
