@@ -1,5 +1,5 @@
 CREATE TABLE IF NOT EXISTS play_events (
-  id TEXT PRIMARY KEY,
+  id TEXT NOT NULL,
   user_sub TEXT NOT NULL,
   song_key TEXT NOT NULL DEFAULT '',
   event_type TEXT NOT NULL DEFAULT 'playback-event',
@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS play_events (
   session_id TEXT NOT NULL DEFAULT '',
   context_json TEXT,
   source_surface TEXT NOT NULL DEFAULT 'player',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_sub, id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_play_events_user_created_at

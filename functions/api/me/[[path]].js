@@ -4,7 +4,7 @@ const encoder = new TextEncoder();
 
 export const MAX_EVENTS_PER_BATCH = 200;
 export const MAX_EVENTS_LIMIT = 2000;
-export const MAX_EVENTS_PER_USER = 50000;
+export const RETENTION_MS = 730 * 24 * 60 * 60 * 1000;
 export const MAX_EVENTS_BODY_BYTES = 512 * 1024;
 export const MAX_TASTE_BYTES = 256 * 1024;
 
@@ -31,14 +31,7 @@ const INSERT_EVENT_SQL = `INSERT OR IGNORE INTO play_events (
   skip_reason, session_id, context_json, source_surface, created_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
-const PRUNE_EVENTS_SQL = `DELETE FROM play_events
-WHERE user_sub = ?
-  AND id NOT IN (
-    SELECT id FROM play_events
-    WHERE user_sub = ?
-    ORDER BY created_at DESC, id DESC
-    LIMIT ?
-  )`;
+const PRUNE_EVENTS_SQL = 'DELETE FROM play_events WHERE user_sub = ? AND created_at < ?';
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -290,7 +283,7 @@ async function handlePostEvents(request, env, user, currentNow) {
   );
 
   statements.push(
-    env.AUTH_DB.prepare(PRUNE_EVENTS_SQL).bind(user.userSub, user.userSub, MAX_EVENTS_PER_USER)
+    env.AUTH_DB.prepare(PRUNE_EVENTS_SQL).bind(user.userSub, currentNow - RETENTION_MS)
   );
 
   const results = await env.AUTH_DB.batch(statements);

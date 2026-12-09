@@ -4,8 +4,8 @@ import test from 'node:test';
 import { resolveUser } from '../functions/api/_session.js';
 import {
   MAX_EVENTS_BODY_BYTES,
-  MAX_EVENTS_PER_USER,
   MAX_TASTE_BYTES,
+  RETENTION_MS,
   handleMeRequest,
 } from '../functions/api/me/[[path]].js';
 import {
@@ -16,6 +16,10 @@ import {
   putMyTaste,
   resetUserDataApiAvailabilityCache,
 } from '../src/services/userDataApi.js';
+
+function playEventKey(userSub, id) {
+  return `${userSub}\0${id}`;
+}
 
 function createFakeD1() {
   const authSessions = new Map();
@@ -46,10 +50,11 @@ function createFakeD1() {
         created_at,
       ] = params;
 
-      if (playEvents.has(id)) {
+      const key = playEventKey(user_sub, id);
+      if (playEvents.has(key)) {
         return { kind: 'run', result: { success: true, meta: { changes: 0 } } };
       }
-      playEvents.set(id, {
+      playEvents.set(key, {
         id,
         user_sub,
         song_key,
@@ -65,18 +70,13 @@ function createFakeD1() {
       return { kind: 'run', result: { success: true, meta: { changes: 1 } } };
     }
 
-    if (normalized.startsWith('DELETE FROM play_events WHERE user_sub = ? AND id NOT IN')) {
-      const [outerUserSub, innerUserSub, keepLimit] = params;
-      const userRows = [];
-      for (const row of playEvents.values()) {
-        if (row.user_sub === innerUserSub) userRows.push(row);
-      }
-      userRows.sort((a, b) => (b.created_at - a.created_at) || String(b.id).localeCompare(String(a.id)));
-      const keepIds = new Set(userRows.slice(0, Number(keepLimit)).map(r => r.id));
+    if (normalized.startsWith('DELETE FROM play_events WHERE user_sub = ? AND created_at < ?')) {
+      const [userSub, cutoffRaw] = params;
+      const cutoff = Number(cutoffRaw);
       let changes = 0;
-      for (const [id, row] of playEvents.entries()) {
-        if (row.user_sub === outerUserSub && !keepIds.has(id)) {
-          playEvents.delete(id);
+      for (const [key, row] of playEvents.entries()) {
+        if (row.user_sub === userSub && row.created_at < cutoff) {
+          playEvents.delete(key);
           changes++;
         }
       }
@@ -263,7 +263,7 @@ test('cross-user isolation across events and taste settings', async () => {
     now: () => now,
   });
   assert.equal(postOwner.status, 200);
-  assert.equal(db.playEvents.get('ev-owner-1').user_sub, 'user-owner');
+  assert.equal(db.playEvents.get(playEventKey('user-owner', 'ev-owner-1')).user_sub, 'user-owner');
 
   const postBrother = await handleMeRequest({
     request: httpsRequest('/api/me/events', {
@@ -341,8 +341,8 @@ test('idempotent repeat POST uses a single D1 batch and ignores duplicate ids', 
 
   const payload = {
     events: [
-      { id: 'e1', songKey: 's1', createdAt: 1000 },
-      { id: 'e2', songKey: 's2', createdAt: 2000 },
+      { id: 'e1', songKey: 's1', createdAt: now - 3000 },
+      { id: 'e2', songKey: 's2', createdAt: now - 2000 },
     ],
   };
 
@@ -361,8 +361,8 @@ test('idempotent repeat POST uses a single D1 batch and ignores duplicate ids', 
       sid: 'sid-1',
       body: {
         events: [
-          { id: 'e1', songKey: 's1-modified', createdAt: 1000 },
-          { id: 'e3', songKey: 's3', createdAt: 3000 },
+          { id: 'e1', songKey: 's1-modified', createdAt: now - 3000 },
+          { id: 'e3', songKey: 's3', createdAt: now - 1000 },
         ],
       },
     }),
@@ -372,10 +372,10 @@ test('idempotent repeat POST uses a single D1 batch and ignores duplicate ids', 
   assert.equal(repeatResp.status, 200);
   assert.deepEqual(await repeatResp.json(), { ok: true, accepted: 2, inserted: 1 });
   assert.equal(db.getBatchCalls(), 2);
-  assert.equal(db.playEvents.get('e1').song_key, 's1');
+  assert.equal(db.playEvents.get(playEventKey('u1', 'e1')).song_key, 's1');
 
   const getResp = await handleMeRequest({
-    request: httpsRequest('/api/me/events?since=2000&limit=10', { sid: 'sid-1' }),
+    request: httpsRequest(`/api/me/events?since=${now - 2000}&limit=10`, { sid: 'sid-1' }),
     env: { AUTH_DB: db },
     now: () => now,
   });
@@ -472,16 +472,72 @@ test('foreign Origin is rejected and no CORS headers are emitted', async () => {
   assert.equal(optionsResp.headers.get('Access-Control-Allow-Origin'), null);
 });
 
-test('retention cap keeps at most 50,000 events per user by deleting oldest in same batch', async () => {
+test('users u1 and u2 can store events with the same id and each sees only their own', async () => {
   const db = createFakeD1();
   const now = 1_700_000_000_000;
   makeSession(db, { sid: 'sid-1', userSub: 'u1', expiresAt: now + 60_000 });
+  makeSession(db, { sid: 'sid-2', userSub: 'u2', expiresAt: now + 60_000 });
 
-  for (let i = 0; i < MAX_EVENTS_PER_USER; i++) {
-    db.playEvents.set(`seed-${i}`, {
-      id: `seed-${i}`,
-      user_sub: 'u1',
-      song_key: 'song-seed',
+  const postU1 = await handleMeRequest({
+    request: httpsRequest('/api/me/events', {
+      method: 'POST',
+      sid: 'sid-1',
+      body: { events: [{ id: 'shared-ev-1', songKey: 'u1-song', createdAt: now - 1000 }] },
+    }),
+    env: { AUTH_DB: db },
+    now: () => now,
+  });
+  assert.equal(postU1.status, 200);
+  assert.deepEqual(await postU1.json(), { ok: true, accepted: 1, inserted: 1 });
+
+  const postU2 = await handleMeRequest({
+    request: httpsRequest('/api/me/events', {
+      method: 'POST',
+      sid: 'sid-2',
+      body: { events: [{ id: 'shared-ev-1', songKey: 'u2-song', createdAt: now }] },
+    }),
+    env: { AUTH_DB: db },
+    now: () => now,
+  });
+  assert.equal(postU2.status, 200);
+  assert.deepEqual(await postU2.json(), { ok: true, accepted: 1, inserted: 1 });
+
+  assert.equal(db.playEvents.size, 2);
+  assert.equal(db.playEvents.get(playEventKey('u1', 'shared-ev-1')).song_key, 'u1-song');
+  assert.equal(db.playEvents.get(playEventKey('u2', 'shared-ev-1')).song_key, 'u2-song');
+
+  const u1EventsResp = await handleMeRequest({
+    request: httpsRequest('/api/me/events', { sid: 'sid-1' }),
+    env: { AUTH_DB: db },
+    now: () => now,
+  });
+  const u1Events = await u1EventsResp.json();
+  assert.deepEqual(u1Events.events.map(e => ({ id: e.id, song_key: e.song_key })), [
+    { id: 'shared-ev-1', song_key: 'u1-song' },
+  ]);
+
+  const u2EventsResp = await handleMeRequest({
+    request: httpsRequest('/api/me/events', { sid: 'sid-2' }),
+    env: { AUTH_DB: db },
+    now: () => now,
+  });
+  const u2Events = await u2EventsResp.json();
+  assert.deepEqual(u2Events.events.map(e => ({ id: e.id, song_key: e.song_key })), [
+    { id: 'shared-ev-1', song_key: 'u2-song' },
+  ]);
+});
+
+test('time-based retention deletes old u1 events while keeping recent u1 and all u2 events in one batch', async () => {
+  const db = createFakeD1();
+  const now = 1_700_000_000_000;
+  const cutoff = now - RETENTION_MS;
+  makeSession(db, { sid: 'sid-1', userSub: 'u1', expiresAt: now + 60_000 });
+
+  const seed = (userSub, id, createdAt) => {
+    db.playEvents.set(playEventKey(userSub, id), {
+      id,
+      user_sub: userSub,
+      song_key: `${userSub}-${id}`,
       event_type: 'playback-event',
       seconds_played: 10,
       duration_seconds: 100,
@@ -489,34 +545,24 @@ test('retention cap keeps at most 50,000 events per user by deleting oldest in s
       session_id: 's',
       context_json: null,
       source_surface: 'player',
-      created_at: 1000 + i,
+      created_at: createdAt,
     });
-  }
-  db.playEvents.set('other-user-ev', {
-    id: 'other-user-ev',
-    user_sub: 'u2',
-    song_key: 'other-song',
-    event_type: 'playback-event',
-    seconds_played: 10,
-    duration_seconds: 100,
-    skip_reason: '',
-    session_id: 's',
-    context_json: null,
-    source_surface: 'player',
-    created_at: 1,
-  });
+  };
 
-  const newEvents = Array.from({ length: 5 }, (_, i) => ({
-    id: `new-${i}`,
-    songKey: 'new-song',
-    createdAt: 100_000 + i,
-  }));
+  seed('u1', 'old-1', cutoff - 10_000);
+  seed('u1', 'old-2', cutoff - 1);
+  seed('u1', 'boundary', cutoff);
+  seed('u1', 'recent-1', cutoff + 1);
+  seed('u2', 'other-old', 1);
+  seed('u2', 'other-recent', now - 1000);
 
   const resp = await handleMeRequest({
     request: httpsRequest('/api/me/events', {
       method: 'POST',
       sid: 'sid-1',
-      body: { events: newEvents },
+      body: {
+        events: [{ id: 'new-1', songKey: 'new-song', createdAt: now }],
+      },
     }),
     env: { AUTH_DB: db },
     now: () => now,
@@ -524,19 +570,13 @@ test('retention cap keeps at most 50,000 events per user by deleting oldest in s
   assert.equal(resp.status, 200);
   assert.equal(db.getBatchCalls(), 1);
 
-  let u1Count = 0;
-  for (const row of db.playEvents.values()) {
-    if (row.user_sub === 'u1') u1Count++;
-  }
-  assert.equal(u1Count, MAX_EVENTS_PER_USER);
-
-  // Oldest 5 seeded events (created_at 1000..1004) were deleted; seed-5 onward and new-0..4 remain
-  for (let i = 0; i < 5; i++) {
-    assert.equal(db.playEvents.has(`seed-${i}`), false);
-    assert.equal(db.playEvents.has(`new-${i}`), true);
-  }
-  assert.equal(db.playEvents.has('seed-5'), true);
-  assert.equal(db.playEvents.has('other-user-ev'), true);
+  assert.equal(db.playEvents.has(playEventKey('u1', 'old-1')), false);
+  assert.equal(db.playEvents.has(playEventKey('u1', 'old-2')), false);
+  assert.equal(db.playEvents.has(playEventKey('u1', 'boundary')), true);
+  assert.equal(db.playEvents.has(playEventKey('u1', 'recent-1')), true);
+  assert.equal(db.playEvents.has(playEventKey('u1', 'new-1')), true);
+  assert.equal(db.playEvents.has(playEventKey('u2', 'other-old')), true);
+  assert.equal(db.playEvents.has(playEventKey('u2', 'other-recent')), true);
 });
 
 test('userDataApi client probes once, caches availability, and sends same-origin credentials', async () => {
