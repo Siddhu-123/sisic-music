@@ -4,15 +4,18 @@ import test from 'node:test';
 import { resolveUser } from '../functions/api/_session.js';
 import {
   MAX_EVENTS_BODY_BYTES,
+  MAX_PLAYLISTS_BYTES,
   MAX_TASTE_BYTES,
   RETENTION_MS,
   handleMeRequest,
 } from '../functions/api/me/[[path]].js';
 import {
   fetchMyEvents,
+  getMyPlaylists,
   getMyTaste,
   isUserDataApiAvailable,
   postMyEvents,
+  putMyPlaylists,
   putMyTaste,
   resetUserDataApiAvailabilityCache,
 } from '../src/services/userDataApi.js';
@@ -25,6 +28,7 @@ function createFakeD1() {
   const authSessions = new Map();
   const playEvents = new Map();
   const userSettings = new Map();
+  const userPlaylists = new Map();
   let batchCalls = 0;
 
   function execute(sql, params) {
@@ -120,6 +124,36 @@ function createFakeD1() {
       return { kind: 'run', result: { success: true, meta: { changes: 1 } } };
     }
 
+    if (normalized.startsWith('SELECT playlists_json, updated_at FROM user_playlists WHERE user_sub = ?')) {
+      const row = userPlaylists.get(params[0]) || null;
+      return { kind: 'first', row: row ? { ...row } : null };
+    }
+
+    if (normalized.startsWith('INSERT OR IGNORE INTO user_playlists')) {
+      const [user_sub, playlists_json, updated_at] = params;
+      if (userPlaylists.has(user_sub)) {
+        return { kind: 'run', result: { success: true, meta: { changes: 0 } } };
+      }
+      userPlaylists.set(user_sub, { user_sub, playlists_json, updated_at });
+      return { kind: 'run', result: { success: true, meta: { changes: 1 } } };
+    }
+
+    if (normalized.startsWith('UPDATE user_playlists SET playlists_json = ?, updated_at = ? WHERE user_sub = ? AND updated_at = ?')) {
+      const [playlists_json, updated_at, user_sub, baseUpdatedAt] = params;
+      const existing = userPlaylists.get(user_sub);
+      if (!existing || existing.updated_at !== baseUpdatedAt) {
+        return { kind: 'run', result: { success: true, meta: { changes: 0 } } };
+      }
+      userPlaylists.set(user_sub, { user_sub, playlists_json, updated_at });
+      return { kind: 'run', result: { success: true, meta: { changes: 1 } } };
+    }
+
+    if (normalized.startsWith('INSERT INTO user_playlists')) {
+      const [user_sub, playlists_json, updated_at] = params;
+      userPlaylists.set(user_sub, { user_sub, playlists_json, updated_at });
+      return { kind: 'run', result: { success: true, meta: { changes: 1 } } };
+    }
+
     throw new Error(`Unsupported SQL in fake D1: ${normalized}`);
   }
 
@@ -127,6 +161,7 @@ function createFakeD1() {
     authSessions,
     playEvents,
     userSettings,
+    userPlaylists,
     getBatchCalls: () => batchCalls,
     prepare(sql) {
       return {
@@ -225,6 +260,8 @@ test('401 JSON returned without cookie or with expired session', async () => {
     httpsRequest('/api/me/events', { sid: 'sid-expired' }),
     httpsRequest('/api/me/taste'),
     httpsRequest('/api/me/taste', { method: 'PUT', body: { a: 1 } }),
+    httpsRequest('/api/me/playlists'),
+    httpsRequest('/api/me/playlists', { method: 'PUT', body: { playlists: [] } }),
   ]) {
     const resp = await handleMeRequest({ request: req, env: { AUTH_DB: db }, now: () => now });
     assert.equal(resp.status, 401);
@@ -606,6 +643,18 @@ test('userDataApi client probes once, caches availability, and sends same-origin
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    if (url.endsWith('/api/me/playlists') && init.method === 'GET') {
+      return new Response(JSON.stringify({ playlists: [{ playlistKey: 'liked-songs', songKeys: ['s1'] }], updatedAt: 1234 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/api/me/playlists') && init.method === 'PUT') {
+      return new Response(JSON.stringify({ ok: true, updatedAt: 5678 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     if (url.includes('/api/me/events') && init.method === 'GET') {
       return new Response(JSON.stringify({ events: [{ id: 'e1' }] }), {
         status: 200,
@@ -637,4 +686,201 @@ test('userDataApi client probes once, caches availability, and sends same-origin
 
   const taste = await getMyTaste({ fetchImpl: mockOkFetch, baseUrl: '/sub/' });
   assert.deepEqual(taste, { ok: true });
+
+  const playlistRes = await getMyPlaylists({ fetchImpl: mockOkFetch, baseUrl: '/sub/' });
+  assert.deepEqual(playlistRes, {
+    playlists: [{ playlistKey: 'liked-songs', songKeys: ['s1'] }],
+    updatedAt: 1234,
+  });
+  assert.equal(seen[5].url, '/sub/api/me/playlists');
+  assert.equal(seen[5].init.credentials, 'same-origin');
+
+  const putNoBase = await putMyPlaylists([{ playlistKey: 'p1', songKeys: ['a'] }], undefined, {
+    fetchImpl: mockOkFetch,
+    baseUrl: '/sub/',
+  });
+  assert.deepEqual(putNoBase, { ok: true, updatedAt: 5678 });
+  assert.deepEqual(JSON.parse(seen[6].init.body), {
+    playlists: [{ playlistKey: 'p1', songKeys: ['a'] }],
+  });
+  assert.equal(seen[6].init.credentials, 'same-origin');
+
+  await putMyPlaylists([{ playlistKey: 'p1', songKeys: ['a', 'b'] }], 5678, {
+    fetchImpl: mockOkFetch,
+    baseUrl: '/sub/',
+  });
+  assert.deepEqual(JSON.parse(seen[7].init.body), {
+    playlists: [{ playlistKey: 'p1', songKeys: ['a', 'b'] }],
+    baseUpdatedAt: 5678,
+  });
+
+  await assert.rejects(() => putMyPlaylists({ notAnArray: true }), TypeError);
+});
+
+test('playlists GET/PUT isolation, validation, 413 size limit, and 409 optimistic concurrency', async () => {
+  const db = createFakeD1();
+  let currentNow = 1_700_000_000_000;
+  makeSession(db, { sid: 'sid-owner', userSub: 'user-owner', expiresAt: currentNow + 600_000 });
+  makeSession(db, { sid: 'sid-brother', userSub: 'user-brother', expiresAt: currentNow + 600_000 });
+
+  // Foreign Origin is rejected on /api/me/playlists
+  const foreignResp = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', { sid: 'sid-owner', origin: 'https://evil.example' }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(foreignResp.status, 403);
+  assert.equal(foreignResp.headers.get('Access-Control-Allow-Origin'), null);
+
+  // Empty GET returns empty list and null updatedAt
+  const emptyOwner = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', { sid: 'sid-owner' }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(emptyOwner.status, 200);
+  assert.deepEqual(await emptyOwner.json(), { playlists: [], updatedAt: null });
+
+  // Non-array playlists rejected with 400
+  const badBody = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', {
+      method: 'PUT',
+      sid: 'sid-owner',
+      body: { playlists: { liked: ['s1'] } },
+    }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(badBody.status, 400);
+
+  // Stale numeric baseUpdatedAt when no row exists returns 409 with empty current value
+  const conflictMissing = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', {
+      method: 'PUT',
+      sid: 'sid-owner',
+      body: { playlists: [{ playlistKey: 'liked-songs', songKeys: ['s1'] }], baseUpdatedAt: 12345 },
+    }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(conflictMissing.status, 409);
+  assert.deepEqual(await conflictMissing.json(), {
+    error: 'conflict',
+    message: 'Playlists have changed on the server.',
+    playlists: [],
+    updatedAt: null,
+  });
+
+  // Initial PUT with baseUpdatedAt: null succeeds
+  const ownerPlaylists = [{ playlistKey: 'liked-songs', name: 'Liked Songs', songKeys: ['artist::song-1'] }];
+  const createOwner = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', {
+      method: 'PUT',
+      sid: 'sid-owner',
+      body: { playlists: ownerPlaylists, baseUpdatedAt: null },
+    }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(createOwner.status, 200);
+  assert.deepEqual(await createOwner.json(), { ok: true, updatedAt: currentNow });
+
+  // Brother still sees empty playlists and can save his own independently
+  const emptyBrother = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', { sid: 'sid-brother' }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.deepEqual(await emptyBrother.json(), { playlists: [], updatedAt: null });
+
+  const brotherPlaylists = [{ playlistKey: 'liked-songs', name: 'Liked Songs', songKeys: ['artist::brother-song'] }];
+  currentNow += 1000;
+  const saveBrother = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', {
+      method: 'PUT',
+      sid: 'sid-brother',
+      body: { playlists: brotherPlaylists },
+    }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(saveBrother.status, 200);
+
+  const getOwner = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', { sid: 'sid-owner' }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.deepEqual(await getOwner.json(), { playlists: ownerPlaylists, updatedAt: 1_700_000_000_000 });
+
+  const getBrother = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', { sid: 'sid-brother' }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.deepEqual(await getBrother.json(), { playlists: brotherPlaylists, updatedAt: 1_700_000_001_000 });
+
+  // Stale baseUpdatedAt (including null when row exists) returns 409 with current owner value
+  currentNow += 1000;
+  const conflictNull = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', {
+      method: 'PUT',
+      sid: 'sid-owner',
+      body: { playlists: [], baseUpdatedAt: null },
+    }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(conflictNull.status, 409);
+  const conflictNullJson = await conflictNull.json();
+  assert.equal(conflictNullJson.error, 'conflict');
+  assert.deepEqual(conflictNullJson.playlists, ownerPlaylists);
+  assert.equal(conflictNullJson.updatedAt, 1_700_000_000_000);
+
+  const conflictStale = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', {
+      method: 'PUT',
+      sid: 'sid-owner',
+      body: { playlists: [], baseUpdatedAt: 1_699_999_999_999 },
+    }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(conflictStale.status, 409);
+  assert.deepEqual((await conflictStale.json()).playlists, ownerPlaylists);
+
+  // Matching baseUpdatedAt succeeds
+  const updatedOwnerPlaylists = [
+    ...ownerPlaylists,
+    { playlistKey: 'road-trip', name: 'Road Trip', songKeys: ['artist::song-2'] },
+  ];
+  const updateOwner = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', {
+      method: 'PUT',
+      sid: 'sid-owner',
+      body: { playlists: updatedOwnerPlaylists, baseUpdatedAt: 1_700_000_000_000 },
+    }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(updateOwner.status, 200);
+  assert.deepEqual(await updateOwner.json(), { ok: true, updatedAt: currentNow });
+
+  // Oversized playlists payload (> 1 MB serialized) returns 413 without clobbering stored data
+  const bigPlaylists = JSON.stringify({
+    playlists: [{ playlistKey: 'huge', name: 'Huge', songKeys: ['a'.repeat(MAX_PLAYLISTS_BYTES)] }],
+  });
+  const bigResp = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', { method: 'PUT', sid: 'sid-owner', body: bigPlaylists }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.equal(bigResp.status, 413);
+
+  const verifyOwner = await handleMeRequest({
+    request: httpsRequest('/api/me/playlists', { sid: 'sid-owner' }),
+    env: { AUTH_DB: db },
+    now: () => currentNow,
+  });
+  assert.deepEqual((await verifyOwner.json()).playlists, updatedOwnerPlaylists);
 });

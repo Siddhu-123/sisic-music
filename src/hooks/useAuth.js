@@ -298,20 +298,25 @@ export function useAuth() {
     setSyncStatus('Fetching library from Drive...');
     try {
       const data = await driveService.fetchSpotifyLibrary(SPOTIFY_JSON_FILE_ID);
+      // The Spotify export belongs to whoever owns the file. Other accounts get the
+      // song catalogue but not the owner's likes, playlists or history. If the
+      // ownership check fails, keep the previous behaviour (link playlists).
+      const ownsSpotifyExport = await driveService.isFolderOwnedByMe(SPOTIFY_JSON_FILE_ID).catch(() => true);
+      const membership = name => (ownsSpotifyExport ? name : undefined);
       const allSongs = [];
 
       (data.saved_tracks || []).forEach(track => {
-        allSongs.push({ ...track, playlistName: 'Liked Songs', source: 'spotify' });
+        allSongs.push({ ...track, playlistName: membership('Liked Songs'), source: 'spotify' });
       });
 
       (data.playlists || []).forEach(playlist => {
         (playlist.tracks || []).forEach(track => {
-          allSongs.push({ ...track, playlistName: playlist.playlist_name, source: 'spotify' });
+          allSongs.push({ ...track, playlistName: membership(playlist.playlist_name), source: 'spotify' });
         });
       });
 
       (data.history_tracks || []).forEach(track => {
-        allSongs.push({ ...track, playlistName: 'Listening History', source: 'spotify-history' });
+        allSongs.push({ ...track, playlistName: membership('Listening History'), source: 'spotify-history' });
       });
 
       const result = await syncLibraryToDb(allSongs);

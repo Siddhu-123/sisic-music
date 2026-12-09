@@ -126,3 +126,31 @@ export async function putMyTaste(obj, { fetchImpl = globalThis.fetch, baseUrl } 
   });
   return parseJsonOrThrow(response, 'putMyTaste');
 }
+
+export async function getMyPlaylists({ fetchImpl = globalThis.fetch, baseUrl } = {}) {
+  const response = await fetchImpl(resolveMeUrl('playlists', baseUrl), {
+    method: 'GET',
+    credentials: 'same-origin',
+  });
+  const data = await parseJsonOrThrow(response, 'getMyPlaylists');
+  return {
+    playlists: Array.isArray(data?.playlists) ? data.playlists : [],
+    updatedAt: data?.updatedAt ?? null,
+  };
+}
+
+export async function putMyPlaylists(playlists = [], baseUpdatedAt, { fetchImpl = globalThis.fetch, baseUrl } = {}) {
+  if (!Array.isArray(playlists)) {
+    throw new TypeError('playlists must be an array.');
+  }
+  const payload = baseUpdatedAt === undefined ? { playlists } : { playlists, baseUpdatedAt };
+  const response = await fetchImpl(resolveMeUrl('playlists', baseUrl), {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(response, 'putMyPlaylists');
+}

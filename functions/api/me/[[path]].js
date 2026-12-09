@@ -7,6 +7,7 @@ export const MAX_EVENTS_LIMIT = 2000;
 export const RETENTION_MS = 730 * 24 * 60 * 60 * 1000;
 export const MAX_EVENTS_BODY_BYTES = 512 * 1024;
 export const MAX_TASTE_BYTES = 256 * 1024;
+export const MAX_PLAYLISTS_BYTES = 1024 * 1024;
 
 const MAX_EVENT_DURATION_SECONDS = 7 * 24 * 60 * 60;
 const FIELD_LIMITS = {
@@ -339,6 +340,106 @@ async function handlePutTaste(request, env, user, currentNow) {
   return jsonResponse({ ok: true, updated_at: currentNow }, 200);
 }
 
+function parseStoredPlaylists(playlistsJson) {
+  if (!playlistsJson) return [];
+  try {
+    const parsed = JSON.parse(playlistsJson);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function conflictPlaylistsResponse(env, user) {
+  const current = await env.AUTH_DB.prepare(
+    'SELECT playlists_json, updated_at FROM user_playlists WHERE user_sub = ?'
+  ).bind(user.userSub).first();
+  return jsonResponse({
+    error: 'conflict',
+    message: 'Playlists have changed on the server.',
+    playlists: current ? parseStoredPlaylists(current.playlists_json) : [],
+    updatedAt: current ? Number(current.updated_at) : null,
+  }, 409);
+}
+
+async function handleGetPlaylists(env, user) {
+  const row = await env.AUTH_DB.prepare(
+    'SELECT playlists_json, updated_at FROM user_playlists WHERE user_sub = ?'
+  ).bind(user.userSub).first();
+
+  if (!row) {
+    return jsonResponse({ playlists: [], updatedAt: null }, 200);
+  }
+
+  return jsonResponse({
+    playlists: parseStoredPlaylists(row.playlists_json),
+    updatedAt: Number(row.updated_at),
+  }, 200);
+}
+
+async function handlePutPlaylists(request, env, user, currentNow) {
+  const bodyRead = await readBoundedText(request, MAX_PLAYLISTS_BYTES + 4096);
+  if (bodyRead.error === 'payload_too_large') {
+    return jsonResponse({ error: 'payload_too_large', message: 'Playlists payload exceeds 1 MB limit.' }, 413);
+  }
+
+  let body;
+  try {
+    body = JSON.parse(bodyRead.text);
+  } catch {
+    return jsonResponse({ error: 'invalid_json', message: 'Request body must be valid JSON.' }, 400);
+  }
+
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.playlists)) {
+    return jsonResponse({ error: 'invalid_body', message: 'Body must be { playlists: [...] }.' }, 400);
+  }
+
+  const hasBaseUpdatedAt = Object.prototype.hasOwnProperty.call(body, 'baseUpdatedAt') && body.baseUpdatedAt !== undefined;
+  let baseUpdatedAt;
+  if (hasBaseUpdatedAt) {
+    if (
+      body.baseUpdatedAt !== null
+      && (typeof body.baseUpdatedAt !== 'number' || !Number.isSafeInteger(body.baseUpdatedAt) || body.baseUpdatedAt < 0)
+    ) {
+      return jsonResponse({ error: 'invalid_body', message: 'baseUpdatedAt must be null or a non-negative integer.' }, 400);
+    }
+    baseUpdatedAt = body.baseUpdatedAt;
+  }
+
+  const canonical = JSON.stringify(body.playlists);
+  if (encoder.encode(canonical).byteLength > MAX_PLAYLISTS_BYTES) {
+    return jsonResponse({ error: 'payload_too_large', message: 'Playlists payload exceeds 1 MB limit.' }, 413);
+  }
+
+  if (hasBaseUpdatedAt) {
+    const writeResult = baseUpdatedAt === null
+      ? await env.AUTH_DB.prepare(
+        `INSERT OR IGNORE INTO user_playlists (user_sub, playlists_json, updated_at)
+         VALUES (?, ?, ?)`
+      ).bind(user.userSub, canonical, currentNow).run()
+      : await env.AUTH_DB.prepare(
+        `UPDATE user_playlists
+         SET playlists_json = ?, updated_at = ?
+         WHERE user_sub = ? AND updated_at = ?`
+      ).bind(canonical, currentNow, user.userSub, baseUpdatedAt).run();
+
+    if (Number(writeResult?.meta?.changes || 0) === 0) {
+      return conflictPlaylistsResponse(env, user);
+    }
+    return jsonResponse({ ok: true, updatedAt: currentNow }, 200);
+  }
+
+  await env.AUTH_DB.prepare(
+    `INSERT INTO user_playlists (user_sub, playlists_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_sub) DO UPDATE SET
+       playlists_json = excluded.playlists_json,
+       updated_at = excluded.updated_at`
+  ).bind(user.userSub, canonical, currentNow).run();
+
+  return jsonResponse({ ok: true, updatedAt: currentNow }, 200);
+}
+
 export async function handleMeRequest({ request, env, now = () => Date.now() }) {
   const url = new URL(request.url);
   const origin = request.headers.get('Origin');
@@ -370,6 +471,12 @@ export async function handleMeRequest({ request, env, now = () => Date.now() }) 
   if (resource === 'taste') {
     if (request.method === 'GET') return handleGetTaste(env, user);
     if (request.method === 'PUT') return handlePutTaste(request, env, user, currentNow);
+    return jsonResponse({ error: 'method_not_allowed', message: 'Method not allowed.' }, 405);
+  }
+
+  if (resource === 'playlists') {
+    if (request.method === 'GET') return handleGetPlaylists(env, user);
+    if (request.method === 'PUT') return handlePutPlaylists(request, env, user, currentNow);
     return jsonResponse({ error: 'method_not_allowed', message: 'Method not allowed.' }, 405);
   }
 

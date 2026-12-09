@@ -25,6 +25,7 @@ import {
 } from './db.js';
 import { driveService } from './services/GoogleDriveService.js';
 import { loadMyPlaybackEvents, migrateLegacyDriveHistoryOnce, writePlaybackEvent } from './services/playbackHistory.js';
+import { loadMyPlaylists, migrateLegacyPlaylistsOnce, saveMyPlaylists } from './services/playlistStore.js';
 import { useAudioPlayer } from './hooks/useAudioPlayer.js';
 import { useAuth, DRIVE_FOLDER_ID } from './hooks/useAuth.js';
 import { seedTestLibraryIfEmpty } from './services/testLibrarySeed.js';
@@ -627,7 +628,7 @@ function App() {
             const playlistsForDrive = await getPlaylistSnapshotForDrive({
               excludePlaylistKeys: [LISTENING_HISTORY_KEY, operation.entityKey],
             });
-            await driveService.writePlaylistIndex(DRIVE_FOLDER_ID, playlistsForDrive);
+            await saveMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID, playlists: playlistsForDrive });
           } else {
             await driveService.mutateJsonIndex(DRIVE_FOLDER_ID, 'sisic-imports.json', 'imports', [], imports => {
               const byKey = new Map(imports.filter(item => item.entityKey).map(item => [item.entityKey, item]));
@@ -928,12 +929,17 @@ function App() {
 
     const loadIndexes = async () => {
       try {
-        await migrateLegacyDriveHistoryOnce({ driveService, folderId: DRIVE_FOLDER_ID })
-          .catch(error => console.warn('Playback history migration failed:', error));
+        await Promise.all([
+          migrateLegacyDriveHistoryOnce({ driveService, folderId: DRIVE_FOLDER_ID })
+            .catch(error => console.warn('Playback history migration failed:', error)),
+          migrateLegacyPlaylistsOnce({ driveService, folderId: DRIVE_FOLDER_ID })
+            .catch(error => console.warn('Playlist migration failed:', error)),
+        ]);
         if (cancelled) return;
-        const [result, history] = await Promise.all([
+        const [result, history, playlistIndex] = await Promise.all([
           driveService.loadDriveIndexes(DRIVE_FOLDER_ID),
           loadMyPlaybackEvents({ driveService, folderId: DRIVE_FOLDER_ID }),
+          loadMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID }),
         ]);
         if (cancelled) return;
         setDriveIndexSongs(result.songs || []);
@@ -942,7 +948,7 @@ function App() {
         setDrivePlaybackEvents(history.events || []);
         setDriveQuota(result.quota || null);
         await syncDownloadJobsToDb(result.jobs || [], { replaceSnapshot: true });
-        await syncPlaylistIndexToDb(result.playlists || []);
+        await syncPlaylistIndexToDb(playlistIndex.playlists || []);
         setHasPendingJobs((result.jobs || []).some(job => job.status === 'queued' || job.status === 'downloading'));
       } catch (error) {
         console.error('Drive index load failed:', error);
@@ -1584,7 +1590,7 @@ function App() {
     const playlistsForDrive = await getPlaylistSnapshotForDrive({
       excludePlaylistKeys: [LISTENING_HISTORY_KEY],
     });
-    await driveService.writePlaylistIndex(DRIVE_FOLDER_ID, playlistsForDrive);
+    await saveMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID, playlists: playlistsForDrive });
   }, []);
 
   const openPlaylistPicker = useCallback((song) => {
@@ -1718,7 +1724,7 @@ function App() {
           const playlistsForDrive = await getPlaylistSnapshotForDrive({
             excludePlaylistKeys: [LISTENING_HISTORY_KEY, playlist.playlistKey],
           });
-          await driveService.writePlaylistIndex(DRIVE_FOLDER_ID, playlistsForDrive);
+          await saveMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID, playlists: playlistsForDrive });
           await enqueueSyncOutbox({
             entityType: 'playlist-delete',
             entityKey: playlist.playlistKey,
