@@ -5,6 +5,7 @@ import {
   Download,
   Trash2,
 } from 'lucide-react';
+import { awaitsLongDownloadConfirmation } from '../services/jobOwnership.js';
 
 export function formatTime(seconds) {
   if (!seconds || Number.isNaN(seconds)) return '0:00';
@@ -38,6 +39,7 @@ export function downloadStatusText(song) {
 }
 
 export function workerTaskStatus(job = {}) {
+  if (awaitsLongDownloadConfirmation(job)) return { label: 'Confirmation required', tone: 'attention' };
   if (job.status === 'queued') return { label: 'Queued', tone: 'queued' };
   if (job.status === 'downloading') return { label: 'Downloading', tone: 'active' };
   if (job.status === 'needs-review') return { label: 'Choose source', tone: 'attention' };

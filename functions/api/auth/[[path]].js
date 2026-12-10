@@ -25,6 +25,24 @@ const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 const DEFAULT_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 
+// The id_token is returned directly by Google's token endpoint over TLS.
+// OIDC permits decoding this trusted response without separate signature verification.
+// Read identity only here, never from a browser-supplied id_token, and never log it.
+function readGoogleIdentity(idToken) {
+  try {
+    const payload = String(idToken || '').split('.')[1];
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')), ch => ch.charCodeAt(0));
+    const claims = JSON.parse(new TextDecoder().decode(bytes));
+    return {
+      sub: typeof claims.sub === 'string' && claims.sub ? claims.sub : null,
+      email: typeof claims.email === 'string' ? claims.email : null,
+    };
+  } catch {
+    return { sub: null, email: null };
+  }
+}
+
 const SECURITY_HEADERS = {
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
@@ -129,7 +147,7 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
     const codeChallenge = await sha256Base64Url(codeVerifier);
     const returnTo = sanitizeReturnTo(url.searchParams.get('returnTo') || '/');
     const requestedPrompt = url.searchParams.get('prompt') === 'consent' ? 'consent' : 'select_account';
-    const scope = String(env.GOOGLE_DRIVE_SCOPE || DEFAULT_DRIVE_SCOPE);
+    const scope = [...new Set(`${env.GOOGLE_DRIVE_SCOPE || DEFAULT_DRIVE_SCOPE} openid email`.split(/\s+/))].join(' ');
 
     const txSealed = await sealJsonAead(
       env.AUTH_ENC_KEY,
@@ -228,6 +246,7 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
     const sealed = await sealRefreshToken(env.AUTH_ENC_KEY, { sid, epoch, refreshToken });
     await store.put({
       sid,
+      user_sub: readGoogleIdentity(tokenData.id_token).sub,
       enc_refresh_token: sealed.ciphertext,
       nonce: sealed.nonce,
       scope: String(tokenData.scope || env.GOOGLE_DRIVE_SCOPE || DEFAULT_DRIVE_SCOPE),
@@ -285,6 +304,7 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
       const sealed = await sealRefreshToken(env.AUTH_ENC_KEY, { sid, epoch, refreshToken: tokenData.refresh_token });
       await store.put({
         sid,
+        user_sub: readGoogleIdentity(tokenData.id_token).sub,
         enc_refresh_token: sealed.ciphertext,
         nonce: sealed.nonce,
         scope: String(tokenData.scope || DEFAULT_DRIVE_SCOPE),
@@ -411,6 +431,7 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
 
     await store.put({
       sid,
+      user_sub: activeRow.user_sub ?? null,
       enc_refresh_token: sealed.ciphertext,
       nonce: sealed.nonce,
       scope: String(tokenData.scope || activeRow.scope || ''),

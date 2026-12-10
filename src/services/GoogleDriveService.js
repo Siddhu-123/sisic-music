@@ -13,6 +13,7 @@ import { getKnownDurationSeconds } from './downloadPolicy.js';
 import { getDriveAudioStreamUrl } from './driveStream.js';
 import { sanitizeRhythm } from './djBeatMath.js';
 import { mergeDriveIndexes } from './driveIndexMerge.js';
+import { canActOnJob, jobNeedsRequesterDecision } from './jobOwnership.js';
 import {
   isAuthBackendAvailable,
   isAuthWorkerConfigured,
@@ -387,6 +388,9 @@ export class GoogleDriveService {
     this.tokenErrorCallback = null;
     this.codeClient = null;
     this.tokenRefreshPromise = null;
+    this.driveUserPromise = null;
+    this.driveUserState = { user: null, tokenVersion: '' };
+    this.driveUserListeners = new Set();
   }
 
   clearVolatileCaches() {
@@ -399,6 +403,9 @@ export class GoogleDriveService {
     this.accessToken = token;
     this.tokenExpiry = expiry;
     this.tokenVersion = token ? (tokenVersion || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))) : '';
+    this.driveUserPromise = null;
+    this.driveUserState = { user: null, tokenVersion: this.tokenVersion };
+    this.driveUserListeners.forEach(listener => listener());
     if (token && expiry) this.authRequired = false;
     if (token && expiry) {
       this.hasAuthorizedSession = true;
@@ -667,6 +674,48 @@ export class GoogleDriveService {
       throw this.requireAuthentication(new Error(`${label} needs Google Drive reconnection.`));
     }
     return resp;
+  }
+
+  subscribeDriveUser(listener) {
+    this.driveUserListeners.add(listener);
+    return () => this.driveUserListeners.delete(listener);
+  }
+
+  async getCurrentDriveUser() {
+    try {
+      await this.getValidAccessToken();
+      const tokenVersion = this.tokenVersion;
+      if (!this.driveUserPromise) {
+        this.driveUserPromise = (async () => {
+          try {
+            const resp = await this.driveGet('https://www.googleapis.com/drive/v3/about?fields=user(permissionId,displayName)', 'Drive user');
+            const { user } = await resp.json();
+            if (tokenVersion !== this.tokenVersion) return null;
+            const requester = user?.permissionId ? {
+              permissionId: user.permissionId,
+              displayName: user.displayName || '',
+            } : null;
+            this.driveUserState = { user: requester, tokenVersion };
+            this.driveUserListeners.forEach(listener => listener());
+            return requester;
+          } catch {
+            return null;
+          }
+        })();
+      }
+      const user = await this.driveUserPromise;
+      return tokenVersion === this.tokenVersion ? user : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async assertJobRequester(job) {
+    if (!jobNeedsRequesterDecision(job) || job.requester == null) return;
+    const user = await this.getCurrentDriveUser();
+    if (!canActOnJob(job, user?.permissionId)) {
+      throw new Error('Only the requester can review, confirm, or cancel this download request.');
+    }
   }
 
   async driveGet(url, label = 'Drive request') {
@@ -1086,9 +1135,11 @@ export class GoogleDriveService {
     const current = await this.readQueueIndex(folderId);
     const existing = (current.jobs || []).find(job => job.jobId === jobInput?.jobId);
     if (!existing) throw new Error('The download job is no longer in the canonical Drive queue. Refresh and try again.');
+    await this.assertJobRequester(existing);
     const updated = normalizeQueueIndexJob({
       ...existing,
       ...updates,
+      requester: existing.requester,
       updatedAt: new Date().toISOString(),
     });
     const jobsById = new Map((current.jobs || []).map(job => [job.jobId, job]));
@@ -1104,6 +1155,11 @@ export class GoogleDriveService {
   }
 
   async recordSourceFeedback(folderId, songInput, candidate, decision) {
+    if (songInput?.downloadJob?.jobId) {
+      const queue = await this.readQueueIndex(folderId);
+      const job = queue.jobs.find(item => item.jobId === songInput.downloadJob.jobId);
+      if (job) await this.assertJobRequester(job);
+    }
     const song = asSongRecord(songInput);
     const normalizedDecision = String(decision || '').toLowerCase();
     if (!['accepted', 'rejected'].includes(normalizedDecision)) throw new Error('Source feedback must be accepted or rejected.');
@@ -1420,6 +1476,15 @@ export class GoogleDriveService {
     return { removed, failed };
   }
 
+  async isFolderOwnedByMe(folderId) {
+    const params = new URLSearchParams({ fields: 'ownedByMe' });
+    const response = await this.driveGet(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?${params}`,
+      'Drive folder ownership',
+    );
+    return (await response.json()).ownedByMe === true;
+  }
+
   async readPlaylistIndex(folderId) {
     const body = await this.readJsonIndex(folderId, PLAYLIST_INDEX_FILENAME, indexBody('playlists', []));
     return {
@@ -1615,6 +1680,7 @@ export class GoogleDriveService {
   }
 
   async createJobFile(job, folderId) {
+    job = { ...job, requester: await this.getCurrentDriveUser() };
     const currentQueue = await this.readQueueIndex(folderId);
     if (currentQueue.storageMode === CANONICAL_QUEUE_STORAGE_MODE) {
       const normalized = normalizeJob(job, {
@@ -1771,6 +1837,7 @@ export class GoogleDriveService {
     }
 
     const existing = await this.findDownloadJob(song, folderId);
+    if (existing) await this.assertJobRequester(existing);
     if (existing && ['queued', 'downloading'].includes(existing.status)) {
       return { queued: false, alreadyQueued: existing.status !== 'done', job: existing };
     }

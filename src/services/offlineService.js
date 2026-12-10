@@ -1,4 +1,5 @@
 import { getSongKey } from '../songIdentity.js';
+import { saveMyPlaylists } from './playlistStore.js';
 import {
   QUOTA_EXCEEDED_MESSAGE,
   formatStorageError,
@@ -1050,7 +1051,7 @@ export async function flushOfflineOutbox({
     if (claimed.length) {
       try {
         const playlistsForDrive = await getPlaylistSnapshotForDrive({ excludePlaylistKeys });
-        await driveService.writePlaylistIndex(driveFolderId, playlistsForDrive);
+        await saveMyPlaylists({ driveService, folderId: driveFolderId, playlists: playlistsForDrive });
         for (const op of claimed) {
           await updateSyncOutbox(op.opId, { status: 'done', error: '', leaseUntil: 0 }, op.claimId);
           flushed += 1;
@@ -1081,7 +1082,7 @@ export async function flushOfflineOutbox({
         const playlistsForDrive = await getPlaylistSnapshotForDrive({
           excludePlaylistKeys: [...excludePlaylistKeys, operation.entityKey],
         });
-        await driveService.writePlaylistIndex(driveFolderId, playlistsForDrive);
+        await saveMyPlaylists({ driveService, folderId: driveFolderId, playlists: playlistsForDrive });
       }
       await updateSyncOutbox(operation.opId, { status: 'done', error: '', leaseUntil: 0 }, operation.claimId);
       if (operation.entityType === 'song-metadata' && updateSongPipelineStatus) {

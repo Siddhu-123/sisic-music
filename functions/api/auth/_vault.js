@@ -172,15 +172,16 @@ export function createD1SessionStore(db) {
     async get(sid) {
       if (!sid) return null;
       const row = await db.prepare(
-        'SELECT sid, enc_refresh_token, nonce, scope, token_epoch, expires_at, created_at, last_used_at FROM auth_sessions WHERE sid = ?'
+        'SELECT sid, user_sub, enc_refresh_token, nonce, scope, token_epoch, expires_at, created_at, last_used_at FROM auth_sessions WHERE sid = ?'
       ).bind(sid).first();
       return row || null;
     },
     async put(record) {
       await db.prepare(
-        `INSERT INTO auth_sessions (sid, enc_refresh_token, nonce, scope, token_epoch, expires_at, created_at, last_used_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO auth_sessions (sid, user_sub, enc_refresh_token, nonce, scope, token_epoch, expires_at, created_at, last_used_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(sid) DO UPDATE SET
+           user_sub = excluded.user_sub,
            enc_refresh_token = excluded.enc_refresh_token,
            nonce = excluded.nonce,
            scope = excluded.scope,
@@ -190,6 +191,7 @@ export function createD1SessionStore(db) {
          WHERE excluded.token_epoch >= auth_sessions.token_epoch`
       ).bind(
         record.sid,
+        record.user_sub ?? null,
         record.enc_refresh_token,
         record.nonce,
         record.scope || '',

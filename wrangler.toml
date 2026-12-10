@@ -8,5 +8,5 @@ GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 [[d1_databases]]
 binding = "AUTH_DB"
 database_name = "sisic-auth-vault"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "3c61071f-e8d9-44a2-90ea-aafec270d876"
 migrations_dir = "migrations"

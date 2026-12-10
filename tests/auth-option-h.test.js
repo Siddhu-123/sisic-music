@@ -446,3 +446,38 @@ test('Account-switch callback never inherits previous refresh_token, preserves r
   assert.equal(cbRes.headers.get('Location'), '/api/auth/login?prompt=consent&returnTo=%2Fexplore');
   assert.equal(cbRes.headers.get('X-Frame-Options'), 'DENY');
 });
+
+test('Login asks for openid email; callback stores the Google sub from the token endpoint id_token; refresh keeps it', async () => {
+  const env = makeEnv();
+  const store = createMemorySessionStore();
+  const now = () => 1_700_000_000_000;
+  const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const idToken = `${b64({ alg: 'none' })}.${b64({ sub: 'google-user-123', email: 'a@example.com' })}.sig`;
+  const mockFetch = async (url, init) => {
+    assert.equal(String(url), 'https://oauth2.googleapis.com/token');
+    const grant = new URLSearchParams(init.body).get('grant_type');
+    return new Response(JSON.stringify(grant === 'authorization_code'
+      ? { access_token: 'a1', refresh_token: 'r1', expires_in: 3600, scope: env.GOOGLE_DRIVE_SCOPE, id_token: idToken }
+      : { access_token: 'a2', expires_in: 3600 }), { status: 200 });
+  };
+  const call = request => handleAuthRequest({ request, env, fetchImpl: mockFetch, sessionStore: store, now });
+
+  const loginRes = await call(new Request('https://sisic-music.pages.dev/api/auth/login'));
+  const authUrl = new URL(loginRes.headers.get('Location'));
+  for (const scope of ['openid', 'email', env.GOOGLE_DRIVE_SCOPE]) {
+    assert.ok(authUrl.searchParams.get('scope').split(' ').includes(scope));
+  }
+  const tx = extractCookies(loginRes).get('__Host-sisic_oauth_tx');
+  const cbRes = await call(new Request(`https://sisic-music.pages.dev/api/auth/callback?code=c&state=${encodeURIComponent(authUrl.searchParams.get('state'))}`, {
+    headers: { Cookie: `__Host-sisic_oauth_tx=${encodeURIComponent(tx)}` },
+  }));
+  const sid = extractCookies(cbRes).get('__Host-sisic_session');
+  assert.equal(store.rows.get(sid).user_sub, 'google-user-123');
+
+  const refreshRes = await call(new Request('https://sisic-music.pages.dev/api/auth/refresh', {
+    method: 'POST',
+    headers: { Origin: 'https://sisic-music.pages.dev', 'Sec-Fetch-Site': 'same-origin', Cookie: `__Host-sisic_session=${encodeURIComponent(sid)}` },
+  }));
+  assert.equal(refreshRes.status, 200);
+  assert.equal(store.rows.get(sid).user_sub, 'google-user-123');
+});

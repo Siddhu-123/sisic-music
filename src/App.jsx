@@ -23,6 +23,9 @@ import {
   upsertSongToDb,
 } from './db.js';
 import { driveService } from './services/GoogleDriveService.js';
+import { isUserDataApiAvailable } from './services/userDataApi.js';
+import { loadMyPlaybackEvents, migrateLegacyDriveHistoryOnce, writePlaybackEvents } from './services/playbackHistory.js';
+import { loadMyPlaylists, migrateLegacyPlaylistsOnce, saveMyPlaylists } from './services/playlistStore.js';
 import { isRealListen, isVerificationFresh, rememberVerification } from './services/playbackSource.js';
 import { createCountedPlaybackSet, createPlaybackLogSyncer, dropShadowedSynthetic } from './services/playbackLogSync.js';
 import { expandPlaybackSummaries } from './services/playbackRetention.js';
@@ -557,7 +560,7 @@ function App() {
   // One serialized, batched writer for sisic-playback-log.json (never two overlapping writes).
   const [playbackLogSyncer] = useState(() => createPlaybackLogSyncer({
       lockName: 'sisic:playback-log-sync',
-      write: events => driveService.appendPlaybackLogs(DRIVE_FOLDER_ID, events),
+      write: events => writePlaybackEvents({ driveService, folderId: DRIVE_FOLDER_ID, events }),
       onFailure: (events, error) => {
         console.warn('Playback log write failed; queued for retry:', error);
         for (const event of events) {
@@ -1326,15 +1329,30 @@ function App() {
 
     const loadIndexes = async () => {
       try {
-        const result = await driveService.loadDriveIndexes(DRIVE_FOLDER_ID);
+        // Per-user history and playlists live in /api/me when it exists; Drive stays the fallback.
+        const perUser = await isUserDataApiAvailable();
+        if (perUser) {
+          await Promise.all([
+            migrateLegacyDriveHistoryOnce({ driveService, folderId: DRIVE_FOLDER_ID })
+              .catch(error => console.warn('Playback history migration failed:', error)),
+            migrateLegacyPlaylistsOnce({ driveService, folderId: DRIVE_FOLDER_ID })
+              .catch(error => console.warn('Playlist migration failed:', error)),
+          ]);
+          if (cancelled) return;
+        }
+        const [result, myHistory, myPlaylists] = await Promise.all([
+          driveService.loadDriveIndexes(DRIVE_FOLDER_ID),
+          perUser ? loadMyPlaybackEvents({ driveService, folderId: DRIVE_FOLDER_ID }) : null,
+          perUser ? loadMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID }) : null,
+        ]);
         if (cancelled) return;
         await syncDownloadJobsToDb(result.jobs || [], { replaceSnapshot: true });
-        await syncPlaylistIndexToDb(result.playlists || []);
+        await syncPlaylistIndexToDb(myPlaylists ? myPlaylists.playlists : (result.playlists || []));
         if (cancelled) return;
         setDriveIndexSongs(prev => selectCanonicalDriveSongs(prev, result.songs, { isDev: import.meta.env.DEV }));
         setDriveDeletedSongs(result.deleted || []);
         setDriveDuplicateSongs(result.duplicates || []);
-        setDrivePlaybackEvents(result.playbackEventsWithSummaries || result.playbackEvents || []);
+        setDrivePlaybackEvents(myHistory ? myHistory.events : (result.playbackEventsWithSummaries || result.playbackEvents || []));
         setDriveQuota(result.quota || null);
         setHasPendingJobs((result.jobs || []).some(job => job.status === 'queued' || job.status === 'downloading'));
         setDriveIndexesLoaded(true);
@@ -2195,7 +2213,7 @@ function App() {
     const playlistsForDrive = await getPlaylistSnapshotForDrive({
       excludePlaylistKeys: [LISTENING_HISTORY_KEY],
     });
-    await driveService.writePlaylistIndex(DRIVE_FOLDER_ID, playlistsForDrive);
+    await saveMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID, playlists: playlistsForDrive });
   }, []);
 
   const openPlaylistPicker = useCallback((song) => {
@@ -2392,7 +2410,7 @@ function App() {
           const playlistsForDrive = await getPlaylistSnapshotForDrive({
             excludePlaylistKeys: [LISTENING_HISTORY_KEY, playlist.playlistKey],
           });
-          await driveService.writePlaylistIndex(DRIVE_FOLDER_ID, playlistsForDrive);
+          await saveMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID, playlists: playlistsForDrive });
           await enqueueSyncOutbox({
             entityType: 'playlist-delete',
             entityKey: playlist.playlistKey,
