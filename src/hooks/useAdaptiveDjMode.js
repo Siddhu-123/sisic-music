@@ -17,10 +17,8 @@ import {
   chooseDjCandidate,
   chooseDjTransitionTime,
   DJ_SKIP_THRESHOLD,
-  planDjMix,
   predictSkipProbability,
   rankDjCandidates,
-  scoreDjTransition,
 } from '../services/djModeService.js';
 
 // Below this penalty a song planned into a set is still acceptable (cooldown always blocks).
@@ -86,7 +84,7 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
           cachedRanking = { inputs: cacheInputs, ranked, rankPosition, sessionSteer, listeningMemory, risks: new Map(ranked.map(item => [item.song.songKey || getSongKey(item.song), item.skipRisk])) };
           rankingCache.current = cachedRanking;
         }
-        const { ranked, rankPosition, sessionSteer, listeningMemory, risks } = cachedRanking;
+        const { ranked, sessionSteer, listeningMemory, risks } = cachedRanking;
         const findSong = key => state.songByKey.get(key);
         const recentWorks = new Set([workKey(source)]);
         for (const key of recentKeys) {
@@ -189,12 +187,12 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
             transitionOk: Boolean((choice?.transition || ranked.find(item => (item.song?.songKey || getSongKey(item.song)) === (candidate.songKey || getSongKey(candidate)))?.transition)?.acceptable) }) };
         }
 
-        const candidateKey = candidate.songKey || getSongKey(candidate);
-        const rankedItem = ranked.find(item => (item.song?.songKey || getSongKey(item.song)) === candidateKey);
-        const transition = choice?.transition || rankedItem?.transition || scoreDjTransition(source, candidate, rankPosition);
-
-        const plan = planDjMix({ source, candidate, positionSeconds, duration: p.duration, prediction: effectivePrediction, transition, history: p.djHistory, fadeSeconds });
-        if (plan?.transitionAtSeconds == null) return;
+        // DJ mode only picks the next song. The handover is a plain crossfade at the very end of the song
+        // (the user's crossfade setting, or a near-gapless switch when it is off): no early cuts, beat mixes or echo-outs.
+        const endFade = p.crossfadeSeconds > 0 ? Math.min(p.crossfadeSeconds, 7) : 0.05;
+        const plan = { beatSync: false, transitionAtSeconds: p.duration - endFade - 0.25, crossfadeSeconds: endFade,
+          style: 'plain', styleReason: 'plain crossfade at the end of the song' };
+        if (plan.transitionAtSeconds <= positionSeconds) return;
 
         const current = latest.current.player;
         const currentProgress = current.progressStore?.getSnapshot() || current;

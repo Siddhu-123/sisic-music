@@ -620,10 +620,12 @@ test('useAdaptiveDjMode plans outro transitions with zero skip history and respe
     useRunOutroDjHook(player, [outSong, inSong], [], []);
     await settleTicks();
     assert.equal(planned.length, 1);
-    assert.equal(planned[0].beatSync, true);
-    assert.ok(planned[0].transitionAtSeconds >= 160 && planned[0].transitionAtSeconds <= 185);
+    // DJ mode only picks songs: the handover is a plain near-gapless switch at the very end (crossfade off).
+    assert.equal(planned[0].beatSync, false);
+    assert.equal(planned[0].style, 'plain');
+    assert.ok(Math.abs(planned[0].transitionAtSeconds - 199.7) < 1e-9);
 
-    // 2. Ungridded track with NO playback events: plans echo-out near tail (not +18s)
+    // 2. Ungridded track with NO playback events: plain switch at the very end
     const plainA = { songKey: 'p1', track: 'Plain A', artist: 'Artist A', driveFileId: 'p1' };
     const plainB = { songKey: 'p2', track: 'Plain B', artist: 'Artist B', driveFileId: 'p2' };
     const plainC = { songKey: 'p3', track: 'Plain C', artist: 'Artist C', driveFileId: 'p3' };
@@ -636,11 +638,11 @@ test('useAdaptiveDjMode plans outro transitions with zero skip history and respe
     useRunOutroDjHook(player, [plainA, plainB, plainC], [], []);
     await settleTicks();
     assert.equal(planned.length, 2);
-    assert.equal(planned[1].style, 'echo-out');
+    assert.equal(planned[1].style, 'plain');
     assert.equal(planned[1].candidate.songKey, 'p3', 'manualQueue takes priority for next DJ mix target');
     assert.equal(planned[1].pickedBy, 'user', 'manualQueue candidate preserves user picker provenance');
     assert.equal(planned[1].candidate._pickedBy, 'user');
-    assert.ok(planned[1].transitionAtSeconds >= 174 && planned[1].transitionAtSeconds <= 178);
+    assert.ok(Math.abs(planned[1].transitionAtSeconds - 179.7) < 1e-9);
 
     // 3. Reordered queue takes precedence when manualQueue still holds older order.
     player.currentSongKey = 'p1';
