@@ -476,7 +476,7 @@ export class PlaybackController {
         const outgoingContext = outgoing.ensureContext();
         canFade = Boolean(incomingContext && outgoingContext);
         if (canFade) {
-          if (style === 'cut' || style === 'echo-out') {
+          if (style === 'cut' || (style === 'echo-out' && mix?.trigger !== 'track-end')) {
             incoming.setFade(1);
           } else {
             incoming.setFade(0);
@@ -598,7 +598,7 @@ export class PlaybackController {
             }
           } else if (style === 'echo-out' || style === 'cut') {
             this.speakTransitionCommentary(mix);
-            incoming.setFade(1);
+            incoming.setFade(1, style === 'echo-out' && mix?.trigger === 'track-end' ? Math.min(.12, crossfade) : 0);
             outgoing.setFade(0, crossfade);
           } else {
             incoming.setFade(1, crossfade);
@@ -700,6 +700,7 @@ export class PlaybackController {
     // A single playable track repeats in repeat-all, but a failed track never does.
     return repeatMode === 'all' && playable(queue[queueIndex]) && !this.failed.has(keyOf(queue[queueIndex])) ? queueIndex : -1;
   }
+  getNextDjSong = () => this.state.queue[this.nextIndex()] || null;
   preloadNext = () => {
     if (!this.active || this.loading || !this.loadedSong || this.retiring) return;
     const index = this.state.repeatMode === 'one' ? -1 : this.nextIndex();
@@ -748,16 +749,17 @@ export class PlaybackController {
       const djDue = this.djPlan
         && keyOf(this.djPlan.source) === keyOf(this.state.currentSong)
         && this.audio.currentTime >= this.djPlan.transitionAtSeconds;
-      const isSynced = Boolean(djDue && this.djPlan.beatSync);
+      const timeInSourceSeconds = djDue && (this.djPlan.beatSync || this.djPlan.trigger === 'track-end');
       const requestedFade = djDue
-        ? Math.min(isSynced ? this.djPlan.crossfadeSeconds / Math.max(0.0625, this.audio.targetMotorRate || 1) : this.djPlan.crossfadeSeconds, remaining)
+        ? Math.min(timeInSourceSeconds ? this.djPlan.crossfadeSeconds / Math.max(0.0625, this.audio.targetMotorRate || 1) : this.djPlan.crossfadeSeconds, remaining)
         : remaining;
-      if (duration > 0 && remaining > 0 && (djDue || remaining <= Math.min(this.state.crossfadeSeconds, duration / 2))
+      if (duration > 0 && remaining > 0 && (djDue || (!this.djPlan && remaining <= Math.min(this.state.crossfadeSeconds, duration / 2)))
         && this.preloaded && this.desiredPlaying && !this.loading && !this.transitioning && !this.audio.isScratching
         && !this.audio.needleLifted && !this.audio.element?.seeking && this.state.repeatMode !== 'one'
         && this.state.sleepTimer?.mode !== 'track' && this.audio.element?.readyState >= 3 && this.standby?.element?.readyState >= 3) {
         let index = this.nextIndex();
-        if (djDue && sameSource(this.djPlan.candidate, this.preloaded)) {
+        if (djDue && sameSource(this.djPlan.candidate, this.preloaded)
+          && (this.djPlan.trigger !== 'track-end' || index < 0)) {
           const queue = insertAfter(this.state.queue, this.state.queueIndex, this.djPlan.candidate);
           const queueIndex = queue.findIndex(song => keyOf(song) === this.state.currentSongKey);
           this.update({ queue, queueIndex });
@@ -765,10 +767,14 @@ export class PlaybackController {
         }
         const song = this.state.queue[index];
         if (index >= 0 && sameSource(song, this.preloaded) && (!djDue || keyOf(song) === keyOf(this.djPlan.candidate))) {
-          this.event(djDue ? 'dj-transition' : 'playback-complete', this.state.currentSong, { expectedFullPlay: !djDue, message: djDue ? 'Adaptive DJ crossfaded before a predicted skip.' : 'Crossfaded into the next track.' });
+          const completed = !djDue || this.djPlan.trigger === 'track-end';
+          this.event(completed ? 'playback-complete' : 'dj-transition', this.state.currentSong, {
+            expectedFullPlay: completed,
+            message: completed ? 'Mixed into the next track.' : 'Adaptive DJ crossfaded before a predicted skip.',
+          });
           this.select(index, { keepAudio: true, autoLoad: false });
           this.transitioning = true;
-          this.loadAndPlay(song, { crossfade: requestedFade, ...(djDue ? { mix: this.djPlan } : (isSynced ? { mix: this.djPlan } : {})) });
+          this.loadAndPlay(song, { crossfade: requestedFade, mix: djDue ? this.djPlan : null });
         }
       }
       return;
@@ -1161,6 +1167,8 @@ export class PlaybackController {
     const currentIndex = this.state.queueIndex;
     const current = this.state.queue[currentIndex];
     if (!current || keyOf(current) !== keyOf(source)) return false;
+    const next = plan.trigger === 'track-end' && this.getNextDjSong();
+    if (next && !sameSource(next, candidate)) return false;
     const beatSync = Boolean(plan.beatSync) && hasBeatGrid(plan.sourceRhythm) && hasBeatGrid(plan.candidateRhythm);
     const style = plan.style || (beatSync ? 'beat-blend' : 'plain');
     const isCut = style === 'cut';
@@ -1168,10 +1176,10 @@ export class PlaybackController {
       ? Math.max(0.05, Math.min(1, Number(plan.crossfadeSeconds) || 0.06))
       : beatSync
         ? Math.max(2, Math.min(40, Number(plan.crossfadeSeconds) || 4))
-        : Math.max(0.05, Math.min(7, Number(plan.crossfadeSeconds) || 4));
+        : Math.max(0.05, Math.min(plan.trigger === 'track-end' ? 12 : 7, Number(plan.crossfadeSeconds) || 4));
     const transitionAtSeconds = Number(plan.transitionAtSeconds);
     if (!Number.isFinite(transitionAtSeconds) || transitionAtSeconds <= this.audio.currentTime || transitionAtSeconds > this.audio.duration - crossfadeSeconds) return false;
-    this.cancelPreload();
+    if (!sameSource(candidate, this.preloadSong)) this.cancelPreload();
     this.djPlan = {
       ...plan,
       source,

@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { cacheDjTransitionScores, getDjTransitionScores } from '../db.js';
+import { useEffect, useRef } from 'react';
 import { getSongKey } from '../songIdentity.js';
 import { commentaryFor } from '../services/djCommentary.js';
 import {
@@ -8,105 +7,67 @@ import {
   planNextSet,
   shouldSpeak,
 } from '../services/djSetDirector.js';
-import {
-  buildSkipObservations,
-  chooseDjCandidate,
-  chooseDjTransitionTime,
-  DJ_SKIP_THRESHOLD,
-  planDjMix,
-  predictSkipProbability,
-  rankDjCandidates,
-  scoreDjTransition,
-} from '../services/djModeService.js';
+import { chooseDjCandidate, planDjMix, rankDjCandidates } from '../services/djModeService.js';
 
 export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys) {
-  const observations = useMemo(() => buildSkipObservations(playbackEvents), [playbackEvents]);
   const latest = useRef(null);
   const djSetRef = useRef(null);
   const playedRef = useRef([]); // { key, artist } of songs DJ mode has worked from, newest last
   const commentaryMemoryRef = useRef({ recent: [] });
 
-  useEffect(() => { latest.current = { player, songs, playbackEvents, likedSongKeys, observations }; });
+  useEffect(() => { latest.current = { player, songs, playbackEvents, likedSongKeys }; });
   useEffect(() => {
     if (!player.djModeEnabled || !player.isPlaying) return undefined;
-    let cancelled = false;
-    let busy = false;
-    const evaluate = async () => {
-      if (busy || cancelled) return;
+    let attempted = null;
+    const evaluate = () => {
       const state = latest.current;
       const p = state.player;
       if (!p.currentSong || p.djPlan || p.isBuffering || p.repeatMode === 'one' || p.sleepTimer?.mode === 'track') return;
       const positionSeconds = p.progress / 100 * p.duration;
-      const fadeSeconds = Math.max(2, Math.min(p.crossfadeSeconds || 4, 7));
-      if (positionSeconds < 8 || p.duration - positionSeconds <= fadeSeconds + 2) return;
+      const fadeSeconds = p.crossfadeSeconds;
+      if (!Number.isFinite(positionSeconds) || p.duration - positionSeconds < 1) return;
       const source = state.songs.find(song => song.songKey === p.currentSongKey) || p.currentSong;
-      const prediction = predictSkipProbability({ song: source, songs: state.songs, observations: state.observations, positionSeconds, durationSeconds: p.duration });
-      p.setDjPrediction(prediction);
-      if (prediction.probability < DJ_SKIP_THRESHOLD) return;
-      busy = true;
+      const queued = p.getNextDjSong();
+      const songKey = song => song?.songKey || getSongKey(song);
+      const attemptKey = JSON.stringify([p.currentSongKey, p.queueRevision, songKey(queued), fadeSeconds]);
+      if (attempted === attemptKey) return;
+      // Leave time for the longest beat overlap or the opening of a long outro.
+      const outro = source.djRhythm?.outroStart;
+      const planningWindow = Number.isFinite(outro) ? Math.max(55, Math.min(90, p.duration - outro + 5)) : 55;
+      if (positionSeconds < Math.max(0, p.duration - planningWindow)) return;
+      attempted = attemptKey;
       try {
-        // IndexedDB is an optional optimization; unavailable storage must not stop DJ mode.
-        const cached = await getDjTransitionScores(p.currentSongKey).catch(() => []);
-        if (cancelled) return;
-        const transitionAtSeconds = chooseDjTransitionTime(prediction, p.duration, fadeSeconds, p.djHistory);
-        const ranked = rankDjCandidates({ source, songs: state.songs, playbackEvents: state.playbackEvents, positionSeconds: transitionAtSeconds,
-          likedSongKeys: state.likedSongKeys, history: p.djHistory, transitionScores: new Map(cached.map(score => [score.cacheKey, score])) });
-
-        const findSong = key => state.songs.find(s => (s.songKey || getSongKey(s)) === key);
-        if (playedRef.current.at(-1)?.key !== p.currentSongKey) playedRef.current = [...playedRef.current, { key: p.currentSongKey, artist: source.artist }].slice(-4);
-
-        let candidate = null;
-        let kind = null;
-        let isFallback = false;
-
-        let nextKey = nextFromSet(djSetRef.current, p.currentSongKey);
-        if (nextKey) {
-          const song = findSong(nextKey);
-          if (song && song.driveFileId) {
-            candidate = song;
-            kind = 'link';
-          }
-        }
+        const findSong = key => state.songs.find(song => songKey(song) === key);
+        const libraryMatch = queued && findSong(songKey(queued));
+        let candidate = libraryMatch?.driveFileId === queued?.driveFileId ? libraryMatch || queued : queued;
+        let kind = 'link';
+        let fallback = false;
 
         if (!candidate) {
-          const count = 3 + Math.floor(Math.random() * 3);
-          const newSet = planNextSet({ source, ranked, count, rng: Math.random, recentArtists: playedRef.current.slice(0, -1).map(entry => entry.artist) });
-          if (newSet?.keys?.length) {
-            djSetRef.current = newSet;
-            const firstKey = nextFromSet(newSet, p.currentSongKey);
-            if (firstKey) {
-              const song = findSong(firstKey);
-              if (song && song.driveFileId) {
-                candidate = song;
-                kind = 'set-intro';
-              }
-            }
+          const ranked = rankDjCandidates({ source, songs: state.songs, playbackEvents: state.playbackEvents,
+            positionSeconds: Math.max(positionSeconds, p.duration - 10), likedSongKeys: state.likedSongKeys,
+            history: p.djHistory });
+          const nextKey = nextFromSet(djSetRef.current, p.currentSongKey);
+          candidate = ranked.find(item => songKey(item.song) === nextKey)?.song;
+          if (!candidate) {
+            djSetRef.current = planNextSet({ source, ranked, count: 4, rng: Math.random,
+              recentArtists: playedRef.current.map(entry => entry.artist) });
+            const firstKey = nextFromSet(djSetRef.current, p.currentSongKey);
+            candidate = ranked.find(item => songKey(item.song) === firstKey)?.song;
+            kind = 'set-intro';
           }
-        }
-
-        let choice = null;
-        if (!candidate) {
-          choice = chooseDjCandidate(ranked, { history: p.djHistory });
-          if (choice) {
-            candidate = choice.song;
-            isFallback = Boolean(choice.fallback);
-            djSetRef.current = null;
+          if (!candidate) {
+            candidate = chooseDjCandidate(ranked, { history: p.djHistory })?.song;
+            fallback = true;
             kind = null;
           }
         }
 
-        if (!candidate || cancelled) return;
-
-        const candidateKey = candidate.songKey || getSongKey(candidate);
-        const rankedItem = ranked.find(item => (item.song?.songKey || getSongKey(item.song)) === candidateKey);
-        const transition = choice?.transition || rankedItem?.transition || scoreDjTransition(source, candidate, transitionAtSeconds);
-
-        const plan = planDjMix({ source, candidate, positionSeconds, duration: p.duration, prediction, transition, history: p.djHistory, fadeSeconds });
+        if (!candidate) return;
+        const plan = planDjMix({ source, candidate, positionSeconds, duration: p.duration, fadeSeconds,
+          history: p.djHistory, schedule: 'track-end' });
         if (plan?.transitionAtSeconds == null) return;
-
-        const current = latest.current.player;
-        if (current.currentSongKey !== p.currentSongKey || current.queueRevision !== p.queueRevision
-          || Math.abs(current.progress / 100 * current.duration - positionSeconds) > 4) return;
+        if (playedRef.current.at(-1)?.key !== p.currentSongKey) playedRef.current = [...playedRef.current, { key: p.currentSongKey, artist: source.artist }].slice(-4);
 
         let commentaryText = null;
         if (p.djVoiceEnabled && kind) {
@@ -156,15 +117,14 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys) 
           }
         }
 
-        p.planDjTransition({ ...plan, sourceSongKey: p.currentSongKey, candidate, probability: prediction.probability,
-          fallback: isFallback, sourceRhythm: source.djRhythm, candidateRhythm: candidate.djRhythm, commentaryText });
-        cacheDjTransitionScores(ranked.map(item => item.transition)).catch(() => {});
+        p.planDjTransition({ ...plan, sourceSongKey: p.currentSongKey, candidate, fallback, trigger: 'track-end',
+          sourceRhythm: source.djRhythm, candidateRhythm: candidate.djRhythm, commentaryText });
       } catch (error) {
         console.warn('Adaptive DJ ranking failed:', error);
-      } finally { busy = false; }
+      }
     };
     evaluate();
     const timer = setInterval(evaluate, 3000);
-    return () => { cancelled = true; clearInterval(timer); };
+    return () => clearInterval(timer);
   }, [player.djModeEnabled, player.isPlaying, player.currentSongKey]);
 }
