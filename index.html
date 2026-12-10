@@ -1,29 +1,18 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="description" content="Sisic Music is a private, Google Drive-backed music library with streaming and offline playback." />
-    <title>Sisic Music</title>
-    <link rel="preload" as="font" type="font/woff2" href="./fonts/inter-latin-400-normal.woff2" crossorigin />
-    <link rel="preload" as="font" type="font/woff2" href="./fonts/inter-latin-600-normal.woff2" crossorigin />
-    <meta name="theme-color" content="#e7e8ec" />
-    <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-src 'self' https://accounts.google.com https://www.youtube-nocookie.com; script-src 'self' https://accounts.google.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob: https://www.googleapis.com; connect-src 'self' blob: https://accounts.google.com https://oauth2.googleapis.com https://www.googleapis.com https://itunes.apple.com https://*.mzstatic.com https://*.workers.dev; worker-src 'self' blob:;"
-    />
-    <script type="module" crossorigin src="./assets/index-Bm1BuCNg.js"></script>
-    <link rel="modulepreload" crossorigin href="./assets/rolldown-runtime-hePW80VL.js">
-    <link rel="modulepreload" crossorigin href="./assets/recs-engine-BH70ze4V.js">
-    <link rel="modulepreload" crossorigin href="./assets/vendor-react-x-61DMAL.js">
-    <link rel="modulepreload" crossorigin href="./assets/vendor-lucide-D7OZDp6Y.js">
-    <link rel="modulepreload" crossorigin href="./assets/preload-helper-BaNbYf_w.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-CbsZxWUE.css">
-  </head>
-  <body>
-    <div id="root"></div>
-  </body>
+<head>
+<meta charset="utf-8">
+<title>Sisic Music has moved</title>
+<meta name="robots" content="noindex">
+<script>
+  (function () {
+    var rest = location.pathname.replace(/^\/sisic-music\/?/, '');
+    var target = 'https://sisic-music.pages.dev/' + rest + location.search + location.hash;
+    if (navigator.serviceWorker) navigator.serviceWorker.getRegistrations().then(function (regs) { regs.forEach(function (r) { r.unregister(); }); }).catch(function () {});
+    location.replace(target);
+  })();
+</script>
+<meta http-equiv="refresh" content="0; url=https://sisic-music.pages.dev/">
+</head>
+<body><p>Sisic Music has moved to <a href="https://sisic-music.pages.dev/">sisic-music.pages.dev</a>.</p></body>
 </html>

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sisic Music has moved</title>
+<meta name="robots" content="noindex">
+<script>
+  (function () {
+    var rest = location.pathname.replace(/^\/sisic-music\/?/, '');
+    var target = 'https://sisic-music.pages.dev/' + rest + location.search + location.hash;
+    if (navigator.serviceWorker) navigator.serviceWorker.getRegistrations().then(function (regs) { regs.forEach(function (r) { r.unregister(); }); }).catch(function () {});
+    location.replace(target);
+  })();
+</script>
+<meta http-equiv="refresh" content="0; url=https://sisic-music.pages.dev/">
+</head>
+<body><p>Sisic Music has moved to <a href="https://sisic-music.pages.dev/">sisic-music.pages.dev</a>.</p></body>
+</html>
