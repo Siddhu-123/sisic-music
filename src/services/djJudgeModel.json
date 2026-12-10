@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "source": "hand",
+  "note": "Hand-set costs (lower is better). scripts/train-dj-judge.py replaces these with weights learned from A/B picks once there are at least 100.",
+  "picks": 0,
+  "weights": {
+    "skippedFreshA": 4.0,
+    "skippedRepeatA": 0.3,
+    "skippedB": 2.5,
+    "exitOffPhrase": 0.9,
+    "entryOffSection": 0.5,
+    "vocalClash": 3.0,
+    "energyJump": 0.8,
+    "tempoStretch": 6.0,
+    "keyClashOverlap": 0.25,
+    "lengthMisfit": 0.35,
+    "silenceSeconds": 0.5,
+    "loudCut": 1.2,
+    "cutsRingout": 1.0,
+    "drumless": 1.5,
+    "styleBias": 1.0,
+    "repeatStyle": 0.3,
+    "weakDwell": 1.5,
+    "pulseBreak": 0.6,
+    "beatClash": 1.5
+  },
+  "styleBias": {
+    "beat-blend": 0.0,
+    "filter-blend": 0.15,
+    "tempo-ramp": 0.35,
+    "echo-out": 0.55,
+    "fill-bridge": 0.45,
+    "deep-pause": 0.5,
+    "plain": 1.1
+  }
+}

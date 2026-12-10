@@ -15,6 +15,7 @@ import {
   tempoMatch,
 } from './djBeatMath.js';
 import { cosineSimilarity, getSongEmbedding } from './tasteEmbeddingService.js';
+import durationModel from './djDurationModel.json' with { type: 'json' };
 
 export const DJ_METADATA_VERSION = 2;
 export const DJ_SKIP_HORIZON_SECONDS = 18;
@@ -65,7 +66,7 @@ export function normaliseMusicalKey(value) {
   return { notation: `${canonicalRoot} ${mode}`, root: PITCH_CLASSES.indexOf(canonicalRoot), mode };
 }
 
-function harmonicCompatibility(sourceKey, candidateKey, candidateSemitones = 0) {
+export function harmonicCompatibility(sourceKey, candidateKey, candidateSemitones = 0) {
   const source = normaliseMusicalKey(sourceKey);
   const parsed = normaliseMusicalKey(candidateKey);
   if (!source || !parsed) return { available: false, score: 0, compatible: true };
@@ -189,7 +190,9 @@ function energyAt(song, position) {
 
 export function transitionCacheKey(source, candidate, positionSeconds) {
   const fingerprint = [source?.bpm, source?.musicalKey, source?.keyConfidence, energyAt(source, positionSeconds), source?.loudnessLufs, source?.djMetadataVersion, candidate?.bpm, candidate?.musicalKey, candidate?.keyConfidence, energyAt(candidate, 0), candidate?.loudnessLufs, candidate?.djMetadataVersion, source?.djRhythm?.bpm, source?.djRhythm?.outroBpm, source?.djRhythm?.gridCoverage, candidate?.djRhythm?.bpm, candidate?.djRhythm?.startBpm, candidate?.djRhythm?.gridCoverage].map(value => value ?? '').join('|');
-  return `${keyOf(source)}::${keyOf(candidate)}::${fingerprint}`;
+  const nearOutro = Number.isFinite(positionSeconds) && source?.djRhythm?.outroStart != null
+    && positionSeconds >= source.djRhythm.outroStart - 20;
+  return `${keyOf(source)}::${keyOf(candidate)}::${fingerprint}::${nearOutro}`;
 }
 
 // Tempo of each track at the moment of the mix. With a beat grid the local tempo at the outro and
@@ -268,7 +271,10 @@ export function rankDjCandidates({ source, songs = [], similarityFor = styleSimi
     limit: 60,
   });
   return contextual.map((song, index) => {
-    const transition = transitionScores.get(transitionCacheKey(source, song, positionSeconds)) || scoreDjTransition(source, song, positionSeconds, { similarity: similarityFor(source, song) });
+    const similarity = similarityFor(source, song);
+    const cached = transitionScores.get(transitionCacheKey(source, song, positionSeconds));
+    const transition = cached && cached.similarityScore === (similarity == null ? null : clamp(similarity))
+      ? cached : scoreDjTransition(source, song, positionSeconds, { similarity });
     return { song, contextualRank: index, contextualScore: song.tasteScore ?? song.recommendationScore ?? 0, transition, score: (song.tasteScore ?? song.recommendationScore ?? 0) + transition.score * .34 };
   }).sort((a, b) => b.score - a.score || a.contextualRank - b.contextualRank);
 }
@@ -343,7 +349,8 @@ export function pickMixBars(maxBars, history = {}, random = Math.random) {
  * Chooses between `beat-blend`, `filter-blend`, `echo-out`, and `cut` based on compatibility,
  * and rotates so consecutive transitions avoid repeating styles when an appropriate alternative exists.
  */
-export function planDjMix({ source, candidate, positionSeconds, duration, prediction, transition, history = {}, fadeSeconds = 4, random = Math.random }) {
+export function planDjMix({ source, candidate, positionSeconds, duration, prediction, transition, history = {}, fadeSeconds = 4, random = Math.random, schedule }) {
+  if (schedule === 'track-end') return planTrackEndMix({ source, candidate, positionSeconds, duration, fadeSeconds });
   const out = source?.djRhythm;
   const incoming = candidate?.djRhythm;
   const synced = Boolean(transition?.beatSync) && hasBeatGrid(out) && hasBeatGrid(incoming);
@@ -359,9 +366,9 @@ export function planDjMix({ source, candidate, positionSeconds, duration, predic
       const abrupt = Boolean(out.abruptEnd === true || out.outroBars === 0);
       const wanted = Math.min(Number.isFinite(out.outroStart) && !abrupt ? out.outroStart : Infinity, latestBySkip, latestByEnd);
       const earliest = positionSeconds + 1;
-      const bars_ = downbeatsBetween(out, earliest, Math.max(earliest, wanted));
+      const bars_ = downbeatsBetween(out, earliest, wanted);
       const recent = new Set(history.timingBuckets || []);
-      const eligible = bars_.filter(time => time <= latestByEnd);
+      const eligible = bars_.filter(time => time <= latestByEnd && time <= latestBySkip);
       const fresh = [...eligible].reverse().find(time => !recent.has(Math.floor(time / 5) * 5));
       transitionAtSeconds = fresh ?? eligible.at(-1) ?? null;
     }
@@ -388,15 +395,15 @@ export function planDjMix({ source, candidate, positionSeconds, duration, predic
   // Prefer leaving where the outro begins; never later than the skip we are trying to beat.
   const wanted = Math.min(Number.isFinite(out.outroStart) && !abrupt ? out.outroStart : Infinity, latestBySkip, latestByEnd);
   const earliest = positionSeconds + 1;
-  const bars_ = downbeatsBetween(out, earliest, Math.max(earliest, wanted));
+  const bars_ = downbeatsBetween(out, earliest, wanted);
   const recent = new Set(history.timingBuckets || []);
-  const eligible = bars_.filter(time => time <= latestByEnd);
+  const eligible = bars_.filter(time => time <= latestByEnd && time <= latestBySkip);
   const fresh = [...eligible].reverse().find(time => !recent.has(Math.floor(time / 5) * 5));
   let transitionAtSeconds = fresh ?? eligible.at(-1) ?? null;
 
   if (transitionAtSeconds == null) {
     if (abrupt) {
-      const cutBars = downbeatsBetween(out, earliest, duration - 0.06);
+      const cutBars = downbeatsBetween(out, earliest, Math.min(duration, Number.isFinite(predictedSkip) ? predictedSkip : duration) - 0.06);
       if (cutBars.length) {
         const cutTime = cutBars.at(-1);
         return {
@@ -432,7 +439,7 @@ export function planDjMix({ source, candidate, positionSeconds, duration, predic
       if (style === 'beat-blend') {
         style = 'filter-blend';
         styleReason = 'rotation alternative to beat-blend';
-      } else {
+      } else if (!keysClash) {
         style = 'beat-blend';
         styleReason = 'rotation alternative to filter-blend';
       }
@@ -451,4 +458,72 @@ export function planDjMix({ source, candidate, positionSeconds, duration, predic
     keyShiftSemitones: transition.keyShiftSemitones,
     outroAligned: Number.isFinite(out.outroStart) && Math.abs(transitionAtSeconds - out.outroStart) < barSeconds / 2,
   };
+}
+
+function planTrackEndMix({ source, candidate, positionSeconds, duration, fadeSeconds }) {
+  if (!Number.isFinite(duration) || !Number.isFinite(positionSeconds) || duration <= positionSeconds + 1) return null;
+  const first = positionSeconds + 1;
+  const end = duration - 0.5;
+  const out = source?.djRhythm;
+  const incoming = candidate?.djRhythm;
+  const grids = hasBeatGrid(out) && hasBeatGrid(incoming);
+  const beat = grids ? beatSeconds(out) : null;
+  const barSeconds = beat && beat * barBeatsOf(out);
+  let best = null;
+  let bestCost = Infinity;
+  let foundMatch = false;
+  if (barSeconds) {
+    const exitCues = downbeatsBetween(out, Math.max(first, duration - 64), end);
+    for (const cue of exitCues) {
+      const transition = scoreDjTransition(source, candidate, cue);
+      if (!transition.beatSync) continue;
+      foundMatch = true;
+      const keysClash = transition.harmonicCompatible === false;
+      const maxBars = mixBars({ outroBars: out.abruptEnd ? 0 : out.outroBars,
+        introBars: incoming.introBars, wantedBars: keysClash ? 2 : 16 });
+      const tempo = tempoPair(source, candidate, cue);
+      const gap = Math.abs(Math.log2(tempo.out / tempo.incoming));
+      const features = [1, (tempo.out - 125) / 25, Math.min(gap, Math.abs(gap - 1), .5), cue / duration];
+      const hasTrainingRange = [tempo.out, tempo.incoming].every(bpm => bpm >= 65 && bpm <= 190);
+      const target = durationModel.usable && hasTrainingRange
+        ? clamp(features.reduce((total, value, i) => total + value * durationModel.weights[i], 0), 1, 4)
+        : 2;
+      for (const bars of [2, 4, 8, 16]) {
+        const length = bars * barSeconds;
+        if (bars > maxBars || length < 2 || length > 40 || cue + length > end) continue;
+        const unfinished = end - cue - length;
+        const roomCost = Number.isFinite(out.outroStart) ? Math.max(0, out.outroStart - cue) / 8 : 0;
+        const entryRisk = (1 - (transition.energyScore ?? .65)) * .35;
+        const cost = unfinished / 9 + roomCost + entryRisk
+          + Math.abs(Math.log2(bars) - target) * .6 + Math.abs(1 - transition.tempoRatio) * 2;
+        if (cost >= bestCost) continue;
+        bestCost = cost;
+        best = {
+          beatSync: true,
+          transitionAtSeconds: cue,
+          crossfadeSeconds: length,
+          mixBars: bars,
+          style: keysClash ? 'filter-blend' : 'beat-blend',
+          styleReason: keysClash ? 'short filter blend for a key clash' : 'matched pulse and bar cues',
+          tempoRatio: transition.tempoRatio,
+          tempoOctave: transition.tempoOctave,
+          keyShiftSemitones: transition.keyShiftSemitones,
+        };
+      }
+    }
+  }
+  if (best) return best;
+  if (grids && !foundMatch) {
+    const tailSeconds = clamp(beat * 2, .5, 1.6);
+    const cue = downbeatsBetween(out, Math.max(first, end - 5), end - tailSeconds).at(-1);
+    if (cue != null && incoming.firstDownbeat >= 0 && incoming.firstDownbeat <= 4) {
+      return { beatSync: false, transitionAtSeconds: cue, crossfadeSeconds: tailSeconds,
+        style: 'echo-out', styleReason: 'reset the pulse on the incoming downbeat' };
+    }
+  }
+  // The user's normal crossfade remains the fallback for tracks without analysis.
+  const fade = Math.min(12, fadeSeconds, end - first);
+  if (!(fade > 0)) return null;
+  return { beatSync: false, transitionAtSeconds: end - fade, crossfadeSeconds: fade,
+    style: 'plain', styleReason: grids ? 'no suitable bar-length overlap' : 'beat grid unavailable' };
 }
