@@ -1,6 +1,7 @@
 import { VinylAudioEngine } from './VinylAudioEngine.js';
 import { EQ_PRESETS } from './audioGraph.js';
-import { beatFollower, beatSeconds, decodeBeatList, followerStep, hasBeatGrid, incomingStartPosition, phaseErrorSeconds } from './djBeatMath.js';
+import { beatFollower, beatSeconds, barBeatsOf, decodeBeatList, followerStep, hasBeatGrid, incomingStartPosition, phaseErrorSeconds } from './djBeatMath.js';
+import { scheduleFill, stepTimes } from './djFillSynth.js';
 import { createFollowLoop } from './followLoop.js';
 import { rememberDjTransition } from './djModeService.js';
 import { dedupeQueue, insertAfter, insertAtEnd, queueItemKey, reorderQueue, restoreQueueState, serializeQueueState } from '../queueManager.js';
@@ -12,6 +13,15 @@ const keyOf = queueItemKey;
 const sameSource = (a, b) => Boolean(a && b && keyOf(a) === keyOf(b) && a.driveFileId === b.driveFileId);
 const bounded = (value, max, fallback = 0) => Number.isFinite(Number(value)) ? Math.max(0, Math.min(max, Number(value))) : fallback;
 const playable = song => Boolean(song?.driveFileId);
+// A planned transition is chosen by the DJ like a track-end mix: the song is done, so it logs a
+// full play and hands over to the queued next song.
+const ENDS_TRACK_TRIGGERS = new Set(['track-end', 'planned']);
+const endsTrack = trigger => ENDS_TRACK_TRIGGERS.has(trigger);
+// The tempos a technique interpolates between: explicit plan values win over the beat grids.
+const planTempos = mix => ({
+  bpmFrom: Number(mix?.bpmFrom) || Number(mix?.sourceRhythm?.bpm) || null,
+  bpmTo: Number(mix?.bpmTo) || Number(mix?.candidateRhythm?.bpm) || null,
+});
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 const SESSION_TIMEOUT_MS = 20 * 60 * 1000;
 const REPLAY_WINDOW_MS = 10 * 60 * 1000;
@@ -34,8 +44,9 @@ const shuffle = songs => {
 // One synchronous owner for transport intent, async requests and queue identity.
 // React observes snapshots; no queue mutation waits for an effect to update a ref.
 export class PlaybackController {
-  constructor({ resolveUrl, createAudio = () => new VinylAudioEngine(), storage, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), getRecommendations, getRadioExtension, followTimers, createVoice = createDjVoice } = {}) {
+  constructor({ resolveUrl, createAudio = () => new VinylAudioEngine(), storage, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), getRecommendations, getRadioExtension, followTimers, createVoice = createDjVoice, fillScheduler = scheduleFill } = {}) {
     this.sleep = sleep;
+    this.fillScheduler = fillScheduler;
     this.followTimers = followTimers;
     this.resolveUrl = resolveUrl;
     this.createAudio = createAudio;
@@ -431,6 +442,22 @@ export class PlaybackController {
       reference = inNow - err + lead;
     }
   };
+  // tempo-ramp: over `rampBars` bars before the overlap, glide A's platter rate from its own tempo to
+  // B's, turntable style (the pitch moves), so the two tracks can be blended at one tempo.
+  glideTempoRamp = time => {
+    const plan = this.djPlan;
+    const engine = this.audio;
+    const { bpmFrom, bpmTo } = planTempos(plan);
+    if (!plan || !engine || !bpmFrom || !bpmTo) return;
+    const barSeconds = (60 / bpmFrom) * barBeatsOf(plan.sourceRhythm);
+    const rampBars = Math.max(1, Math.min(32, Math.floor(Number(plan.rampBars)) || 4));
+    const rampSeconds = rampBars * barSeconds;
+    const startsAt = plan.transitionAtSeconds - rampSeconds;
+    if (!(time > startsAt)) return;
+    const progress = Math.min(1, (time - startsAt) / rampSeconds);
+    const rate = (this.state.pitchModifier || 1) * (1 + ((bpmTo / bpmFrom) - 1) * progress);
+    engine.setPitchModifier(rate / ((engine.rpm || 45) / 45));
+  };
   loadAndPlay = async (song, { autoplay = true, startAt = 0, signal, crossfade = 0, mix = null } = {}) => {
     if (!this.active || !song || signal?.aborted) return false;
     if (sameSource(this.loadedSong, song) && this.audio?.getAttribute('src') && !this.audio.error && !this.loading) return true;
@@ -468,26 +495,36 @@ export class PlaybackController {
       }
       if (!latest()) return false;
       this.applySettings(incoming);
-      if (startAt > 0) incoming.seek(bounded(startAt, Math.max(0, incoming.duration - 0.25)));
       const style = mix ? (mix.style || 'beat-blend') : 'plain';
+      // Where song B starts: after its intro, at a chorus, or wherever the plan says. Beat-synced
+      // styles add their grid offset to it so the downbeat phase still lines up.
+      const entryAtValue = Number(mix?.entryAtSeconds);
+      const entryAt = Number.isFinite(entryAtValue) && entryAtValue > 0
+        ? (incoming.duration > 0 ? bounded(entryAtValue, Math.max(0, incoming.duration - 0.25)) : entryAtValue)
+        : null;
+      if (entryAt != null) incoming.seek(entryAt);
+      else if (startAt > 0) incoming.seek(bounded(startAt, Math.max(0, incoming.duration - 0.25)));
       let canFade = false;
       if (crossfade > 0 && this.desiredPlaying && incoming !== outgoing && !outgoing.paused) {
         const incomingContext = incoming.ensureContext();
         const outgoingContext = outgoing.ensureContext();
         canFade = Boolean(incomingContext && outgoingContext);
         if (canFade) {
-          if (style === 'cut' || style === 'echo-out') {
-            incoming.setFade(1);
+          if (style === 'cut' || style === 'deep-pause' || style === 'fill-bridge' || (style === 'echo-out' && !endsTrack(mix?.trigger))) {
+            incoming.setFade(style === 'deep-pause' || style === 'fill-bridge' ? 0 : 1);
           } else {
             incoming.setFade(0);
           }
         }
       }
-      const isBeatMix = Boolean(canFade && mix && (style === 'beat-blend' || style === 'filter-blend'));
+      const isBeatMix = Boolean(canFade && mix && (style === 'beat-blend' || style === 'filter-blend' || style === 'tempo-ramp'));
       if (isBeatMix) {
-        this.beatMixPitchShifted = true;
+        // tempo-ramp has already pitched the outgoing track up (or down) to the incoming tempo, so the
+        // incoming plays at its own native tempo instead of being matched to the outgoing one.
+        const tempoRamp = style === 'tempo-ramp';
+        this.beatMixPitchShifted = !tempoRamp;
         const outPitch = Number.isFinite(outgoing.pitchModifier) ? outgoing.pitchModifier : (this.state.pitchModifier || 1);
-        incoming.setPitchModifier(outPitch * (mix.tempoRatio || 1));
+        incoming.setPitchModifier(tempoRamp ? (this.state.pitchModifier || 1) : outPitch * (mix.tempoRatio || 1));
         const outRate = Math.max(0.05, Number(outgoing.targetMotorRate) || 1);
         const start = incomingStartPosition(
           mix.sourceRhythm,
@@ -496,10 +533,12 @@ export class PlaybackController {
           mix.tempoOctave || 0
         );
         if (start && Number.isFinite(start.position)) {
-          const maxPosition = incoming.duration ? Math.max(0, incoming.duration - 0.25) : start.position;
-          incoming.seek(Math.max(0, Math.min(maxPosition, start.position)));
+          // entryAtSeconds is a downbeat of B, i.e. a whole number of bars past its first one.
+          const entryOffset = entryAt != null ? Math.max(0, entryAt - (Number(mix.candidateRhythm?.firstDownbeat) || 0)) : 0;
+          const maxPosition = incoming.duration ? Math.max(0, incoming.duration - 0.25) : start.position + entryOffset;
+          incoming.seek(Math.max(0, Math.min(maxPosition, start.position + entryOffset)));
         }
-        if (style === 'beat-blend') {
+        if (style === 'beat-blend' || tempoRamp) {
           this.bassCutApplied = true;
           incoming.setBassCut(-30);
         } else if (style === 'filter-blend') {
@@ -511,12 +550,48 @@ export class PlaybackController {
         const outBeat = beatSeconds(mix.sourceRhythm);
         const delaySec = outBeat || 0.5;
         outgoing.setEcho(1, delaySec);
-        if (mix.candidateRhythm?.firstDownbeat != null) {
+        if (entryAt == null && mix.candidateRhythm?.firstDownbeat != null) {
           incoming.seek(mix.candidateRhythm.firstDownbeat);
         }
       } else if (canFade && mix && style === 'cut') {
-        const inDownbeat = mix.candidateRhythm?.firstDownbeat != null ? mix.candidateRhythm.firstDownbeat : 0;
-        incoming.seek(inDownbeat);
+        if (entryAt == null) {
+          const inDownbeat = mix.candidateRhythm?.firstDownbeat != null ? mix.candidateRhythm.firstDownbeat : 0;
+          incoming.seek(inDownbeat);
+        }
+      } else if (canFade && mix && style === 'deep-pause') {
+        // Silence between the songs: A fades out, the gap plays, then B drops in at full gain.
+        const outFade = Math.max(0, Math.min(8, Number(mix.outFadeSeconds) || 0));
+        const pauseSeconds = Math.max(0.3, Math.min(4, Number(mix.pauseSeconds) || 1));
+        const inFade = Math.max(0, Math.min(2, Number(mix.inFadeSeconds) || 0));
+        outgoing.setFade(0, outFade);
+        await this.sleep((outFade + pauseSeconds) * 1000);
+        if (!latest()) return false;
+        outgoing.pause({ immediate: true });
+        incoming.setFade(1, inFade);
+      } else if (canFade && mix && style === 'fill-bridge') {
+        // A leaves on a downbeat with a one-beat echo tail; the fill bridges the tempo gap; B drops in
+        // on the fill's closing crash, so the crash and B's first downbeat are the same moment.
+        this.echoApplied = true;
+        outgoing.setEcho(1, beatSeconds(mix.sourceRhythm) || 0.5);
+        const context = incoming.ensureContext();
+        const tempos = planTempos(mix);
+        let downbeatTime = null;
+        if (context && Array.isArray(mix.fill?.events)) {
+          try {
+            const startTime = (Number(context.currentTime) || 0) + 0.05;
+            ({ downbeatTime } = this.fillScheduler(context, context.destination, startTime, mix.fill, {
+              bpmFrom: tempos.bpmFrom, bpmTo: tempos.bpmTo, gain: 0.8 * (this.state.muted ? 0 : bounded(this.state.volume ?? 1, 1, 1)),
+            }));
+          } catch {
+            downbeatTime = null; // A bridge that cannot be synthesized must not block the handover.
+          }
+        }
+        outgoing.pause({ immediate: true });
+        if (downbeatTime != null) {
+          await this.sleep(Math.max(0, (downbeatTime - (Number(context.currentTime) || 0)) * 1000));
+          if (!latest()) return false;
+        }
+        incoming.setFade(1);
       }
       if (this.desiredPlaying) await incoming.play();
       if (!latest()) return false;
@@ -524,7 +599,7 @@ export class PlaybackController {
       if (incoming !== outgoing) {
         this.audio = incoming;
         this.audioRef.current = incoming;
-        if (canFade && this.desiredPlaying) {
+        if (canFade && this.desiredPlaying && style !== 'deep-pause') {
           this.retiring = outgoing;
           if (isBeatMix) {
             await this.lockBeatPhase(mix, outgoing, incoming, latest);
@@ -580,7 +655,7 @@ export class PlaybackController {
             const inBeat = beatSeconds(mix.candidateRhythm);
             incoming.setFade(1, crossfade, { curve: 'equal-power' });
             outgoing.setFade(0, crossfade, { curve: 'equal-power' });
-            if (style === 'beat-blend') {
+            if (style === 'beat-blend' || style === 'tempo-ramp') {
               const rate = Math.max(0.05, Number(incoming.targetMotorRate || outgoing.targetMotorRate) || 1);
               const r = Math.max(0.25, Math.min(1.5, (inBeat || 0.5) / rate));
               this.bassTimer = setTimeout(() => {
@@ -596,10 +671,10 @@ export class PlaybackController {
                 incoming?.setSweep?.('off');
               }, crossfade * 500);
             }
-          } else if (style === 'echo-out' || style === 'cut') {
+          } else if (style === 'echo-out' || style === 'cut' || style === 'fill-bridge') {
             this.speakTransitionCommentary(mix);
-            incoming.setFade(1);
-            outgoing.setFade(0, crossfade);
+            incoming.setFade(1, style === 'echo-out' && endsTrack(mix?.trigger) ? Math.min(.12, crossfade) : 0);
+            outgoing.setFade(0, style === 'fill-bridge' ? 0 : crossfade);
           } else {
             incoming.setFade(1, crossfade);
             outgoing.setFade(0, crossfade);
@@ -700,6 +775,7 @@ export class PlaybackController {
     // A single playable track repeats in repeat-all, but a failed track never does.
     return repeatMode === 'all' && playable(queue[queueIndex]) && !this.failed.has(keyOf(queue[queueIndex])) ? queueIndex : -1;
   }
+  getNextDjSong = () => this.state.queue[this.nextIndex()] || null;
   preloadNext = () => {
     if (!this.active || this.loading || !this.loadedSong || this.retiring) return;
     const index = this.state.repeatMode === 'one' ? -1 : this.nextIndex();
@@ -748,16 +824,20 @@ export class PlaybackController {
       const djDue = this.djPlan
         && keyOf(this.djPlan.source) === keyOf(this.state.currentSong)
         && this.audio.currentTime >= this.djPlan.transitionAtSeconds;
-      const isSynced = Boolean(djDue && this.djPlan.beatSync);
+      if (this.djPlan?.style === 'tempo-ramp' && keyOf(this.djPlan.source) === keyOf(this.state.currentSong)) {
+        this.glideTempoRamp(this.audio.currentTime);
+      }
+      const timeInSourceSeconds = djDue && (this.djPlan.beatSync || endsTrack(this.djPlan.trigger));
       const requestedFade = djDue
-        ? Math.min(isSynced ? this.djPlan.crossfadeSeconds / Math.max(0.0625, this.audio.targetMotorRate || 1) : this.djPlan.crossfadeSeconds, remaining)
+        ? Math.min(timeInSourceSeconds ? this.djPlan.crossfadeSeconds / Math.max(0.0625, this.audio.targetMotorRate || 1) : this.djPlan.crossfadeSeconds, remaining)
         : remaining;
-      if (duration > 0 && remaining > 0 && (djDue || remaining <= Math.min(this.state.crossfadeSeconds, duration / 2))
+      if (duration > 0 && remaining > 0 && (djDue || (!this.djPlan && remaining <= Math.min(this.state.crossfadeSeconds, duration / 2)))
         && this.preloaded && this.desiredPlaying && !this.loading && !this.transitioning && !this.audio.isScratching
         && !this.audio.needleLifted && !this.audio.element?.seeking && this.state.repeatMode !== 'one'
         && this.state.sleepTimer?.mode !== 'track' && this.audio.element?.readyState >= 3 && this.standby?.element?.readyState >= 3) {
         let index = this.nextIndex();
-        if (djDue && sameSource(this.djPlan.candidate, this.preloaded)) {
+        if (djDue && sameSource(this.djPlan.candidate, this.preloaded)
+          && (!endsTrack(this.djPlan.trigger) || index < 0)) {
           const queue = insertAfter(this.state.queue, this.state.queueIndex, this.djPlan.candidate);
           const queueIndex = queue.findIndex(song => keyOf(song) === this.state.currentSongKey);
           this.update({ queue, queueIndex });
@@ -765,10 +845,14 @@ export class PlaybackController {
         }
         const song = this.state.queue[index];
         if (index >= 0 && sameSource(song, this.preloaded) && (!djDue || keyOf(song) === keyOf(this.djPlan.candidate))) {
-          this.event(djDue ? 'dj-transition' : 'playback-complete', this.state.currentSong, { expectedFullPlay: !djDue, message: djDue ? 'Adaptive DJ crossfaded before a predicted skip.' : 'Crossfaded into the next track.' });
+          const completed = !djDue || endsTrack(this.djPlan.trigger);
+          this.event(completed ? 'playback-complete' : 'dj-transition', this.state.currentSong, {
+            expectedFullPlay: completed,
+            message: completed ? 'Mixed into the next track.' : 'Adaptive DJ crossfaded before a predicted skip.',
+          });
           this.select(index, { keepAudio: true, autoLoad: false });
           this.transitioning = true;
-          this.loadAndPlay(song, { crossfade: requestedFade, ...(djDue ? { mix: this.djPlan } : (isSynced ? { mix: this.djPlan } : {})) });
+          this.loadAndPlay(song, { crossfade: requestedFade, mix: djDue ? this.djPlan : null });
         }
       }
       return;
@@ -1161,17 +1245,41 @@ export class PlaybackController {
     const currentIndex = this.state.queueIndex;
     const current = this.state.queue[currentIndex];
     if (!current || keyOf(current) !== keyOf(source)) return false;
+    const next = endsTrack(plan.trigger) && this.getNextDjSong();
+    if (next && !sameSource(next, candidate)) return false;
     const beatSync = Boolean(plan.beatSync) && hasBeatGrid(plan.sourceRhythm) && hasBeatGrid(plan.candidateRhythm);
     const style = plan.style || (beatSync ? 'beat-blend' : 'plain');
-    const isCut = style === 'cut';
-    const crossfadeSeconds = isCut
-      ? Math.max(0.05, Math.min(1, Number(plan.crossfadeSeconds) || 0.06))
-      : beatSync
-        ? Math.max(2, Math.min(40, Number(plan.crossfadeSeconds) || 4))
-        : Math.max(0.05, Math.min(7, Number(plan.crossfadeSeconds) || 4));
+    const tempos = planTempos(plan);
+    // Optional fields are bounded here so the deck can trust what it reads from the plan.
+    const deepPause = style === 'deep-pause' ? {
+      outFadeSeconds: Math.max(0, Math.min(8, Number(plan.outFadeSeconds) || 0)),
+      pauseSeconds: Math.max(0.3, Math.min(4, Number(plan.pauseSeconds) || 1)),
+      inFadeSeconds: Math.max(0, Math.min(2, Number(plan.inFadeSeconds) || 0)),
+    } : null;
+    const fillTimes = style === 'fill-bridge' && Array.isArray(plan.fill?.events) ? stepTimes(plan.fill, tempos.bpmFrom, tempos.bpmTo) : null;
+    const rampBars = style === 'tempo-ramp' ? Math.max(1, Math.min(32, Math.floor(Number(plan.rampBars)) || 4)) : null;
+    const mixBarsValue = Number(plan.mixBars);
+    const mixBars = Number.isFinite(mixBarsValue) && mixBarsValue > 0 ? Math.max(1, Math.min(16, Math.floor(mixBarsValue))) : plan.mixBars;
+    let crossfadeSeconds;
+    if (style === 'cut') {
+      crossfadeSeconds = Math.max(0.05, Math.min(1, Number(plan.crossfadeSeconds) || 0.06));
+    } else if (deepPause) {
+      crossfadeSeconds = deepPause.outFadeSeconds + deepPause.pauseSeconds + deepPause.inFadeSeconds;
+    } else if (fillTimes) {
+      crossfadeSeconds = fillTimes[fillTimes.length - 1];
+    } else if (style === 'tempo-ramp') {
+      // In A's own timeline at the ramped rate: `mixBars` bars of B, measured while A runs at bpmTo.
+      const beat = beatSeconds(plan.sourceRhythm, tempos.bpmFrom);
+      crossfadeSeconds = beat ? (Number(mixBars) || 4) * barBeatsOf(plan.candidateRhythm) * beat : 4;
+    } else if (beatSync) {
+      crossfadeSeconds = Math.max(2, Math.min(40, Number(plan.crossfadeSeconds) || 4));
+    } else {
+      crossfadeSeconds = Math.max(0.05, Math.min(endsTrack(plan.trigger) ? 12 : 7, Number(plan.crossfadeSeconds) || 4));
+    }
+    crossfadeSeconds = Math.max(0.05, Math.min(40, crossfadeSeconds));
     const transitionAtSeconds = Number(plan.transitionAtSeconds);
     if (!Number.isFinite(transitionAtSeconds) || transitionAtSeconds <= this.audio.currentTime || transitionAtSeconds > this.audio.duration - crossfadeSeconds) return false;
-    this.cancelPreload();
+    if (!sameSource(candidate, this.preloadSong)) this.cancelPreload();
     this.djPlan = {
       ...plan,
       source,
@@ -1182,11 +1290,17 @@ export class PlaybackController {
       beatSync,
       style,
       styleReason: plan.styleReason || null,
-      mixBars: plan.mixBars,
-      tempoRatio: plan.tempoRatio,
+      mixBars,
+      tempoRatio: style === 'tempo-ramp' ? 1 : plan.tempoRatio,
       tempoOctave: plan.tempoOctave,
       sourceRhythm: plan.sourceRhythm,
       candidateRhythm: plan.candidateRhythm,
+      bpmFrom: tempos.bpmFrom,
+      bpmTo: tempos.bpmTo,
+      entryAtSeconds: Number(plan.entryAtSeconds) > 0 ? Number(plan.entryAtSeconds) : null,
+      fill: fillTimes ? plan.fill : null,
+      ...(deepPause || {}),
+      ...(rampBars != null ? { rampBars } : {}),
       commentaryText: plan.commentaryText || plan.commentary || null,
     };
     this.update({ djPlan: {

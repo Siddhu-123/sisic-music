@@ -27,7 +27,7 @@ class FakeAudio {
   setRpm(value) { this.rpm = Number(value) < 40 ? 100 / 3 : 45; }
   setPitchModifier(value) { this.pitchModifier = value; this.pitchModifierCalls.push(value); this.targetMotorRate = (this.rpm / 45) * value; }
   applyPreset() {} setBandGain() {}
-  ensureContext() { return {}; }
+  ensureContext() { return { currentTime: 0, destination: {} }; }
   setFade(value, seconds, options) { this.fades.push([value, seconds, options]); return true; }
   setBassCut(db, seconds = 0) { this.bassCuts.push([db, seconds]); return true; }
   setDuck(db, seconds = 0) { this.ducks.push([db, seconds]); return true; }
@@ -318,6 +318,31 @@ test('DJ plans cancel on seek, queue edits, disable, and reject a stale source',
   assert.ok(plan()); c.reorderQueue(2, 3); assert.equal(c.state.djPlan, null); await settle();
   assert.ok(plan()); c.setDjModeEnabled(false); assert.equal(c.state.djPlan, null); await settle();
   assert.deepEqual(c.state.djHistory.candidateKeys, []);
+  assert.equal(c.preloaded.songKey, 'b');
+});
+
+test('track-end DJ mixes into the next queued song in order and logs playback-complete', async t => {
+  const { c } = fixture(t); c.setQueueAndPlay(songs); await settle(); c.setDjModeEnabled(true);
+  const events = [];
+  c.subscribe(() => { if (c.state.playbackEvent) events.push(c.state.playbackEvent.eventType); });
+  c.audio.currentTime = 10;
+  assert.equal(c.planDjTransition({ sourceSongKey: 'a', candidate: songs[1], trigger: 'track-end', transitionAtSeconds: 90, crossfadeSeconds: 4 }), true);
+  await settle();
+  c.audio.currentTime = 90; c.audio.emit('timeupdate'); await settle();
+  assert.equal(c.state.currentSongKey, 'b');
+  assert.deepEqual(c.state.queue.map(song => song.songKey), ['a', 'b', 'c', 'd']);
+  assert.equal(c.state.queueIndex, 1);
+  assert.ok(events.includes('playback-complete'));
+  assert.ok(!events.includes('dj-transition'));
+});
+
+test('track-end DJ rejects a candidate other than the next queued song', async t => {
+  const { c } = fixture(t); c.setQueueAndPlay(songs); await settle(); c.setDjModeEnabled(true);
+  c.audio.currentTime = 10;
+  assert.equal(c.planDjTransition({ sourceSongKey: 'a', candidate: songs[2], trigger: 'track-end', transitionAtSeconds: 90, crossfadeSeconds: 4 }), false);
+  assert.equal(c.state.djPlan, null);
+  assert.deepEqual(c.state.queue.map(song => song.songKey), ['a', 'b', 'c', 'd']);
+  await settle();
   assert.equal(c.preloaded.songKey, 'b');
 });
 
@@ -1337,4 +1362,147 @@ test('after syncing to another track, Play in the idle tab loads the synced trac
   await settle();
   assert.equal(tabB.audio.src, 'b');
   assert.equal(tabB.state.isPlaying, true);
+});
+
+const steady = bpm => ({ bpm, firstDownbeat: 0, barBeats: 4, gridCoverage: 0.9, downbeatAgreement: 0.8, rhythmStatus: 'ready' });
+
+test('a planned transition logs a full play and mixes into the queued next song', async t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs); await settle(); c.setDjModeEnabled(true);
+  const events = [];
+  c.subscribe(() => { if (c.state.playbackEvent) events.push(c.state.playbackEvent); });
+  c.audio.currentTime = 10;
+  assert.equal(c.planDjTransition({ sourceSongKey: 'a', candidate: songs[1], trigger: 'planned', transitionAtSeconds: 30, crossfadeSeconds: 4 }), true);
+  await settle();
+  c.audio.currentTime = 30; c.audio.emit('timeupdate'); await settle();
+  assert.equal(c.state.currentSongKey, 'b');
+  assert.deepEqual(c.state.queue.map(song => song.songKey), ['a', 'b', 'c', 'd'], 'the queued order is untouched');
+  const complete = events.find(event => event.eventType === 'playback-complete');
+  assert.ok(complete, `expected playback-complete, saw ${events.map(event => event.eventType)}`);
+  assert.equal(complete.expectedFullPlay, true);
+  assert.equal(events.some(event => event.eventType === 'dj-transition'), false);
+});
+
+test('entryAtSeconds seeks B for a cut, and offsets the grid start for a beat blend', async t => {
+  {
+    const rhythm = steady(120);
+    const { c } = fixture(t);
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([{ ...songs[0], djRhythm: rhythm }, { ...songs[1], djRhythm: rhythm }]);
+    await settle();
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    assert.equal(c.planDjTransition({ candidate: { ...songs[1], djRhythm: rhythm }, sourceSongKey: 'a', transitionAtSeconds: 20,
+      crossfadeSeconds: 0.1, style: 'cut', entryAtSeconds: 8, beatSync: true, sourceRhythm: rhythm, candidateRhythm: rhythm, tempoRatio: 1, tempoOctave: 0 }), true);
+    await settle();
+    const incoming = c.standby;
+    outgoing.currentTime = 20; outgoing.emit('timeupdate'); await settle();
+    assert.deepEqual(incoming.seeks, [8], 'the cut starts B exactly at its entry point');
+    assert.equal(c.state.currentSongKey, 'b');
+  }
+  {
+    const rhythm = steady(120);
+    const { c } = fixture(t);
+    c.setDjModeEnabled(true);
+    c.setQueueAndPlay([{ ...songs[0], djRhythm: rhythm }, { ...songs[1], djRhythm: rhythm }]);
+    await settle();
+    const outgoing = c.audio;
+    outgoing.currentTime = 10;
+    assert.equal(c.planDjTransition({ candidate: { ...songs[1], djRhythm: rhythm }, sourceSongKey: 'a', transitionAtSeconds: 20.5,
+      crossfadeSeconds: 8, style: 'beat-blend', entryAtSeconds: 8, beatSync: true, mixBars: 4, sourceRhythm: rhythm, candidateRhythm: rhythm, tempoRatio: 1, tempoOctave: 0 }), true);
+    await settle();
+    const incoming = c.standby;
+    outgoing.currentTime = 20.5; outgoing.emit('timeupdate'); await settle();
+    // B starts a whole bar or so into its own timeline, still on the phase A is at.
+    const grid = incomingStartPosition(rhythm, 20.5 + 0.06, rhythm, 0).position;
+    assert.ok(incoming.seeks.some(value => Math.abs(value - (grid + 8)) < 1e-9), `expected a seek to ${grid + 8}, got ${incoming.seeks}`);
+    assert.ok(Math.min(...incoming.seeks) >= 8, 'no correction puts B back before its entry point');
+    assert.equal(c.state.currentSongKey, 'b');
+  }
+});
+
+test('deep-pause fades A out, waits in silence, then drops B in at its entry point at full gain', async t => {
+  const sleeps = [];
+  const { c } = fixture(t, { sleep: async ms => { sleeps.push(ms); } });
+  c.setDjModeEnabled(true);
+  c.setQueueAndPlay(songs); await settle();
+  const outgoing = c.audio;
+  outgoing.currentTime = 10;
+  assert.equal(c.planDjTransition({ candidate: songs[1], sourceSongKey: 'a', transitionAtSeconds: 20, style: 'deep-pause',
+    outFadeSeconds: 1.5, pauseSeconds: 0.8, entryAtSeconds: 12 }), true);
+  await settle();
+  const incoming = c.standby;
+  outgoing.currentTime = 20; outgoing.emit('timeupdate'); await settle();
+  assert.deepEqual(outgoing.fades.at(-1).slice(0, 2), [0, 1.5], 'A fades to silence over outFadeSeconds');
+  assert.equal(outgoing.paused, true, 'A is stopped once it is silent');
+  assert.deepEqual(incoming.seeks, [12], 'B starts at entryAtSeconds');
+  assert.ok(sleeps.includes(2300), `waited outFadeSeconds + pauseSeconds, sleeps: ${sleeps}`);
+  assert.deepEqual(incoming.fades.at(-1).slice(0, 2), [1, 0], 'B arrives at full gain');
+  assert.equal(incoming.paused, false);
+  assert.equal(c.audio, incoming);
+  assert.equal(c.state.currentSongKey, 'b');
+});
+
+test('tempo-ramp glides A to the next tempo then blends B in at its native tempo', async t => {
+  const outRhythm = steady(120);
+  const inRhythm = steady(132);
+  const { c } = fixture(t);
+  c.setDjModeEnabled(true);
+  c.setQueueAndPlay([{ ...songs[0], djRhythm: outRhythm }, { ...songs[1], djRhythm: inRhythm }]);
+  await settle();
+  const outgoing = c.audio;
+  outgoing.currentTime = 10;
+  assert.equal(c.planDjTransition({ candidate: { ...songs[1], djRhythm: inRhythm }, sourceSongKey: 'a', style: 'tempo-ramp',
+    beatSync: true, transitionAtSeconds: 40, mixBars: 4, rampBars: 4, bpmFrom: 120, bpmTo: 132,
+    sourceRhythm: outRhythm, candidateRhythm: inRhythm, tempoOctave: 0 }), true);
+  await settle();
+
+  outgoing.currentTime = 20; outgoing.emit('timeupdate');
+  assert.equal(outgoing.pitchModifier, 1, 'A is untouched before the ramp window');
+  outgoing.currentTime = 36; outgoing.emit('timeupdate');
+  assert.ok(Math.abs(outgoing.pitchModifier - 1.05) < 1e-9, `halfway through a 10 % ramp, got ${outgoing.pitchModifier}`);
+
+  const incoming = c.standby;
+  outgoing.currentTime = 40; outgoing.emit('timeupdate'); await settle();
+  assert.ok(Math.abs(outgoing.pitchModifier - 1.1) < 1e-9, `A reached B's tempo, got ${outgoing.pitchModifier}`);
+  assert.equal(incoming.pitchModifier, 1, 'B plays at its own tempo, not a stretched one');
+  const wallFade = 8 / (132 / 120);
+  assert.ok(incoming.fades.some(([value, seconds, options]) => value === 1 && Math.abs(seconds - wallFade) < 1e-6 && options?.curve === 'equal-power'),
+    `expected a ${wallFade}s equal-power fade-in, got ${JSON.stringify(incoming.fades)}`);
+  c.finishFade();
+  assert.equal(c.audio.pitchModifier, 1, 'the handoff leaves B at the listener\'s pitch setting');
+});
+
+test('fill-bridge cuts A on an echo tail, plays the fill, and drops B in on its closing crash', async t => {
+  const scheduled = [];
+  const sleeps = [];
+  const { c } = fixture(t, {
+    sleep: async ms => { sleeps.push(ms); },
+    fillScheduler: (ctx, destination, startTime, fill, options) => {
+      scheduled.push({ ctx, destination, startTime, fill, options });
+      return { endTime: startTime + 2, downbeatTime: startTime + 1 };
+    },
+  });
+  c.setDjModeEnabled(true);
+  c.setQueueAndPlay(songs); await settle();
+  const outgoing = c.audio;
+  outgoing.currentTime = 10;
+  const fill = { bars: 1, stepsPerBar: 16, events: [{ step: 0, cls: 'kick', vel: 1 }, { step: 16, cls: 'crash', vel: 1 }] };
+  assert.equal(c.planDjTransition({ candidate: songs[1], sourceSongKey: 'a', style: 'fill-bridge', transitionAtSeconds: 20,
+    entryAtSeconds: 6, fill, bpmFrom: 120, bpmTo: 140 }), true);
+  await settle();
+  const incoming = c.standby;
+  outgoing.currentTime = 20; outgoing.emit('timeupdate'); await settle();
+
+  assert.equal(scheduled.length, 1, 'the fill was handed to the synth');
+  assert.deepEqual(scheduled[0].fill, fill);
+  assert.equal(scheduled[0].options.bpmFrom, 120);
+  assert.equal(scheduled[0].options.bpmTo, 140);
+  assert.deepEqual(outgoing.echos.at(-1).slice(0, 2), [1, 0.5], 'A leaves with a one-beat echo tail');
+  assert.equal(outgoing.paused, true, 'A is cut on the downbeat');
+  assert.deepEqual(incoming.seeks, [6], 'B enters at entryAtSeconds');
+  assert.ok(sleeps.some(ms => ms > 900 && ms < 1200), `waited for the closing crash, sleeps: ${sleeps}`);
+  assert.equal(incoming.paused, false);
+  assert.equal(c.audio, incoming);
+  assert.equal(c.state.currentSongKey, 'b');
 });
