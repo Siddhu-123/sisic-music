@@ -296,6 +296,17 @@ function normalizeDuplicateEntry(songInput = {}, extra = {}) {
   };
 }
 
+/** Option H keeps Google tokens out of browser storage entirely. */
+function canPersistAccessToken() {
+  return !isSameOriginAuthAvailable();
+}
+
+function clearSessionAccessToken() {
+  safeSessionRemove(TOKEN_STORAGE_KEY);
+  safeSessionRemove(EXPIRY_STORAGE_KEY);
+  safeSessionRemove(TOKEN_VERSION_STORAGE_KEY);
+}
+
 export class GoogleDriveService {
   constructor() {
     this.tokenClient = null;
@@ -306,10 +317,11 @@ export class GoogleDriveService {
     safeStorageRemove(TOKEN_VERSION_STORAGE_KEY);
     safeStorageRemove(REFRESH_TOKEN_STORAGE_KEY);
 
-    // Active session tokens are stored in sessionStorage so page refreshes
-    // seamlessly preserve the authenticated session without asking the user
-    // to sign in on every reload.
-    const storedToken = safeSessionGet(TOKEN_STORAGE_KEY);
+    // GIS / cross-origin worker mode keeps the access token in sessionStorage so a reload does not
+    // ask to sign in again. Same-origin (Option H) mode never stores it: the HttpOnly session
+    // cookie mints a fresh token through /api/auth/refresh after each reload.
+    if (!canPersistAccessToken()) clearSessionAccessToken();
+    const storedToken = canPersistAccessToken() ? safeSessionGet(TOKEN_STORAGE_KEY) : null;
     const storedExpiry = Number(safeSessionGet(EXPIRY_STORAGE_KEY)) || 0;
     if (storedToken && Date.now() < storedExpiry) {
       this.accessToken = storedToken;
@@ -356,13 +368,13 @@ export class GoogleDriveService {
     if (token && expiry) {
       this.hasAuthorizedSession = true;
       safeStorageSet(AUTH_HISTORY_STORAGE_KEY, 'true');
+    }
+    if (token && expiry && canPersistAccessToken()) {
       safeSessionSet(TOKEN_STORAGE_KEY, token);
       safeSessionSet(EXPIRY_STORAGE_KEY, String(expiry));
       safeSessionSet(TOKEN_VERSION_STORAGE_KEY, this.tokenVersion);
     } else {
-      safeSessionRemove(TOKEN_STORAGE_KEY);
-      safeSessionRemove(EXPIRY_STORAGE_KEY);
-      safeSessionRemove(TOKEN_VERSION_STORAGE_KEY);
+      clearSessionAccessToken();
     }
     if (token) {
       this.syncTokenToServiceWorker();

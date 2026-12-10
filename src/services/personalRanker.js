@@ -169,8 +169,20 @@ export function buildRankerPairsFromEvents(songs = [], sortedEvents = [], {
 
     if (posInSession.length > 0 && priorEvents.length > 0) {
       const steer = createSessionSteer();
+      const profileSpace = profile?.spaceMeta?.vectorType;
+      const profileDims = profile?.spaceMeta?.dimensions;
+      const profileModel = profile?.spaceMeta?.model;
       for (const pe of priorEvents.slice(-10)) {
-        const vec = gemmaVectors?.get?.(pe.songKey)?.vector || songByKey.get(pe.songKey)?.vector;
+        let vec = null;
+        if (profileSpace === 'gemma') {
+          const g = gemmaVectors?.get?.(pe.songKey);
+          if (g?.vector?.length === profileDims && (!profileModel || !g.embeddingModel || g.embeddingModel === profileModel)) {
+            vec = g.vector;
+          }
+        } else {
+          const sVec = songByKey.get(pe.songKey)?.vector;
+          if (sVec && (!profileDims || sVec.length === profileDims)) vec = sVec;
+        }
         const w = outcomeWeight(pe);
         if (vec && w) steer.observe(vec, w);
       }
@@ -331,8 +343,20 @@ function evaluateHoldoutMetrics({
       const contextEntry = activeTimeBucket ? profile?.contextVectors?.[activeTimeBucket] : null;
       const contextBlendWeight = contextEntry?.vector ? (contextEntry.sessions / (contextEntry.sessions + 5)) : 0;
       const steer = createSessionSteer();
+      const profileSpace = profile?.spaceMeta?.vectorType;
+      const profileDims = profile?.spaceMeta?.dimensions;
+      const profileModel = profile?.spaceMeta?.model;
       for (const pe of history.slice(-10)) {
-        const vec = gemmaVectors?.get?.(pe.songKey)?.vector || songByKey.get(pe.songKey)?.vector;
+        let vec = null;
+        if (profileSpace === 'gemma') {
+          const g = gemmaVectors?.get?.(pe.songKey);
+          if (g?.vector?.length === profileDims && (!profileModel || !g.embeddingModel || g.embeddingModel === profileModel)) {
+            vec = g.vector;
+          }
+        } else {
+          const sVec = songByKey.get(pe.songKey)?.vector;
+          if (sVec && (!profileDims || sVec.length === profileDims)) vec = sVec;
+        }
         const w = outcomeWeight(pe);
         if (vec && w) steer.observe(vec, w);
       }
@@ -399,7 +423,8 @@ function evaluateHoldoutMetrics({
   // Evaluate skip predictor strictly on held-out events with affinities computed on trainEvents only.
   const trainAffinities = computeAffinities(trainEvents, { now: new Date(eventTimestamp(evalEvents[0]) || Date.now()) });
   const transStats = pairTransitionStats(trainEvents);
-  const vectorOf = key => gemmaVectors?.get?.(key)?.vector || songByKey.get(key)?.vector || null;
+  const hasGemma = gemmaVectors instanceof Map && gemmaVectors.size > 0;
+  const vectorOf = key => (hasGemma ? (gemmaVectors.get(key)?.vector || null) : (songByKey.get(key)?.vector || null));
   let lastStartKey = null;
   const evalRowsInput = evalEvents.map(ev => {
     const penalty = lastStartKey && ev.songKey && lastStartKey !== ev.songKey
@@ -491,9 +516,13 @@ export function fitAndEvaluatePersonalRanker({
   });
 
   if (!songs.length || !evalEvents.length) {
+    const hasG = gemmaVectors instanceof Map && gemmaVectors.size > 0;
+    const firstG = hasG ? gemmaVectors.values().next().value : null;
     return {
       version: 1,
       eventCount: playbackEvents.length,
+      vectorModel: hasG ? (firstG?.embeddingModel || 'embeddinggemma-2') : 'metadata',
+      vectorDimensions: hasG ? (Number(firstG?.dimensions || firstG?.vector?.length) || 0) : (Number(songs[0]?.dimensions || songs[0]?.vector?.length) || 64),
       rankerEnabled: false,
       skipEnabled: false,
       rankerWeights: [...CONTEXTUAL_PRIOR_WEIGHTS],
@@ -511,9 +540,13 @@ export function fitAndEvaluatePersonalRanker({
   });
 
   if (trainPairs.length < minTrainPairs) {
+    const hasG = gemmaVectors instanceof Map && gemmaVectors.size > 0;
+    const firstG = hasG ? gemmaVectors.values().next().value : null;
     return {
       version: 1,
       eventCount: playbackEvents.length,
+      vectorModel: hasG ? (firstG?.embeddingModel || 'embeddinggemma-2') : 'metadata',
+      vectorDimensions: hasG ? (Number(firstG?.dimensions || firstG?.vector?.length) || 0) : (Number(songs[0]?.dimensions || songs[0]?.vector?.length) || 64),
       rankerEnabled: false,
       skipEnabled: false,
       rankerWeights: [...CONTEXTUAL_PRIOR_WEIGHTS],
@@ -534,7 +567,13 @@ export function fitAndEvaluatePersonalRanker({
   const trainAffinities = computeAffinities(trainEvents, { now: new Date(now), halfLifeDays });
   const trainTransStats = pairTransitionStats(trainEvents);
   const songByKey = new Map(songs.map(s => [s?.songKey || getSongKey(s), s]).filter(([k]) => Boolean(k)));
-  const vectorOf = key => gemmaVectors?.get?.(key)?.vector || songByKey.get(key)?.vector || null;
+  const hasGemma = gemmaVectors instanceof Map && gemmaVectors.size > 0;
+  const firstGemmaRow = hasGemma ? gemmaVectors.values().next().value : null;
+  const activeVectorModel = hasGemma ? (firstGemmaRow?.embeddingModel || 'embeddinggemma-2') : 'metadata';
+  const activeVectorDimensions = hasGemma
+    ? (Number(firstGemmaRow?.dimensions || firstGemmaRow?.vector?.length) || 0)
+    : (Number(songs[0]?.dimensions || songs[0]?.vector?.length) || 64);
+  const vectorOf = key => (hasGemma ? (gemmaVectors.get(key)?.vector || null) : (songByKey.get(key)?.vector || null));
   let prevStart = null;
   const enrichedTrainSkipEvents = trainEvents.map(ev => {
     const tp = prevStart && ev.songKey && prevStart !== ev.songKey ? transitionPenalty(trainTransStats, prevStart, ev.songKey) : 0;
@@ -728,6 +767,8 @@ export function fitAndEvaluatePersonalRanker({
     version: 1,
     updatedAt: new Date(now).toISOString(),
     eventCount: playbackEvents.length,
+    vectorModel: activeVectorModel,
+    vectorDimensions: activeVectorDimensions,
     rankerEnabled: Boolean(rankerImproved),
     skipEnabled: Boolean(skipImproved),
     collabEnabled,
@@ -817,7 +858,17 @@ export async function refreshPersonalRanker({
   force = false,
 } = {}) {
   const cached = await loadPersonalRankerState();
-  if (!force && cached && cached.eventCount === playbackEvents.length && songs.length > 0) {
+  const hasGemma = gemmaVectors instanceof Map && gemmaVectors.size > 0;
+  const firstGemmaRow = hasGemma ? gemmaVectors.values().next().value : null;
+  const expectedModel = hasGemma ? (firstGemmaRow?.embeddingModel || 'embeddinggemma-2') : 'metadata';
+  const expectedDims = hasGemma
+    ? (Number(firstGemmaRow?.dimensions || firstGemmaRow?.vector?.length) || 0)
+    : (Number(songs[0]?.dimensions || songs[0]?.vector?.length) || 64);
+  // A cache saved before model/dims were recorded was trained in an unknown vector space:
+  // treat it as stale and retrain once instead of scoring 256D vectors with 128D weights.
+  const spaceMatches = cached?.vectorModel === expectedModel
+    && Number(cached?.vectorDimensions) === expectedDims;
+  if (!force && cached && cached.eventCount === playbackEvents.length && songs.length > 0 && spaceMatches) {
     applyPersonalRankerState(cached);
     return cached;
   }

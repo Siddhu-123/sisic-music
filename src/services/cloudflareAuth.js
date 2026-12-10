@@ -89,7 +89,8 @@ export function getStoredRefreshToken() {
       clearPersistentRefreshToken();
       return sessionStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
     }
-    return typeof localStorage !== 'undefined' ? localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY) : null;
+    // No sessionStorage: stay memory-only. Never fall back to localStorage, which outlives the tab.
+    return null;
   } catch {
     return null;
   }
@@ -107,13 +108,8 @@ export function setStoredRefreshToken(token) {
       }
       return;
     }
-    if (typeof localStorage !== 'undefined') {
-      if (token) {
-        localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, token);
-      } else {
-        localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-      }
-    }
+    // No sessionStorage: the token stays in memory only (volatileRefreshToken above).
+    clearPersistentRefreshToken();
   } catch (err) {
     console.warn('Failed to persist refresh token in storage:', err);
   }
@@ -158,9 +154,9 @@ export async function exchangeCodeWithWorker(code, redirectUri = 'postmessage', 
   }
 
   clearPersistentRefreshToken();
-  if (data.refresh_token) {
-    volatileRefreshToken = String(data.refresh_token);
-  }
+  // Option H keeps the refresh token sealed server-side; never hold one in the page.
+  if (sameOrigin) volatileRefreshToken = null;
+  else if (data.refresh_token) volatileRefreshToken = String(data.refresh_token);
 
   return data;
 }
@@ -169,10 +165,12 @@ export async function exchangeCodeWithWorker(code, redirectUri = 'postmessage', 
  * Silently refresh the access token using the same-origin HttpOnly session cookie (Option H)
  * or legacy volatile refresh token when pointing at a standalone auth worker.
  */
-export async function refreshAccessTokenWithWorker(refreshToken = getStoredRefreshToken(), { fetchImpl = fetch } = {}) {
+export async function refreshAccessTokenWithWorker(storedRefreshToken = getStoredRefreshToken(), { fetchImpl = fetch } = {}) {
   const baseUrl = getAuthApiBaseUrl();
   if (!baseUrl) throw new Error('Cloudflare Auth Worker URL is not configured.');
   const sameOrigin = isSameOriginAuthAvailable();
+  // Same-origin: the HttpOnly cookie identifies the vault row, so no token leaves the page.
+  const refreshToken = sameOrigin ? '' : storedRefreshToken;
   if (!refreshToken && !sameOrigin) throw new Error('No refresh token available.');
 
   const res = await fetchImpl(`${baseUrl}/refresh`, {
@@ -199,9 +197,9 @@ export async function refreshAccessTokenWithWorker(refreshToken = getStoredRefre
   }
 
   clearPersistentRefreshToken();
-  if (data.refresh_token) {
-    volatileRefreshToken = String(data.refresh_token);
-  }
+  // Option H keeps the refresh token sealed server-side; never hold one in the page.
+  if (sameOrigin) volatileRefreshToken = null;
+  else if (data.refresh_token) volatileRefreshToken = String(data.refresh_token);
 
   return data;
 }

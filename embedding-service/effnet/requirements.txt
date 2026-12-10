@@ -1,0 +1,4 @@
+# Discogs-EffNet song embeddings (Mac). Python 3.12; e.g. `uv venv --python 3.12 .venv-effnet && uv pip install --python .venv-effnet/bin/python -r requirements.txt`
+numpy==2.5.5
+onnxruntime==1.32.0
+essentia==2.1b6.dev1389

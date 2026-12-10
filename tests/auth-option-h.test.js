@@ -72,6 +72,12 @@ test('sanitizeReturnTo blocks open redirects', () => {
   assert.equal(sanitizeReturnTo('//evil.example/steal'), '/');
   assert.equal(sanitizeReturnTo('https://evil.example'), '/');
   assert.equal(sanitizeReturnTo('/\\evil.example'), '/');
+  // Browsers strip tab/newline while parsing, turning these into protocol-relative URLs.
+  assert.equal(sanitizeReturnTo('/\t/evil.example'), '/');
+  assert.equal(sanitizeReturnTo('/\n/evil.example'), '/');
+  assert.equal(sanitizeReturnTo('/\r\n/evil.example'), '/');
+  assert.equal(sanitizeReturnTo('/%2F%2Fevil.example'), '/%2F%2Fevil.example');
+  assert.equal(sanitizeReturnTo('/#/x'), '/#/x');
 });
 
 test('Option H full PKCE login -> callback -> D1 sealed vault -> refresh -> rotation -> logout replay rejection', async () => {

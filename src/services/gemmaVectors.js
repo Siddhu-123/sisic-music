@@ -7,6 +7,9 @@ export const GEMMA2_DIMENSIONS = 256;
 export const RECS_V3_MODEL = 'sisic-recs-v3/softwhiten-128d-int8';
 export const RECS_V3_DIMENSIONS = 128;
 export const RECS_V3_BOUNDARY_DIMENSIONS = 64;
+export const RECS_V4_MODEL = 'sisic-recs-v4/fusion-wh128-effnet128-int8';
+export const RECS_V4_DIMENSIONS = 256;
+export const RECS_V4_BOUNDARY_DIMENSIONS = 64;
 const BOUNDARY_DIMENSIONS = 128;
 const CURSOR_KEY = `gemmaVectorsCursor:${GEMMA2_MODEL}`;
 
@@ -45,6 +48,8 @@ export function decodeInt8Base64Unit(b64, scale = 1, expectedDims = null) {
 }
 
 export async function loadPreferredSongVectors() {
+  const v4Rows = await getSongVectors(RECS_V4_MODEL);
+  if (v4Rows.length > 0) return { model: RECS_V4_MODEL, rows: v4Rows };
   const v3Rows = await getSongVectors(RECS_V3_MODEL);
   if (v3Rows.length > 0) return { model: RECS_V3_MODEL, rows: v3Rows };
   const legacyRows = await getSongVectors(GEMMA2_MODEL);
@@ -187,15 +192,18 @@ export function matchExportToLibrary(records = [], librarySongs = []) {
 export async function importGemmaVectors(payload, librarySongs = []) {
   const isLegacy = payload?.model === GEMMA2_MODEL && payload?.dimensions === GEMMA2_DIMENSIONS;
   const isV3 = payload?.model === RECS_V3_MODEL && payload?.dimensions === RECS_V3_DIMENSIONS;
-  if (!payload || (!isLegacy && !isV3) || !Array.isArray(payload.songs)) {
+  const isV4 = payload?.model === RECS_V4_MODEL && payload?.dimensions === RECS_V4_DIMENSIONS;
+  const isRecsPack = isV3 || isV4;
+  if (!payload || (!isLegacy && !isRecsPack) || !Array.isArray(payload.songs)) {
     return { imported: 0, unmatched: 0, skipped: Array.isArray(payload?.songs) ? payload.songs.length : 0 };
   }
   const targetModel = payload.model;
   const targetDims = payload.dimensions;
-  const targetBoundaryDims = isV3
-    ? (Number(payload.boundaryDimensions) || RECS_V3_BOUNDARY_DIMENSIONS)
+  const defaultPackBoundaryDims = isV4 ? RECS_V4_BOUNDARY_DIMENSIONS : RECS_V3_BOUNDARY_DIMENSIONS;
+  const targetBoundaryDims = isRecsPack
+    ? (Number(payload.boundaryDimensions) || defaultPackBoundaryDims)
     : BOUNDARY_DIMENSIONS;
-  const tagDims = isV3 ? (Number(payload.tagDimensions) || 0) : 0;
+  const tagDims = isRecsPack ? (Number(payload.tagDimensions) || 0) : 0;
 
   const { matches, unmatched } = matchExportToLibrary(payload.songs, librarySongs);
   let skipped = 0;
@@ -218,7 +226,7 @@ export async function importGemmaVectors(payload, librarySongs = []) {
     };
     const startVector = resolveBoundary(record.startVector, record.startI8, record.startScale);
     const endVector = resolveBoundary(record.endVector, record.endI8, record.endScale);
-    const tagVector = isV3 && tagDims > 0
+    const tagVector = isRecsPack && tagDims > 0
       ? (record.tagI8
         ? decodeInt8Base64Unit(record.tagI8, record.tagScale, tagDims)
         : (Array.isArray(record.tagVector) ? normalizeVector(record.tagVector, tagDims) : null))
@@ -252,7 +260,7 @@ export async function importGemmaVectors(payload, librarySongs = []) {
   }
   // One bulkPut per 500 rows instead of a transaction per song (a full export is ~5,000 rows).
   const imported = await saveSongVectors(rows);
-  if (isV3 && Array.isArray(payload.clusterCentroids) && db?.metadata) {
+  if (isRecsPack && Array.isArray(payload.clusterCentroids) && db?.metadata) {
     const centroids = payload.clusterCentroids
       .map(c => decodeInt8Base64Unit(c?.vectorI8, c?.vectorScale, targetDims))
       .filter(Boolean);
@@ -349,9 +357,13 @@ export async function queryTextVector({ baseUrl, token, text, fetchImpl = fetch 
 }
 
 export function gemmaNeighbors(seedKey, rows, k = 12, { fullScanBelow = DEFAULT_FULL_SCAN_THRESHOLD, stage1Limit = 3000 } = {}) {
-  const seed = rows.find(row => row.songKey === seedKey && (row.embeddingModel === RECS_V3_MODEL || row.embeddingModel === GEMMA2_MODEL));
+  const seed = rows.find(row => row.songKey === seedKey && (row.embeddingModel === RECS_V4_MODEL || row.embeddingModel === RECS_V3_MODEL || row.embeddingModel === GEMMA2_MODEL));
   const seedModel = seed?.embeddingModel || GEMMA2_MODEL;
-  const dims = seed?.dimensions || seed?.vector?.length || (seedModel === RECS_V3_MODEL ? RECS_V3_DIMENSIONS : GEMMA2_DIMENSIONS);
+  const dims = seed?.dimensions || seed?.vector?.length || (
+    seedModel === RECS_V4_MODEL
+      ? RECS_V4_DIMENSIONS
+      : (seedModel === RECS_V3_MODEL ? RECS_V3_DIMENSIONS : GEMMA2_DIMENSIONS)
+  );
   const vector = seed && normalizeVector(seed.vector, dims);
   if (!vector) return [];
 

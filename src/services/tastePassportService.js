@@ -408,10 +408,24 @@ function makeDescriptorScorer(descriptors) {
   };
 }
 
-function audioVectorFor(song, space) {
+function audioVectorFor(song, space, gemmaVectors) {
   const meta = resolveEmbeddingMetadata(song);
-  if (!meta || !areVectorSpacesCompatible(space, meta)) return null;
-  return validateAndNormalizeVector(meta.vector, space.dimensions);
+  if (meta && areVectorSpacesCompatible(space, meta)) {
+    return validateAndNormalizeVector(meta.vector, space.dimensions);
+  }
+  const key = song?.songKey || getSongKey(song);
+  const gemma = key && gemmaVectors?.get?.(key);
+  if (gemma?.vector) {
+    const gemmaMeta = {
+      vectorType: 'learned-audio',
+      model: gemma.embeddingModel || 'embeddinggemma-2',
+      dimensions: gemma.dimensions || gemma.vector.length,
+    };
+    if (areVectorSpacesCompatible(space, gemmaMeta)) {
+      return validateAndNormalizeVector(gemma.vector, space.dimensions);
+    }
+  }
+  return null;
 }
 
 /**
@@ -448,10 +462,10 @@ function interleaveByInterest(groups, weights, limit, allowArtist, onPick) {
  * this order: a shared learned-audio space, the shared metadata space, then the
  * anchor tracks that exist in this library, then descriptors alone.
  */
-export function scoreLibraryWithPassport(passport, songs = [], { limit = 50, excludeSongKeys = [] } = {}) {
+export function scoreLibraryWithPassport(passport, songs = [], { limit = 50, excludeSongKeys = [], gemmaVectors = null } = {}) {
   if (!passport || !songs.length) return { mode: 'none', explanation: 'Nothing to rank.', songs: [] };
   const excluded = new Set(excludeSongKeys);
-  const local = chooseGalaxySpace(songs);
+  const local = chooseGalaxySpace(songs, { gemmaVectors });
   const audioSpace = local.audio && passport.spaces.find(space => space.vectorType === 'learned-audio'
     && space.model === local.audio.model && space.dimensions === local.audio.dimensions);
   const metadataSpace = passport.spaces.find(space => space.vectorType === 'metadata'
@@ -479,7 +493,7 @@ export function scoreLibraryWithPassport(passport, songs = [], { limit = 50, exc
   if (audioSpace) {
     mode = 'audio-space';
     explanation = `Matched by sound using ${audioSpace.model}.`;
-    fromSpace(audioSpace, song => audioVectorFor(song, audioSpace));
+    fromSpace(audioSpace, song => audioVectorFor(song, audioSpace, gemmaVectors));
   } else if (metadataSpace) {
     mode = 'metadata-space';
     explanation = 'Matched by title, artist and mood tags.';

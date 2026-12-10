@@ -14,7 +14,9 @@ import { clearAgentTestSession, isAgentTestSessionActive } from '../services/age
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || '';
 export const SPOTIFY_JSON_FILE_ID = import.meta.env.VITE_SPOTIFY_JSON_FILE_ID?.trim() || '';
 export const DRIVE_FOLDER_ID = import.meta.env.VITE_DRIVE_FOLDER_ID?.trim() || '';
-const AGENT_TEST_TOKEN = import.meta.env.VITE_AGENT_TEST_TOKEN?.trim() || '';
+// Dev server only: Vite folds import.meta.env.DEV to false in production builds, so the token
+// string is dropped from the bundle and ?test-token= can never bypass the login gate there.
+const AGENT_TEST_TOKEN = import.meta.env.DEV ? (import.meta.env.VITE_AGENT_TEST_TOKEN?.trim() || '') : '';
 const RECONNECT_MESSAGE = 'Drive connection paused. Reconnect to continue syncing and streaming.';
 const TEST_SESSION_MESSAGE = 'Agent test session active (Drive not connected).';
 const DEV_UI_PREVIEW = import.meta.env.DEV && new URLSearchParams(window.location.search).has('ui-preview');
@@ -160,6 +162,10 @@ export function useAuth() {
       try {
         if (!isSameOriginAuthAvailable()) {
           if (await restoreSessionFromBackend()) return;
+        } else {
+          // Option H signs in with a top-level redirect and restores through the session cookie
+          // (above). A GIS popup token here would race it and never be backed by the vault.
+          return;
         }
 
         if (!CLIENT_ID) return;

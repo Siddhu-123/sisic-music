@@ -1,5 +1,5 @@
 import { bulkSeedSnapshotToDb, db } from '../db.js';
-import { importGemmaVectors, RECS_V3_MODEL } from './gemmaVectors.js';
+import { importGemmaVectors, RECS_V3_MODEL, RECS_V4_MODEL } from './gemmaVectors.js';
 import { EXTERNAL_HISTORY_STORAGE_KEY, saveExternalHistoryPack } from './personalRanker.js';
 import { asSongRecord } from '../songIdentity.js';
 
@@ -7,7 +7,7 @@ let pendingHydration = null;
 
 /**
  * Hydrates IndexedDB from local `mac-app/.cache` files when running under `vite dev`
- * with an empty local database (or missing v3 128D vectors / incomplete song cache)
+ * with an empty local database (or missing v4/v3 pack vectors / incomplete song cache)
  * so local review uses real data.
  */
 export async function hydrateFromDevCache({ force = false, fetchImpl = fetch } = {}) {
@@ -18,15 +18,17 @@ export async function hydrateFromDevCache({ force = false, fetchImpl = fetch } =
 
   pendingHydration = (async () => {
     try {
-      const [existingCount, existingVecCount, existingV3Count, existingEventCount, existingExtMeta] = await Promise.all([
+      const [existingCount, existingVecCount, existingV4Count, existingV3Count, existingEventCount, existingExtMeta] = await Promise.all([
         db.songs.count(),
         db.songVectors.count(),
+        db.songVectors.where('embeddingModel').equals(RECS_V4_MODEL).count(),
         db.songVectors.where('embeddingModel').equals(RECS_V3_MODEL).count(),
         db.playbackEvents.count(),
         db.metadata.get(EXTERNAL_HISTORY_STORAGE_KEY),
       ]);
+      const existingPackVecCount = existingV4Count > 0 ? existingV4Count : existingV3Count;
       const hasExternalHistory = Boolean(existingExtMeta?.value?.events?.length);
-      if (existingCount >= 4000 && existingV3Count >= 3900 && existingEventCount > 0 && hasExternalHistory && !force) {
+      if (existingCount >= 4000 && existingPackVecCount >= 3900 && existingEventCount > 0 && hasExternalHistory && !force) {
         return { hydrated: false, songCount: existingCount, vectorCount: existingVecCount, eventCount: existingEventCount };
       }
 
@@ -69,7 +71,9 @@ export async function hydrateFromDevCache({ force = false, fetchImpl = fetch } =
       }
 
       let importedVectors = existingVecCount;
-      if ((existingV3Count < 3900 || force) && snapshot.vectorsPayload) {
+      const payloadModel = snapshot.vectorsPayload?.model;
+      const targetModelCount = payloadModel === RECS_V4_MODEL ? existingV4Count : existingPackVecCount;
+      if ((targetModelCount < 3900 || force) && snapshot.vectorsPayload) {
         const vecRes = await importGemmaVectors(snapshot.vectorsPayload, normalizedSongs);
         importedVectors = vecRes?.imported || 0;
       }

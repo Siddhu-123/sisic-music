@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.jsx';
 import { getDriveAppBaseUrl, getDriveStreamWorkerUrl } from './services/driveStream.js';
+import { isFramed } from './services/frameGuard.js';
 
 (() => {
   try {
@@ -56,10 +57,22 @@ class RootErrorBoundary extends Component {
   }
 }
 
+const framedInProduction = !import.meta.env.DEV && isFramed();
+
 createRoot(document.getElementById('root')).render(
-  <StrictMode>
-    <RootErrorBoundary>
-      <App />
-    </RootErrorBoundary>
-  </StrictMode>,
+  framedInProduction ? (
+    <main className="root-error" role="alert">
+      <h1>Sisic Music can't run inside another page</h1>
+      <p>For your account's safety, open it in its own tab.</p>
+      <a className="root-error__reload" href={window.location.href} target="_blank" rel="noopener noreferrer">
+        Open Sisic Music
+      </a>
+    </main>
+  ) : (
+    <StrictMode>
+      <RootErrorBoundary>
+        <App />
+      </RootErrorBoundary>
+    </StrictMode>
+  ),
 );

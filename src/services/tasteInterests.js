@@ -136,12 +136,16 @@ export function buildInterests(items = [], {
   gemmaVectors,
 } = {}) {
   const valid = [];
+  let expectedDims = 0;
   items.forEach((item, index) => {
     const gemmaVector = gemmaVectors?.get?.(item?.songKey)?.vector;
     // When a Gemma map is supplied it is authoritative; never mix it with a fallback space.
     const vector = unit(gemmaVectors ? gemmaVector : item?.vector);
     const weight = Number(item?.weight);
-    if (vector && weight > 0 && Number.isFinite(weight)) valid.push({ vector, weight, index });
+    if (vector && weight > 0 && Number.isFinite(weight)) {
+      if (!expectedDims) expectedDims = vector.length;
+      if (vector.length === expectedDims) valid.push({ vector, weight, index });
+    }
   });
   if (!valid.length) return [];
 

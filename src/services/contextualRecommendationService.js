@@ -283,9 +283,12 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
   const sessions = sessionizePlaybackEvents(playbackEvents, options);
   const songByKey = new Map(songs.map(song => [song.songKey || getSongKey(song), song]));
 
-  const targetSpace = options.targetSpace || 'metadata';
-  const targetModel = options.targetModel || null;
-  const targetDimensions = Number(options.targetDimensions) || EMBEDDING_DIMENSIONS;
+  const hasGemma = options.gemmaVectors instanceof Map && options.gemmaVectors.size > 0;
+  const firstGemmaRow = hasGemma ? options.gemmaVectors.values().next().value : null;
+  const gemmaDims = Number(firstGemmaRow?.dimensions || firstGemmaRow?.vector?.length) || 0;
+  const targetSpace = options.targetSpace || (hasGemma && gemmaDims > 0 ? 'gemma' : 'metadata');
+  const targetModel = options.targetModel || (targetSpace === 'gemma' ? (firstGemmaRow?.embeddingModel || GEMMA2_MODEL) : null);
+  const targetDimensions = Number(options.targetDimensions) || (targetSpace === 'gemma' && gemmaDims > 0 ? gemmaDims : EMBEDDING_DIMENSIONS);
 
   const spaceMeta = {
     vectorType: targetSpace,
@@ -318,7 +321,11 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
   function getCompatibleVector(song) {
     if (!song) return null;
     const gemma = options.gemmaVectors?.get?.(song.songKey || getSongKey(song));
-    if (targetSpace === 'gemma') return gemma?.vector ? validateAndNormalizeVector(gemma.vector, gemma.vector.length) : null;
+    if (targetSpace === 'gemma') {
+      if (!gemma?.vector) return null;
+      if (targetModel && gemma.embeddingModel && gemma.embeddingModel !== targetModel) return null;
+      return validateAndNormalizeVector(gemma.vector, targetDimensions);
+    }
     // Metadata space always goes through the versioned helper so stale v1 vectors never mix in.
     if (targetSpace === 'metadata') return targetDimensions === EMBEDDING_DIMENSIONS ? getSongVector(song) : null;
     const meta = resolveEmbeddingMetadata(song);
@@ -417,7 +424,10 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
     const vector = getCompatibleVector(entry.song);
     if (vector) interestItems.push({ vector, weight: net, songKey: key });
   });
-  const interests = buildInterests(interestItems, { maxInterests: options.maxInterests || 4, gemmaVectors: options.gemmaVectors }).map(interest => ({
+  const interests = buildInterests(interestItems, {
+    maxInterests: options.maxInterests || 4,
+    gemmaVectors: (targetSpace === 'gemma' || targetSpace === 'learned-audio') ? options.gemmaVectors : undefined,
+  }).map(interest => ({
     vector: interest.vector,
     weight: interest.weight,
     size: interest.size,
@@ -549,9 +559,27 @@ function resolveCandidateVector(song, key, profile, gemmaVectors) {
     if (profile.spaceMeta.vectorType === 'gemma') {
       const gemma = gemmaVectors?.get?.(key);
       if (!gemma?.vector) return null;
+      if (profile.spaceMeta.model && gemma.embeddingModel && gemma.embeddingModel !== profile.spaceMeta.model) {
+        return null;
+      }
+      const expectedDims = profile.spaceMeta.dimensions || gemma.vector.length;
+      if (gemma.vector.length !== expectedDims) return null;
       // Fast path when gemmaVectors holds pre-validated unit Float32Array vectors.
       if (gemma.vector instanceof Float32Array && gemma.vector.length > 0) return gemma.vector;
-      return validateAndNormalizeVector(gemma.vector, gemma.vector.length);
+      return validateAndNormalizeVector(gemma.vector, expectedDims);
+    }
+    if (profile.spaceMeta.vectorType === 'learned-audio' && gemmaVectors?.size) {
+      const gemma = gemmaVectors?.get?.(key);
+      if (gemma?.vector) {
+        const gemmaMeta = {
+          vectorType: 'learned-audio',
+          model: gemma.embeddingModel || 'embeddinggemma-2',
+          dimensions: gemma.dimensions || gemma.vector.length,
+        };
+        if (areVectorSpacesCompatible(profile.spaceMeta, gemmaMeta)) {
+          return validateAndNormalizeVector(gemma.vector, profile.spaceMeta.dimensions);
+        }
+      }
     }
     const meta = profile.spaceMeta.vectorType === 'metadata' ? null : resolveEmbeddingMetadata(song);
     if (meta && areVectorSpacesCompatible(profile.spaceMeta, meta)) {
@@ -886,7 +914,7 @@ export function areVectorSpacesCompatible(metaA, metaB) {
   if (!metaA || !metaB) return false;
   if (metaA.vectorType !== metaB.vectorType) return false;
   if (metaA.dimensions !== metaB.dimensions) return false;
-  if (metaA.vectorType === 'learned-audio') {
+  if (metaA.vectorType === 'learned-audio' || metaA.vectorType === 'gemma') {
     return metaA.model === metaB.model;
   }
   return true;
