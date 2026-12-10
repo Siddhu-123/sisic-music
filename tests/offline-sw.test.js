@@ -147,6 +147,26 @@ test('shell uses stale index, updates in background, and serves hashed assets ca
   assert.equal(calls, 1);
 });
 
+test('a redirected index (Cloudflare Pages /index.html -> /) is stored and served as a plain response', async () => {
+  const { context, caches, listeners } = setup();
+  const cache = await caches.open('sisic-app-shell-v1');
+  context.fetch = async () => {
+    const response = new Response('shell after redirect', { status: 200 });
+    Object.defineProperty(response, 'redirected', { value: true });
+    return response;
+  };
+  let result;
+  let background;
+  listeners.fetch({ request: { url: 'https://example.test/app/', method: 'GET', mode: 'navigate' }, respondWith(p) { result = p; }, waitUntil(p) { background = p; } });
+  const served = await result;
+  assert.equal(served.redirected, false);
+  assert.equal(await served.text(), 'shell after redirect');
+  await background;
+  const stored = await cache.match('https://example.test/app/index.html');
+  assert.equal(stored.redirected, false);
+  assert.equal(await stored.text(), 'shell after redirect');
+});
+
 test('shell is served for app routes but not for other documents', async () => {
   const { context, listeners } = setup();
   context.fetch = async () => new Response('shell');

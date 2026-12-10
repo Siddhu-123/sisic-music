@@ -148,6 +148,18 @@ function indexUrl() {
   return new URL('./index.html', self.location.href).href;
 }
 
+// Hosts such as Cloudflare Pages redirect /index.html to /. Browsers refuse a redirected response
+// as the answer to a navigation from a service worker, so store and serve a plain copy instead.
+async function fetchPlain(url) {
+  const response = await fetch(url, { cache: 'no-cache' });
+  if (!response.redirected) return response;
+  return new Response(await response.blob(), { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
+function fetchIndex() {
+  return fetchPlain(indexUrl());
+}
+
 function offlineAudioUrl(fileId) {
   return new URL(`./offline-audio/${encodeURIComponent(fileId)}`, self.location.href).href;
 }
@@ -192,8 +204,10 @@ self.addEventListener('install', event => {
       const cache = await caches.open(OFFLINE_CACHE);
       const existingShellName = activeShellName || await readShellMarker(cache);
       if (existingShellName) activeShellName = existingShellName;
-      await cache.add(offlineFallbackUrl());
-      const response = await fetch(indexUrl(), { cache: 'no-cache' });
+      const offlinePage = await fetchPlain(offlineFallbackUrl());
+      if (!offlinePage.ok) throw new Error('Unable to fetch offline page.');
+      await cache.put(offlineFallbackUrl(), offlinePage);
+      const response = await fetchIndex();
       if (response.ok) {
         const html = await response.clone().text();
         let hash = 2166136261;
@@ -307,7 +321,7 @@ self.addEventListener('fetch', event => {
 
 function shellResponse() {
   const cachePromise = shellCache();
-  const update = cachePromise.then(cache => fetch(indexUrl(), { cache: 'no-cache' }).then(async response => {
+  const update = cachePromise.then(cache => fetchIndex().then(async response => {
     if (!response.ok || response.status !== 200) return null;
     await cacheShellResponse(cache, response.clone()).catch(() => {});
     return response;
