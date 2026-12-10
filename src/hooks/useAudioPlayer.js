@@ -8,7 +8,7 @@ export const ACTIONS = ['loadAndPlay', 'configurePlayback', 'togglePlay', 'play'
   'setPlayerError', 'stop', 'playNext', 'playPrev', 'enqueueNext', 'addToQueue', 'removeFromQueue', 'reorderQueue', 'clearQueue',
   'getQueueSnapshot', 'restoreQueueSnapshot',
   'setQueueAndPlay', 'playQueueItem', 'toggleShuffle', 'toggleRepeat', 'setEqPreset', 'setBandGain', 'setEqGains', 'setEqEnabled', 'setCrossfade', 'setSleepTimer',
-  'setDjModeEnabled', 'setDjVoiceEnabled', 'setDjPrediction', 'planDjTransition', 'clearDjPlan', 'event'];
+  'setDjModeEnabled', 'setDjVoiceEnabled', 'setDjPrediction', 'planDjTransition', 'getNextDjSong', 'clearDjPlan', 'event'];
 
 export function useAudioPlayer() {
   const [controller] = useState(() => {

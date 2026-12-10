@@ -1,0 +1,1 @@
+{"schema":1,"source":"Raveform alignments","usable":true,"weights":[3.773189,0.253369,-0.266257,-0.627463],"train":8706,"test":126,"holdoutMaeLog2Bars":0.74827,"constantMaeLog2Bars":0.77633}

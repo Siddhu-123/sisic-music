@@ -189,7 +189,9 @@ function energyAt(song, position) {
 
 export function transitionCacheKey(source, candidate, positionSeconds) {
   const fingerprint = [source?.bpm, source?.musicalKey, source?.keyConfidence, energyAt(source, positionSeconds), source?.loudnessLufs, source?.djMetadataVersion, candidate?.bpm, candidate?.musicalKey, candidate?.keyConfidence, energyAt(candidate, 0), candidate?.loudnessLufs, candidate?.djMetadataVersion, source?.djRhythm?.bpm, source?.djRhythm?.outroBpm, source?.djRhythm?.gridCoverage, candidate?.djRhythm?.bpm, candidate?.djRhythm?.startBpm, candidate?.djRhythm?.gridCoverage].map(value => value ?? '').join('|');
-  return `${keyOf(source)}::${keyOf(candidate)}::${fingerprint}`;
+  const nearOutro = Number.isFinite(positionSeconds) && source?.djRhythm?.outroStart != null
+    && positionSeconds >= source.djRhythm.outroStart - 20;
+  return `${keyOf(source)}::${keyOf(candidate)}::${fingerprint}::${nearOutro}`;
 }
 
 // Tempo of each track at the moment of the mix. With a beat grid the local tempo at the outro and
@@ -268,7 +270,10 @@ export function rankDjCandidates({ source, songs = [], similarityFor = styleSimi
     limit: 60,
   });
   return contextual.map((song, index) => {
-    const transition = transitionScores.get(transitionCacheKey(source, song, positionSeconds)) || scoreDjTransition(source, song, positionSeconds, { similarity: similarityFor(source, song) });
+    const similarity = similarityFor(source, song);
+    const cached = transitionScores.get(transitionCacheKey(source, song, positionSeconds));
+    const transition = cached && cached.similarityScore === (similarity == null ? null : clamp(similarity))
+      ? cached : scoreDjTransition(source, song, positionSeconds, { similarity });
     return { song, contextualRank: index, contextualScore: song.tasteScore ?? song.recommendationScore ?? 0, transition, score: (song.tasteScore ?? song.recommendationScore ?? 0) + transition.score * .34 };
   }).sort((a, b) => b.score - a.score || a.contextualRank - b.contextualRank);
 }
@@ -343,7 +348,8 @@ export function pickMixBars(maxBars, history = {}, random = Math.random) {
  * Chooses between `beat-blend`, `filter-blend`, `echo-out`, and `cut` based on compatibility,
  * and rotates so consecutive transitions avoid repeating styles when an appropriate alternative exists.
  */
-export function planDjMix({ source, candidate, positionSeconds, duration, prediction, transition, history = {}, fadeSeconds = 4, random = Math.random }) {
+export function planDjMix({ source, candidate, positionSeconds, duration, prediction, transition, history = {}, fadeSeconds = 4, random = Math.random, schedule }) {
+  if (schedule === 'track-end') return planTrackEndMix({ source, candidate, positionSeconds, duration, fadeSeconds });
   const out = source?.djRhythm;
   const incoming = candidate?.djRhythm;
   const synced = Boolean(transition?.beatSync) && hasBeatGrid(out) && hasBeatGrid(incoming);
@@ -359,9 +365,9 @@ export function planDjMix({ source, candidate, positionSeconds, duration, predic
       const abrupt = Boolean(out.abruptEnd === true || out.outroBars === 0);
       const wanted = Math.min(Number.isFinite(out.outroStart) && !abrupt ? out.outroStart : Infinity, latestBySkip, latestByEnd);
       const earliest = positionSeconds + 1;
-      const bars_ = downbeatsBetween(out, earliest, Math.max(earliest, wanted));
+      const bars_ = downbeatsBetween(out, earliest, wanted);
       const recent = new Set(history.timingBuckets || []);
-      const eligible = bars_.filter(time => time <= latestByEnd);
+      const eligible = bars_.filter(time => time <= latestByEnd && time <= latestBySkip);
       const fresh = [...eligible].reverse().find(time => !recent.has(Math.floor(time / 5) * 5));
       transitionAtSeconds = fresh ?? eligible.at(-1) ?? null;
     }
@@ -388,15 +394,15 @@ export function planDjMix({ source, candidate, positionSeconds, duration, predic
   // Prefer leaving where the outro begins; never later than the skip we are trying to beat.
   const wanted = Math.min(Number.isFinite(out.outroStart) && !abrupt ? out.outroStart : Infinity, latestBySkip, latestByEnd);
   const earliest = positionSeconds + 1;
-  const bars_ = downbeatsBetween(out, earliest, Math.max(earliest, wanted));
+  const bars_ = downbeatsBetween(out, earliest, wanted);
   const recent = new Set(history.timingBuckets || []);
-  const eligible = bars_.filter(time => time <= latestByEnd);
+  const eligible = bars_.filter(time => time <= latestByEnd && time <= latestBySkip);
   const fresh = [...eligible].reverse().find(time => !recent.has(Math.floor(time / 5) * 5));
   let transitionAtSeconds = fresh ?? eligible.at(-1) ?? null;
 
   if (transitionAtSeconds == null) {
     if (abrupt) {
-      const cutBars = downbeatsBetween(out, earliest, duration - 0.06);
+      const cutBars = downbeatsBetween(out, earliest, Math.min(duration, Number.isFinite(predictedSkip) ? predictedSkip : duration) - 0.06);
       if (cutBars.length) {
         const cutTime = cutBars.at(-1);
         return {
@@ -432,7 +438,7 @@ export function planDjMix({ source, candidate, positionSeconds, duration, predic
       if (style === 'beat-blend') {
         style = 'filter-blend';
         styleReason = 'rotation alternative to beat-blend';
-      } else {
+      } else if (!keysClash) {
         style = 'beat-blend';
         styleReason = 'rotation alternative to filter-blend';
       }
@@ -451,4 +457,16 @@ export function planDjMix({ source, candidate, positionSeconds, duration, predic
     keyShiftSemitones: transition.keyShiftSemitones,
     outroAligned: Number.isFinite(out.outroStart) && Math.abs(transitionAtSeconds - out.outroStart) < barSeconds / 2,
   };
+}
+
+function planTrackEndMix({ positionSeconds, duration, fadeSeconds }) {
+  if (!Number.isFinite(duration) || !Number.isFinite(positionSeconds) || duration <= positionSeconds + 1) return null;
+  // Plain crossfade at the user's setting for every track-end mix. Beat-blend, filter-blend and echo-out were
+  // rated worse than this in listening tests (2026-12-11), so they are not used until they beat it.
+  const first = positionSeconds + 1;
+  const end = duration - 0.5;
+  const fade = Math.min(12, fadeSeconds, end - first);
+  if (!(fade > 0)) return null;
+  return { beatSync: false, transitionAtSeconds: end - fade, crossfadeSeconds: fade,
+    style: 'plain', styleReason: 'plain crossfade' };
 }

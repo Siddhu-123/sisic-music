@@ -124,6 +124,40 @@ test('a rubato track falls back to the v1 whole-track tempo instead of pretendin
   assert.equal(result.tempoDelta, 4, 'the plain bpm difference, as in DJ mode v1');
 });
 
+test('cache separates the tempo at the outro from the earlier tempo', () => {
+  const out = gridded('out', 120, 'C major', { outroStart: 180, outroBpm: 100 });
+  const next = gridded('next', 100, 'C major');
+  assert.notEqual(transitionCacheKey(out, next, 20), transitionCacheKey(out, next, 170));
+  assert.equal(scoreDjTransition(out, next, 20).beatSync, false);
+  assert.equal(scoreDjTransition(out, next, 170).beatSync, true);
+});
+
+test('a beat blend does not run beyond the predicted skip when there is too little time', () => {
+  const out = gridded('out', 120, 'C major', { firstDownbeat: 0, outroBars: 2 });
+  const next = gridded('next', 120, 'C major', { firstDownbeat: 0, introBars: 2 });
+  const prediction = { positionSeconds: 51, predictedSkipAtSeconds: 52 };
+  const plan = planDjMix({ source: out, candidate: next, positionSeconds: 51, duration: 240,
+    prediction, transition: scoreDjTransition(out, next, 51), random: () => 0 });
+  assert.equal(plan.transitionAtSeconds, null);
+});
+
+test('track-end mixes are a plain crossfade at the user setting, even with beat grids', () => {
+  const common = { positionSeconds: 160, duration: 200, fadeSeconds: 4, schedule: 'track-end' };
+  for (const [source, candidate] of [
+    [gridded('out', 128, 'C major', { outroStart: 140, outroBars: 16 }), gridded('in', 128, 'C major', { introBars: 16 })],
+    [gridded('out', 86, 'C major'), gridded('in', 125, 'E major')],
+    [gridded('out', 86, 'C major'), { ...gridded('in', 125, 'E major'), djRhythm: null }],
+  ]) {
+    const plan = planDjMix({ ...common, source, candidate });
+    assert.equal(plan.style, 'plain');
+    assert.equal(plan.beatSync, false);
+    assert.equal(plan.crossfadeSeconds, 4);
+    assert.equal(plan.transitionAtSeconds, 195.5);
+  }
+  assert.equal(planDjMix({ ...common, source: {}, candidate: {}, fadeSeconds: 0 }), null);
+  assert.equal(planDjMix({ ...common, positionSeconds: 199, source: {}, candidate: {} }), null);
+});
+
 test('a beat-synced plan leaves on a bar line, at the outro, for a whole number of bars', () => {
   const out = gridded('a', 120, 'C major');
   const incoming = gridded('b', 122, 'C major');
@@ -268,7 +302,7 @@ test('the hook plans a set then follows it, falls back to greedy when the set is
     isPlaying: true,
     currentSongKey: 's1',
     currentSong: testSongs[0],
-    progress: (15 / 180) * 100, // 15 seconds into 180s track
+    progress: (15 / 180) * 100,
     duration: 180,
     crossfadeSeconds: 4,
     djVoiceEnabled: true,
@@ -280,10 +314,19 @@ test('the hook plans a set then follows it, falls back to greedy when the set is
       planned.push(p);
       return true;
     },
-    setDjPrediction() {},
+    getNextDjSong() { return this.nextQueued || null; },
   };
 
   try {
+    useRunAdaptiveDjHook(player, testSongs, skipEventsFor('s1'), []);
+    assert.equal(planned.length, 0, 'manual skips do not cause early mixing');
+    player.progress = (160 / 180) * 100;
+    player.nextQueued = testSongs[4];
+    useRunAdaptiveDjHook(player, testSongs, [], []);
+    assert.equal(planned[0]?.candidate.songKey, 's5', 'existing next track takes priority');
+    player.djPlan = null;
+    player.nextQueued = null;
+    planned = [];
     // 1. Initial run: hook plans a new set and picks the first song
     useRunAdaptiveDjHook(player, testSongs, skipEventsFor('s1'), []);
     await settleTicks();
@@ -490,8 +533,7 @@ test('rotation with scripted rng rotates between beat-blend and filter-blend wit
   assert.equal(noRot1.style, 'beat-blend');
   assert.equal(noRot1.styleReason, 'keys compatible or unknown');
 
-  // 2. Previous was filter-blend, chosen is filter-blend:
-  // Scripted rng: 2nd draw = 0.1 (< 0.70) -> rotates to beat-blend
+  // A key clash keeps the filter even when the previous transition used it.
   rngCalls = [0.1, 0.1];
   const rot2 = planDjMix({
     source: out, candidate: clashIn, positionSeconds: 60, duration: 200,
@@ -500,8 +542,8 @@ test('rotation with scripted rng rotates between beat-blend and filter-blend wit
     history: { styles: ['filter-blend'] },
     random: () => rngCalls.shift(),
   });
-  assert.equal(rot2.style, 'beat-blend');
-  assert.equal(rot2.styleReason, 'rotation alternative to filter-blend');
+  assert.equal(rot2.style, 'filter-blend');
+  assert.equal(rot2.styleReason, 'keys clash');
 
   // Scripted rng: 2nd draw = 0.85 (>= 0.70) -> stays filter-blend
   rngCalls = [0.1, 0.85];

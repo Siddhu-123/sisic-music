@@ -321,6 +321,31 @@ test('DJ plans cancel on seek, queue edits, disable, and reject a stale source',
   assert.equal(c.preloaded.songKey, 'b');
 });
 
+test('track-end DJ mixes into the next queued song in order and logs playback-complete', async t => {
+  const { c } = fixture(t); c.setQueueAndPlay(songs); await settle(); c.setDjModeEnabled(true);
+  const events = [];
+  c.subscribe(() => { if (c.state.playbackEvent) events.push(c.state.playbackEvent.eventType); });
+  c.audio.currentTime = 10;
+  assert.equal(c.planDjTransition({ sourceSongKey: 'a', candidate: songs[1], trigger: 'track-end', transitionAtSeconds: 90, crossfadeSeconds: 4 }), true);
+  await settle();
+  c.audio.currentTime = 90; c.audio.emit('timeupdate'); await settle();
+  assert.equal(c.state.currentSongKey, 'b');
+  assert.deepEqual(c.state.queue.map(song => song.songKey), ['a', 'b', 'c', 'd']);
+  assert.equal(c.state.queueIndex, 1);
+  assert.ok(events.includes('playback-complete'));
+  assert.ok(!events.includes('dj-transition'));
+});
+
+test('track-end DJ rejects a candidate other than the next queued song', async t => {
+  const { c } = fixture(t); c.setQueueAndPlay(songs); await settle(); c.setDjModeEnabled(true);
+  c.audio.currentTime = 10;
+  assert.equal(c.planDjTransition({ sourceSongKey: 'a', candidate: songs[2], trigger: 'track-end', transitionAtSeconds: 90, crossfadeSeconds: 4 }), false);
+  assert.equal(c.state.djPlan, null);
+  assert.deepEqual(c.state.queue.map(song => song.songKey), ['a', 'b', 'c', 'd']);
+  await settle();
+  assert.equal(c.preloaded.songKey, 'b');
+});
+
 test('failed DJ preload leaves current audio playing and restores ordinary preloading', async t => {
   const { c } = fixture(t, { resolveUrl: async song => { if (song.songKey === 'c') throw Error('unavailable'); return song.driveFileId; } });
   c.setQueueAndPlay(songs); await settle(); c.setDjModeEnabled(true);
