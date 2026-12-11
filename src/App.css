@@ -555,9 +555,12 @@ body {
 
 /* ── Login Screen ────────────────────────────────────────────────────────── */
 .login-screen {
-  min-height: 100dvh;
+  height: 100dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   background: radial-gradient(ellipse at top, var(--accent-tint-strong) 0%, var(--bg) 60%);
   position: relative;
