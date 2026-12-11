@@ -167,6 +167,16 @@ test('a redirected index (Cloudflare Pages /index.html -> /) is stored and serve
   assert.equal(await stored.text(), 'shell after redirect');
 });
 
+test('server routes like /api/auth/login are never answered with the cached app page', async () => {
+  const { context, listeners } = setup();
+  context.fetch = async () => new Response('shell');
+  for (const url of ['https://example.test/app/api/auth/login', 'https://example.test/app/api/auth/callback?code=x']) {
+    let used = false;
+    listeners.fetch({ request: { url, method: 'GET', mode: 'navigate' }, respondWith() { used = true; }, waitUntil() {} });
+    assert.equal(used, false, url);
+  }
+});
+
 test('shell is served for app routes but not for other documents', async () => {
   const { context, listeners } = setup();
   context.fetch = async () => new Response('shell');

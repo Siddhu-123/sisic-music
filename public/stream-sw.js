@@ -140,6 +140,8 @@ async function shellCache() {
 // extensionless paths). Other documents such as offline.html go to the network.
 function isShellNavigation(url) {
   if (url.origin !== self.location.origin) return false;
+  // Server routes such as /api/auth/login must reach the network, never the cached app page.
+  if (url.pathname.startsWith(new URL('./api/', self.location.href).pathname)) return false;
   const last = url.pathname.split('/').pop();
   return last === '' || last === 'index.html' || !last.includes('.');
 }
