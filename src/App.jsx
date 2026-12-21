@@ -34,6 +34,7 @@ import { useAuth, DRIVE_FOLDER_ID } from './hooks/useAuth.js';
 import { seedTestLibraryIfEmpty } from './services/testLibrarySeed.js';
 import { AsyncArtworkImage, DownloadStatusPanel, ImportStatusPanel, MacWorkerTasksPanel, PlayerBar, SongCard, SongInfoPanel, SongReviewPanel, LoginScreen, SyncBanner } from './components/Components.jsx';
 import { PlaylistTile } from './components/PlaylistTile.jsx';
+import { groupAlbums, groupArtists, songMatchesFilter, albumFilterLabel } from './services/libraryGroups.js';
 import { VirtualSongGrid } from './components/VirtualSongGrid.jsx';
 import { ThemeToggle } from './components/ThemeToggle.jsx';
 import { StudioTopBar, TasteDeckHud } from './components/TasteDeckHud.jsx';
@@ -1201,11 +1202,8 @@ function App() {
   const librarySongs = useMemo(() => {
     if (route.filter) {
       const byKey = new Map([...catalogue, ...allSongs, ...driveReadySongs].map(song => [song.songKey, song]));
-      const same = (a, b) => normalizeText(a) === normalizeText(b);
       return [...byKey.values()].filter(song => !duplicateSongKeySet.has(song.songKey) && !deletedSongKeySet.has(song.songKey) && !song.isDeleted && !song.isDuplicate)
-        .filter(song => route.filter.type === 'album'
-          ? same(song.artist, route.filter.artist) && same(song.album, route.filter.name)
-          : same(song[route.filter.type], route.filter.name));
+        .filter(song => songMatchesFilter(song, route.filter));
     }
     if (!selectedPlaylistKey) return driveReadySongs;
     return playlistVisibleSongs.get(selectedPlaylistKey) || EMPTY_SONGS;
@@ -2661,6 +2659,14 @@ function App() {
     return substringMatchSongs(trimmedDuplicatesQuery, duplicateSongs);
   }, [duplicateSongs, trimmedDuplicatesQuery]);
 
+  const libraryTab = view === VIEWS.LIBRARY && !selectedPlaylistKey && !route.filter ? route.libraryTab : null;
+  const libraryGroups = useMemo(() => {
+    if (!libraryTab) return [];
+    const groups = libraryTab === 'albums' ? groupAlbums(driveReadySongs) : groupArtists(driveReadySongs);
+    const query = normalizeText(deferredLibraryQuery);
+    return query ? groups.filter(group => normalizeText(`${group.name} ${group.artist || ''}`).includes(query)) : groups;
+  }, [deferredLibraryQuery, driveReadySongs, libraryTab]);
+
   const getLibrarySongList = useEventCallback(() => (trimmedLibraryQuery ? null : filteredLibrarySongs));
   const getDuplicateSongList = useEventCallback(() => (trimmedDuplicatesQuery ? null : filteredDuplicateSongs));
 
@@ -3122,7 +3128,7 @@ function App() {
           const readyMatches = !selectedPlaylist && !route.filter && trimmedLibraryQuery ? filteredLibrarySongs.filter(song => Boolean(song.driveFileId)).length : 0;
           const catalogueMatches = !selectedPlaylist && !route.filter && trimmedLibraryQuery ? filteredLibrarySongs.length - readyMatches : 0;
           const filterLabel = route.filter
-            ? `${route.filter.type === 'album' ? `${route.filter.artist} · ` : ''}${route.filter.name}`
+            ? (route.filter.type === 'album' ? albumFilterLabel(route.filter) : route.filter.name)
             : '';
 
           return (
@@ -3164,7 +3170,44 @@ function App() {
                 )}
               </header>
 
-              {isMissingPlaylist ? (
+              {!selectedPlaylist && !route.filter && !isMissingPlaylist && (
+                <div className="explore-filter-row library-tabs" role="tablist" aria-label="Group library">
+                  {[['', 'Songs'], ['albums', 'Albums'], ['artists', 'Artists']].map(([tab, label]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      role="tab"
+                      aria-selected={(libraryTab || '') === tab}
+                      className={(libraryTab || '') === tab ? 'explore-chip is-active' : 'explore-chip'}
+                      onClick={() => navigate(tab ? `/library/${tab}` : '/library')}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {libraryTab ? (
+                <>
+                  <div className="library-count">
+                    {`${libraryGroups.length.toLocaleString()} ${libraryTab}`}
+                  </div>
+                  <VirtualSongGrid
+                    songs={libraryGroups}
+                    keyExtractor={group => group.key}
+                    renderSong={group => (
+                      <PlaylistTile
+                        playlist={{ playlistKey: group.key, name: group.name, count: group.songs.length }}
+                        songs={group.songs.slice(0, 4)}
+                        kind={group.type === 'album' ? (group.artist || 'Album') : 'Artist'}
+                        onOpen={() => navigate(group.type === 'album'
+                          ? metadataPath('album', { artist: group.routeArtist, album: group.routeAlbum })
+                          : metadataPath('artist', { artist: group.name }))}
+                      />
+                    )}
+                  />
+                </>
+              ) : isMissingPlaylist ? (
                 <div className="empty-state">
                   <ListMusic size={48} color="var(--text-muted)" />
                   <h3>Playlist not found</h3>

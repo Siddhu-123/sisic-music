@@ -93,3 +93,10 @@ test('closing overlays never consumes history for a different view', () => {
   browser.history.back();
   assert.equal(browser.location.hash, '#/explore');
 });
+
+test('library album and artist lists are their own routes', () => {
+  assert.equal(parseHashRoute('#/library/albums').libraryTab, 'albums');
+  assert.equal(parseHashRoute('#/library/artists').view, 'library');
+  assert.equal(parseHashRoute('#/library').libraryTab, null);
+  assert.equal(parseHashRoute('#/library/other').view, 'home');
+});

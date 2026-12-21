@@ -3,7 +3,7 @@ import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { TileFace } from './SongCard.jsx';
 import { parseFiniteNumber } from '../services/matchCalibration.js';
 
-export const PlaylistTile = memo(function PlaylistTile({ playlist, songs, onOpen }) {
+export const PlaylistTile = memo(function PlaylistTile({ playlist, songs, onOpen, kind = 'Playlist' }) {
   const artSong = songs[0] || {
     songKey: playlist.playlistKey,
     track: playlist.name,
@@ -34,14 +34,14 @@ export const PlaylistTile = memo(function PlaylistTile({ playlist, songs, onOpen
       type="button"
       className="song-card song-card--group25 playlist-tile"
       onClick={onOpen}
-      aria-label={`Open playlist ${playlist.name}`}
+      aria-label={`Open ${kind === 'Playlist' ? 'playlist' : kind === 'Artist' ? 'artist' : 'album'} ${playlist.name}`}
     >
       <div className="song-card__primary">
         <TileFace
           song={artSong}
           title={playlist.name}
           subtitle={subtitle}
-          statusText="Playlist"
+          statusText={kind}
           cover={cover}
         />
       </div>

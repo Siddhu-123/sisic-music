@@ -27,12 +27,14 @@ export function parseHashRoute(hash = '') {
   let view = screens[kind];
   let playlistKey = null;
   let filter = null;
+  let libraryTab = null;
   if (kind === 'library' && first === 'playlist' && segments.length === 3 && second) playlistKey = second;
+  else if (kind === 'library' && ['albums', 'artists'].includes(first) && segments.length === 2) libraryTab = first;
   else if (['artist', 'genre'].includes(kind) && segments.length === 2 && first) { view = 'library'; filter = { type: kind, name: first }; }
   else if (kind === 'album' && segments.length === 3 && first && second) { view = 'library'; filter = { type: kind, artist: first, name: second }; }
   else if (!view || segments.length !== 1) view = 'home';
   const panelStack = params.getAll('panel').filter(panel => panels.has(panel));
-  return { path: view === 'home' && kind !== 'home' ? '/home' : path, view, kind, playlistKey, filter, params, panels: panelStack, panel: panelStack.at(-1) || null };
+  return { path: view === 'home' && kind !== 'home' ? '/home' : path, view, kind, playlistKey, filter, libraryTab, params, panels: panelStack, panel: panelStack.at(-1) || null };
 }
 
 export function buildRouteHash(path, params = new URLSearchParams()) {
