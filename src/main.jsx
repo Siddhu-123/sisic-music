@@ -24,6 +24,23 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register(workerUrl, { scope: appBase.pathname })
     .then(registration => registration.update())
     .catch(error => console.warn('Drive stream worker registration failed:', error));
+
+  // A home-screen app is usually resumed rather than reopened, so look for a new deploy on
+  // return and reload into it unless music is playing (the queue is saved on pagehide).
+  let checkingDeploy = false;
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState !== 'visible' || checkingDeploy) return;
+    if (navigator.mediaSession?.playbackState === 'playing') return;
+    const running = document.querySelector('script[type="module"][src]')?.getAttribute('src');
+    if (!running) return;
+    checkingDeploy = true;
+    try {
+      const response = await fetch(new URL('./index.html', appBase), { cache: 'no-store' });
+      if (response.ok && !(await response.text()).includes(running)) window.location.reload();
+    } catch { /* offline: keep the running copy */ } finally {
+      checkingDeploy = false;
+    }
+  });
 }
 
 class RootErrorBoundary extends Component {

@@ -129,7 +129,7 @@ test('offline audio rejects and cleans up incomplete or non-audio cached entries
   assert.equal((await responded).status, 404);
 });
 
-test('shell uses stale index, updates in background, and serves hashed assets cache first', async () => {
+test('shell serves the network index first, stores it, and serves hashed assets cache first', async () => {
   const { context, caches, listeners } = setup();
   const cache = await caches.open('sisic-app-shell-v1');
   await cache.put('https://example.test/app/index.html', new Response('old shell'));
@@ -139,12 +139,28 @@ test('shell uses stale index, updates in background, and serves hashed assets ca
   let result;
   let background;
   listeners.fetch({ request: { url: 'https://example.test/app/', method: 'GET', mode: 'navigate' }, respondWith(p) { result = p; }, waitUntil(p) { background = p; } });
-  assert.equal(await (await result).text(), 'old shell');
+  assert.equal(await (await result).text(), 'new shell');
   await background;
   assert.equal(await (await cache.match('https://example.test/app/index.html')).text(), 'new shell');
   listeners.fetch({ request: new Request('https://example.test/app/assets/main-12345678.js'), respondWith(p) { result = p; } });
   assert.equal(await (await result).text(), 'old asset');
   assert.equal(calls, 1);
+});
+
+test('shell falls back to the cached index when offline or when the network is too slow', async () => {
+  const { context, caches, listeners } = setup();
+  const cache = await caches.open('sisic-app-shell-v1');
+  await cache.put('https://example.test/app/index.html', new Response('old shell'));
+  const open = () => {
+    let result;
+    listeners.fetch({ request: { url: 'https://example.test/app/', method: 'GET', mode: 'navigate' }, respondWith(p) { result = p; }, waitUntil() {} });
+    return result;
+  };
+  context.fetch = async () => { throw new TypeError('offline'); };
+  assert.equal(await (await open()).text(), 'old shell');
+  context.fetch = () => new Promise(() => {});
+  context.setTimeout = fn => { fn(); return 0; };
+  assert.equal(await (await open()).text(), 'old shell');
 });
 
 test('a redirected index (Cloudflare Pages /index.html -> /) is stored and served as a plain response', async () => {

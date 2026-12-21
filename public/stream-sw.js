@@ -321,16 +321,23 @@ self.addEventListener('fetch', event => {
 
 });
 
+// Network first, so a new deploy shows on the next open; the cached shell answers when the
+// network is down or slower than SHELL_NETWORK_TIMEOUT_MS.
+const SHELL_NETWORK_TIMEOUT_MS = 3000;
+
 function shellResponse() {
   const cachePromise = shellCache();
-  const update = cachePromise.then(cache => fetchIndex().then(async response => {
-    if (!response.ok || response.status !== 200) return null;
-    await cacheShellResponse(cache, response.clone()).catch(() => {});
-    return response;
-  }).catch(() => null));
-  const response = cachePromise.then(async cache => {
-    const cached = await cache.match(indexUrl());
-    return cached || await update || await caches.match(offlineFallbackUrl()) || new Response('Offline', { status: 503 });
+  const network = cachePromise.then(() => fetchIndex()).then(response => (
+    response.ok && response.status === 200 ? { serve: response, store: response.clone() } : null
+  )).catch(() => null);
+  const update = Promise.all([cachePromise, network]).then(([cache, fresh]) => (
+    fresh ? cacheShellResponse(cache, fresh.store).catch(() => {}) : undefined
+  ));
+  const timeout = new Promise(resolve => setTimeout(() => resolve(null), SHELL_NETWORK_TIMEOUT_MS));
+  const response = Promise.race([network, timeout]).then(async fresh => {
+    if (fresh) return fresh.serve;
+    const cached = await (await cachePromise).match(indexUrl());
+    return cached || (await network)?.serve || await caches.match(offlineFallbackUrl()) || new Response('Offline', { status: 503 });
   });
   return { response, done: update.then(() => {}) };
 }
