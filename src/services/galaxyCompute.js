@@ -454,7 +454,8 @@ function computeSongLabelMeta(song) {
   const artists = String(song.artist || '')
     .split(/\s*(?:[,;&]|\b(?:feat(?:uring)?|ft)\b\.?)\s*/i)
     .map(artist => artist.trim())
-    .filter(Boolean);
+    // "Unknown Artist" is the placeholder for songs with no artist; never name a cluster after it.
+    .filter(artist => artist && !/^unknown artist$/i.test(artist));
   const year = Number(song.year || String(song.releaseDate || '').slice(0, 4));
   const era = Number.isInteger(year) && year >= 1000 ? `${Math.floor(year / 10) * 10}s` : '';
   const energy = parseFiniteNumber(song.energy);

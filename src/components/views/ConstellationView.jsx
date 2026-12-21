@@ -335,6 +335,20 @@ function createEdgeProgram(gl) {
   );
 }
 
+const COMPACT_QUERY = '(max-width: 768px)';
+
+function useCompactLayout() {
+  const [compact, setCompact] = useState(() => typeof window !== 'undefined' && window.matchMedia?.(COMPACT_QUERY).matches);
+  useEffect(() => {
+    const query = window.matchMedia?.(COMPACT_QUERY);
+    if (!query) return undefined;
+    const update = () => setCompact(query.matches);
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return Boolean(compact);
+}
+
 export function ConstellationView({
   songs = [],
   gemmaVectors = null,
@@ -499,6 +513,7 @@ export function ConstellationView({
     && asyncGalaxyState.preference === spacePreference
   );
   const galaxy = cachedGalaxy || (isAsyncMatch ? asyncGalaxyState.galaxy : null) || asyncGalaxyState?.galaxy || null;
+  const isCompact = useCompactLayout();
   const isGalaxyReady = Boolean(galaxy);
   const points = galaxy?.points || EMPTY_ARRAY;
   const clusters = galaxy?.clusters || EMPTY_ARRAY;
@@ -1305,8 +1320,277 @@ export function ConstellationView({
     ? `Mapped by how ${galaxy.audio.count.toLocaleString()} ready tracks sound (${galaxy.audio.model}).`
     : 'Mapped by title, artist and mood tags.';
 
+  const mapTopOverlay = (
+    <div
+      className="constellation-canvas-top"
+      onPointerDown={e => e.stopPropagation()}
+      onClick={e => e.stopPropagation()}
+    >
+      {categories.length > 0 && (
+        <div className="constellation-cluster-legend" role="group" aria-label="Genre and tag categories">
+          {categories.map(({ label, songs: catSongs }) => {
+            const isSelected = selectedCategory === label;
+            const isDimmed = Boolean(selectedCategory) && !isSelected;
+            const catPlayable = catSongs.filter(song => song.driveFileId);
+            return (
+              <button
+                type="button"
+                key={label}
+                className={`constellation-cluster-chip ${isSelected ? 'constellation-cluster-chip--selected' : ''} ${isDimmed ? 'constellation-cluster-chip--dim' : ''}`}
+                aria-pressed={isSelected}
+                onClick={() => setSelectedCategory(cur => (cur === label ? '' : label))}
+                onDoubleClick={() => catPlayable.length && onPlayCluster?.(catPlayable)}
+                title={`${catSongs.length.toLocaleString()} mapped tracks tagged ${label} · Click to ${isSelected ? 'show all categories' : `highlight ${label}`}${onPlayCluster && catPlayable.length ? ' · Double-click or use Play mix' : ''}`}
+              >
+                {label} · {catSongs.length.toLocaleString()} {catSongs.length === 1 ? 'track' : 'tracks'}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="constellation-cluster-legend" role="group" aria-label="Clusters">
+        {clusters.map(({ clusterId, songs: clusterSongs, label }) => {
+          const stats = tasteOverlay.clusterSummary?.get(clusterId);
+          const avgFocusPct = tasteOverlay.hasSignal && stats?.count ? Math.round((stats.sumFocus / stats.count) * 100) : null;
+          const isSelected = selectedClusterId === clusterId;
+          const isDimmed = selectedClusterId >= 0 && !isSelected;
+          const clusterPlayable = clusterSongs.filter(song => song.driveFileId);
+          return (
+            <button
+              type="button"
+              key={clusterId}
+              className={`constellation-cluster-chip ${isSelected ? 'constellation-cluster-chip--selected' : ''} ${isDimmed ? 'constellation-cluster-chip--dim' : ''}`}
+              aria-pressed={isSelected}
+              onClick={() => setSelectedClusterId(cur => (cur === clusterId ? -1 : clusterId))}
+              onDoubleClick={() => clusterPlayable.length && onPlayCluster?.(clusterPlayable)}
+              onMouseEnter={() => setHoveredClusterId(clusterId)}
+              onMouseLeave={() => setHoveredClusterId(-1)}
+              onFocus={() => setHoveredClusterId(clusterId)}
+              onBlur={() => setHoveredClusterId(-1)}
+              title={`${clusterSongs.length.toLocaleString()} mapped tracks in cluster${avgFocusPct !== null ? ` · Avg. focus: ${avgFocusPct}% (mean normalized taste focus)` : ''} · Click to ${isSelected ? 'show all clusters' : `fly to ${label}`}${onPlayCluster && clusterPlayable.length ? ' · Double-click to play mix' : ''}`}
+            >
+              <i style={{ background: clusterColor(clusterId) }} />{label} · {clusterSongs.length.toLocaleString()} {clusterSongs.length === 1 ? 'track' : 'tracks'}
+              {avgFocusPct !== null && (
+                <span
+                  className="constellation-chip-pct"
+                  title={`Avg. focus: ${avgFocusPct}% (mean normalized taste focus across ${clusterSongs.length.toLocaleString()} mapped tracks in this cluster)`}
+                >
+                  Avg. focus {avgFocusPct}%
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {isCapped && (
+          <small>
+            {eligibleSongs.length.toLocaleString()} eligible · sampled {filteredSongs.length.toLocaleString()} (cap {MAX_CLUSTER_SONGS.toLocaleString()}) · {points.length.toLocaleString()} mapped.
+          </small>
+        )}
+        {galaxy.excluded > 0 && (
+          <small>
+            {galaxy.excluded.toLocaleString()} ready tracks not mapped in this sound space —{' '}
+            <button
+              type="button"
+              className="song-metadata-link"
+              style={{ background: 'none', border: 0, padding: 0, font: 'inherit' }}
+              onClick={() => setSpacePreference('metadata')}
+            >
+              switch to Tags
+            </button>
+            {' '}to view all.
+          </small>
+        )}
+        {spacePreference === 'metadata' && galaxy.audio && (
+          <small>
+            Tags space active ({points.length.toLocaleString()} ready tracks mapped) —{' '}
+            <button
+              type="button"
+              className="song-metadata-link"
+              style={{ background: 'none', border: 0, padding: 0, font: 'inherit' }}
+              onClick={() => setSpacePreference('auto')}
+            >
+              switch to Sound
+            </button>.
+          </small>
+        )}
+      </div>
+      {(currentPoint || selectedCluster || selectedCategoryObj) && (
+        <div className="constellation-status-row">
+          {currentPoint && (
+            <div className="constellation-now-playing">
+              <Rotate3d size={15} />
+              <span>
+                Now playing: <strong>{cleanTrackTitle(currentPoint.track)}</strong>
+                {currentPoint.artist && (
+                  <>
+                    {' · '}
+                    <a {...songLinkProps('artist', currentPoint, onGoToArtist)}>{currentPoint.artist}</a>
+                  </>
+                )}
+                {' · '}Cluster: {currentCluster?.label || 'Cluster'}
+              </span>
+            </div>
+          )}
+          {selectedCluster && (
+            <div className="constellation-cluster-focus-bar">
+              <span>
+                Cluster: <strong>{selectedCluster.label}</strong> · {selectedCluster.songs.length.toLocaleString()} {selectedCluster.songs.length === 1 ? 'track' : 'tracks'}
+              </span>
+              {onPlayCluster && playableClusterSongs.length > 0 && (
+                <button type="button" className="filter-chip filter-chip--active" onClick={() => onPlayCluster(playableClusterSongs)}>
+                  <Play size={12} style={{ marginRight: 4 }} />Play cluster
+                </button>
+              )}
+              <button type="button" className="filter-chip" onClick={() => setSelectedClusterId(-1)}>Reset</button>
+            </div>
+          )}
+          {selectedCategoryObj && (
+            <div className="constellation-cluster-focus-bar">
+              <span>
+                Category: <strong>{selectedCategoryObj.label}</strong> · {selectedCategoryObj.songs.length.toLocaleString()} {selectedCategoryObj.songs.length === 1 ? 'track' : 'tracks'}
+              </span>
+              {onPlayCluster && playableCategorySongs.length > 0 && (
+                <button type="button" className="filter-chip filter-chip--active" onClick={() => onPlayCluster(playableCategorySongs)}>
+                  <Play size={12} style={{ marginRight: 4 }} />Play mix
+                </button>
+              )}
+              <button type="button" className="filter-chip" onClick={() => setSelectedCategory('')}>Reset</button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+  const trackHud = (
+    currentPoint && trackProfile && (
+      <aside className="constellation-track-hud" aria-label="Playing star traits and path" onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
+        <div className="constellation-hud-top">
+          <span className="constellation-hud-kicker">
+            <i className="constellation-tooltip__dot" style={{ background: clusterColor(currentPoint.clusterId) }} />
+            Cluster: {trackProfile.clusterLabel} · {trackProfile.clusterSize.toLocaleString()} {trackProfile.clusterSize === 1 ? 'track' : 'tracks'}
+          </span>
+          {trackProfile.bpm && <span className="constellation-hud-mono">{trackProfile.bpm} BPM</span>}
+        </div>
+        <div className="constellation-hud-title">{cleanTrackTitle(currentPoint.track)}</div>
+        {currentPoint.artist && (
+          <div className="constellation-hud-meta" style={{ marginBottom: 4 }}>
+            <span><a {...songLinkProps('artist', currentPoint, onGoToArtist)}>{currentPoint.artist}</a></span>
+          </div>
+        )}
+        <div className="constellation-hud-meta">
+          <span>
+            Genre:{' '}
+            <strong>
+              {trackProfile.genre && trackProfile.genre !== 'Open format'
+                ? <a {...songLinkProps('genre', { ...currentPoint, genre: trackProfile.genre }, onGoToGenre)}>{trackProfile.genre}</a>
+                : trackProfile.genre}
+            </strong>
+          </span>
+          <span>Feel: <strong>{trackProfile.feel}</strong></span>
+          {trackProfile.musicalKey && <span>Key: <strong>{trackProfile.musicalKey}</strong></span>}
+          {trackProfile.energyPct !== null && <span>Energy: <strong>{trackProfile.energyPct}%</strong></span>}
+        </div>
+        {trackProfile.transition && (
+          <div className="constellation-hud-path">
+            <span className="constellation-hud-path-label">
+              Path from <strong>{trackProfile.transition.fromTrack}</strong>
+            </span>
+            <div className="constellation-hud-path-chips">
+              <span>{trackProfile.transition.sameCluster ? 'Same cluster' : 'Cluster bridge'}</span>
+              {trackProfile.transition.soundMatchPct !== null && (
+                <span
+                  title={trackProfile.transition.soundMatchIsPercentile
+                    ? `Percentile rank of cosine similarity to ${trackProfile.transition.fromTrack} among ${trackProfile.transition.soundPoolSize.toLocaleString()} mapped tracks (${trackProfile.transition.soundSpaceLabel})`
+                    : `Cosine similarity to ${trackProfile.transition.fromTrack} (${trackProfile.transition.soundSpaceLabel})`}
+                >
+                  Sound {trackProfile.transition.soundMatchIsPercentile ? formatPercentile(trackProfile.transition.soundMatchPct) : `${trackProfile.transition.soundMatchPct}%`} ({trackProfile.transition.soundSpaceLabel === 'metadata tags' ? 'tags' : 'audio'})
+                </span>
+              )}
+              {trackProfile.transition.seamMatchPct !== null && (
+                <span
+                  title={trackProfile.transition.seamMatchIsPercentile
+                    ? `Percentile rank of boundary seam cosine similarity from ${trackProfile.transition.fromTrack} among ${trackProfile.transition.seamPoolSize.toLocaleString()} mapped tracks (${trackProfile.transition.seamModel})`
+                    : `Boundary seam cosine similarity from ${trackProfile.transition.fromTrack} (${trackProfile.transition.seamModel})`}
+                >
+                  Seam {trackProfile.transition.seamMatchIsPercentile ? formatPercentile(trackProfile.transition.seamMatchPct) : `${trackProfile.transition.seamMatchPct}%`}
+                </span>
+              )}
+              {trackProfile.transition.bpmDelta !== null && (
+                <span>{trackProfile.transition.bpmDelta >= 0 ? `+${trackProfile.transition.bpmDelta}` : trackProfile.transition.bpmDelta} BPM</span>
+              )}
+            </div>
+          </div>
+        )}
+      </aside>
+    )
+  );
+  const nextPathPanel = (
+    topGlowingSongs.length > 0 && (
+      <aside className="constellation-next-path" aria-label="Next constellation path" onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
+        <div className="constellation-next-path__head">
+          <span>NEXT CONSTELLATION PATH</span>
+          <span
+            title={highlightMode === 'shift'
+              ? 'Signed 7-day interest shift vs baseline'
+              : (tasteOverlay.anchorTrack
+                ? `Percentile rank of cosine similarity to ${tasteOverlay.anchorTrack} among ${tasteOverlay.similarityPoolSize ? `${tasteOverlay.similarityPoolSize.toLocaleString()} ` : ''}mapped tracks (${galaxy.mode === 'audio' ? galaxy.audio?.model : 'metadata tags'})`
+                : 'No taste or track signal')}
+          >
+            {highlightMode === 'shift' ? (tasteOverlay.hasSignal ? '7D SHIFT' : '') : (tasteOverlay.anchorSongKey ? 'SIMILARITY' : '')}
+          </span>
+        </div>
+        {highlightMode !== 'shift' && tasteOverlay.anchorTrack && (
+          <div
+            style={{
+              fontSize: '0.67rem',
+              color: 'var(--text-muted)',
+              marginBottom: 4,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+            title={`Percentile rank of cosine similarity to ${tasteOverlay.anchorTrack} among mapped tracks`}
+          >
+            Match to {tasteOverlay.anchorTrack}
+          </div>
+        )}
+        <div className="constellation-next-path__list">
+          {topGlowingSongs.slice(0, 4).map((song, idx) => {
+            const metric = tasteOverlay.metricsByKey.get(song.songKey);
+            const valueLabel = formatNextPathValue({
+              metric,
+              highlightMode,
+              hasSignal: tasteOverlay.hasSignal,
+            });
+            const valueTitle = highlightMode === 'shift'
+              ? 'Signed 7-day interest shift vs baseline'
+              : (Number.isFinite(metric?.similarityPct) && tasteOverlay.anchorTrack
+                ? `${formatPercentile(metric.similarityPct)} closest to ${tasteOverlay.anchorTrack} among mapped tracks`
+                : (Number.isFinite(metric?.focusPct)
+                  ? `${formatPercentile(metric.focusPct)} taste focus percentile`
+                  : undefined));
+            return (
+              <button
+                key={song.songKey}
+                type="button"
+                className="constellation-next-path__row"
+                title={valueTitle}
+                onClick={() => onPlaySong?.(song)}
+              >
+                <span className="constellation-next-path__idx">{idx + 1}.</span>
+                <span className="constellation-next-path__dot" style={{ background: clusterColor(song.clusterId) }} />
+                <span className="constellation-next-path__track">{cleanTrackTitle(song.track)}</span>
+                {valueLabel !== null && <span className="constellation-next-path__pct">{valueLabel}</span>}
+              </button>
+            );
+          })}
+        </div>
+      </aside>
+    )
+  );
+
   return (
-    <div className="constellation-view">
+    <div className={`constellation-view${isCompact ? ' constellation-view--compact' : ''}`}>
       <div className="constellation-header constellation-header--studio">
         <div className="constellation-title-group">
           <Sparkles className="constellation-icon" size={18} />
@@ -1429,6 +1713,7 @@ export function ConstellationView({
           )}
         </div>
       </div>
+      {isCompact && mapTopOverlay}
       <div
         className={`constellation-canvas-wrapper ${isPanDragging ? 'is-pan-dragging' : (dragMode === 'pan' || spacePanActive ? 'is-pan-cursor' : '')}`}
         ref={wrapperRef}
@@ -1468,145 +1753,7 @@ export function ConstellationView({
             {songs.length ? 'No tracks match this filter.' : 'Import or sync songs to see them in your Galaxy.'}
           </p>
         )}
-        <div
-          className="constellation-canvas-top"
-          onPointerDown={e => e.stopPropagation()}
-          onClick={e => e.stopPropagation()}
-        >
-          {categories.length > 0 && (
-            <div className="constellation-cluster-legend" role="group" aria-label="Genre and tag categories">
-              {categories.map(({ label, songs: catSongs }) => {
-                const isSelected = selectedCategory === label;
-                const isDimmed = Boolean(selectedCategory) && !isSelected;
-                const catPlayable = catSongs.filter(song => song.driveFileId);
-                return (
-                  <button
-                    type="button"
-                    key={label}
-                    className={`constellation-cluster-chip ${isSelected ? 'constellation-cluster-chip--selected' : ''} ${isDimmed ? 'constellation-cluster-chip--dim' : ''}`}
-                    aria-pressed={isSelected}
-                    onClick={() => setSelectedCategory(cur => (cur === label ? '' : label))}
-                    onDoubleClick={() => catPlayable.length && onPlayCluster?.(catPlayable)}
-                    title={`${catSongs.length.toLocaleString()} mapped tracks tagged ${label} · Click to ${isSelected ? 'show all categories' : `highlight ${label}`}${onPlayCluster && catPlayable.length ? ' · Double-click or use Play mix' : ''}`}
-                  >
-                    {label} · {catSongs.length.toLocaleString()} {catSongs.length === 1 ? 'track' : 'tracks'}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          <div className="constellation-cluster-legend" role="group" aria-label="Clusters">
-            {clusters.map(({ clusterId, songs: clusterSongs, label }) => {
-              const stats = tasteOverlay.clusterSummary?.get(clusterId);
-              const avgFocusPct = tasteOverlay.hasSignal && stats?.count ? Math.round((stats.sumFocus / stats.count) * 100) : null;
-              const isSelected = selectedClusterId === clusterId;
-              const isDimmed = selectedClusterId >= 0 && !isSelected;
-              const clusterPlayable = clusterSongs.filter(song => song.driveFileId);
-              return (
-                <button
-                  type="button"
-                  key={clusterId}
-                  className={`constellation-cluster-chip ${isSelected ? 'constellation-cluster-chip--selected' : ''} ${isDimmed ? 'constellation-cluster-chip--dim' : ''}`}
-                  aria-pressed={isSelected}
-                  onClick={() => setSelectedClusterId(cur => (cur === clusterId ? -1 : clusterId))}
-                  onDoubleClick={() => clusterPlayable.length && onPlayCluster?.(clusterPlayable)}
-                  onMouseEnter={() => setHoveredClusterId(clusterId)}
-                  onMouseLeave={() => setHoveredClusterId(-1)}
-                  onFocus={() => setHoveredClusterId(clusterId)}
-                  onBlur={() => setHoveredClusterId(-1)}
-                  title={`${clusterSongs.length.toLocaleString()} mapped tracks in cluster${avgFocusPct !== null ? ` · Avg. focus: ${avgFocusPct}% (mean normalized taste focus)` : ''} · Click to ${isSelected ? 'show all clusters' : `fly to ${label}`}${onPlayCluster && clusterPlayable.length ? ' · Double-click to play mix' : ''}`}
-                >
-                  <i style={{ background: clusterColor(clusterId) }} />{label} · {clusterSongs.length.toLocaleString()} {clusterSongs.length === 1 ? 'track' : 'tracks'}
-                  {avgFocusPct !== null && (
-                    <span
-                      className="constellation-chip-pct"
-                      title={`Avg. focus: ${avgFocusPct}% (mean normalized taste focus across ${clusterSongs.length.toLocaleString()} mapped tracks in this cluster)`}
-                    >
-                      Avg. focus {avgFocusPct}%
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-            {isCapped && (
-              <small>
-                {eligibleSongs.length.toLocaleString()} eligible · sampled {filteredSongs.length.toLocaleString()} (cap {MAX_CLUSTER_SONGS.toLocaleString()}) · {points.length.toLocaleString()} mapped.
-              </small>
-            )}
-            {galaxy.excluded > 0 && (
-              <small>
-                {galaxy.excluded.toLocaleString()} ready tracks not mapped in this sound space —{' '}
-                <button
-                  type="button"
-                  className="song-metadata-link"
-                  style={{ background: 'none', border: 0, padding: 0, font: 'inherit' }}
-                  onClick={() => setSpacePreference('metadata')}
-                >
-                  switch to Tags
-                </button>
-                {' '}to view all.
-              </small>
-            )}
-            {spacePreference === 'metadata' && galaxy.audio && (
-              <small>
-                Tags space active ({points.length.toLocaleString()} ready tracks mapped) —{' '}
-                <button
-                  type="button"
-                  className="song-metadata-link"
-                  style={{ background: 'none', border: 0, padding: 0, font: 'inherit' }}
-                  onClick={() => setSpacePreference('auto')}
-                >
-                  switch to Sound
-                </button>.
-              </small>
-            )}
-          </div>
-          {(currentPoint || selectedCluster || selectedCategoryObj) && (
-            <div className="constellation-status-row">
-              {currentPoint && (
-                <div className="constellation-now-playing">
-                  <Rotate3d size={15} />
-                  <span>
-                    Now playing: <strong>{cleanTrackTitle(currentPoint.track)}</strong>
-                    {currentPoint.artist && (
-                      <>
-                        {' · '}
-                        <a {...songLinkProps('artist', currentPoint, onGoToArtist)}>{currentPoint.artist}</a>
-                      </>
-                    )}
-                    {' · '}Cluster: {currentCluster?.label || 'Cluster'}
-                  </span>
-                </div>
-              )}
-              {selectedCluster && (
-                <div className="constellation-cluster-focus-bar">
-                  <span>
-                    Cluster: <strong>{selectedCluster.label}</strong> · {selectedCluster.songs.length.toLocaleString()} {selectedCluster.songs.length === 1 ? 'track' : 'tracks'}
-                  </span>
-                  {onPlayCluster && playableClusterSongs.length > 0 && (
-                    <button type="button" className="filter-chip filter-chip--active" onClick={() => onPlayCluster(playableClusterSongs)}>
-                      <Play size={12} style={{ marginRight: 4 }} />Play cluster
-                    </button>
-                  )}
-                  <button type="button" className="filter-chip" onClick={() => setSelectedClusterId(-1)}>Reset</button>
-                </div>
-              )}
-              {selectedCategoryObj && (
-                <div className="constellation-cluster-focus-bar">
-                  <span>
-                    Category: <strong>{selectedCategoryObj.label}</strong> · {selectedCategoryObj.songs.length.toLocaleString()} {selectedCategoryObj.songs.length === 1 ? 'track' : 'tracks'}
-                  </span>
-                  {onPlayCluster && playableCategorySongs.length > 0 && (
-                    <button type="button" className="filter-chip filter-chip--active" onClick={() => onPlayCluster(playableCategorySongs)}>
-                      <Play size={12} style={{ marginRight: 4 }} />Play mix
-                    </button>
-                  )}
-                  <button type="button" className="filter-chip" onClick={() => setSelectedCategory('')}>Reset</button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        {!isCompact && mapTopOverlay}
         {!webglReady && <div className="constellation-fallback">3D rendering is unavailable in this browser. Your library is still available in Ready and Search.</div>}
         <div
           className="constellation-zoom-controls constellation-zoom-overlay"
@@ -1655,129 +1802,8 @@ export function ConstellationView({
             <LocateFixed size={13} />
           </button>
         </div>
-        {currentPoint && trackProfile && (
-          <aside className="constellation-track-hud" aria-label="Playing star traits and path" onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
-            <div className="constellation-hud-top">
-              <span className="constellation-hud-kicker">
-                <i className="constellation-tooltip__dot" style={{ background: clusterColor(currentPoint.clusterId) }} />
-                Cluster: {trackProfile.clusterLabel} · {trackProfile.clusterSize.toLocaleString()} {trackProfile.clusterSize === 1 ? 'track' : 'tracks'}
-              </span>
-              {trackProfile.bpm && <span className="constellation-hud-mono">{trackProfile.bpm} BPM</span>}
-            </div>
-            <div className="constellation-hud-title">{cleanTrackTitle(currentPoint.track)}</div>
-            {currentPoint.artist && (
-              <div className="constellation-hud-meta" style={{ marginBottom: 4 }}>
-                <span><a {...songLinkProps('artist', currentPoint, onGoToArtist)}>{currentPoint.artist}</a></span>
-              </div>
-            )}
-            <div className="constellation-hud-meta">
-              <span>
-                Genre:{' '}
-                <strong>
-                  {trackProfile.genre && trackProfile.genre !== 'Open format'
-                    ? <a {...songLinkProps('genre', { ...currentPoint, genre: trackProfile.genre }, onGoToGenre)}>{trackProfile.genre}</a>
-                    : trackProfile.genre}
-                </strong>
-              </span>
-              <span>Feel: <strong>{trackProfile.feel}</strong></span>
-              {trackProfile.musicalKey && <span>Key: <strong>{trackProfile.musicalKey}</strong></span>}
-              {trackProfile.energyPct !== null && <span>Energy: <strong>{trackProfile.energyPct}%</strong></span>}
-            </div>
-            {trackProfile.transition && (
-              <div className="constellation-hud-path">
-                <span className="constellation-hud-path-label">
-                  Path from <strong>{trackProfile.transition.fromTrack}</strong>
-                </span>
-                <div className="constellation-hud-path-chips">
-                  <span>{trackProfile.transition.sameCluster ? 'Same cluster' : 'Cluster bridge'}</span>
-                  {trackProfile.transition.soundMatchPct !== null && (
-                    <span
-                      title={trackProfile.transition.soundMatchIsPercentile
-                        ? `Percentile rank of cosine similarity to ${trackProfile.transition.fromTrack} among ${trackProfile.transition.soundPoolSize.toLocaleString()} mapped tracks (${trackProfile.transition.soundSpaceLabel})`
-                        : `Cosine similarity to ${trackProfile.transition.fromTrack} (${trackProfile.transition.soundSpaceLabel})`}
-                    >
-                      Sound {trackProfile.transition.soundMatchIsPercentile ? formatPercentile(trackProfile.transition.soundMatchPct) : `${trackProfile.transition.soundMatchPct}%`} ({trackProfile.transition.soundSpaceLabel === 'metadata tags' ? 'tags' : 'audio'})
-                    </span>
-                  )}
-                  {trackProfile.transition.seamMatchPct !== null && (
-                    <span
-                      title={trackProfile.transition.seamMatchIsPercentile
-                        ? `Percentile rank of boundary seam cosine similarity from ${trackProfile.transition.fromTrack} among ${trackProfile.transition.seamPoolSize.toLocaleString()} mapped tracks (${trackProfile.transition.seamModel})`
-                        : `Boundary seam cosine similarity from ${trackProfile.transition.fromTrack} (${trackProfile.transition.seamModel})`}
-                    >
-                      Seam {trackProfile.transition.seamMatchIsPercentile ? formatPercentile(trackProfile.transition.seamMatchPct) : `${trackProfile.transition.seamMatchPct}%`}
-                    </span>
-                  )}
-                  {trackProfile.transition.bpmDelta !== null && (
-                    <span>{trackProfile.transition.bpmDelta >= 0 ? `+${trackProfile.transition.bpmDelta}` : trackProfile.transition.bpmDelta} BPM</span>
-                  )}
-                </div>
-              </div>
-            )}
-          </aside>
-        )}
-        {topGlowingSongs.length > 0 && (
-          <aside className="constellation-next-path" aria-label="Next constellation path" onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
-            <div className="constellation-next-path__head">
-              <span>NEXT CONSTELLATION PATH</span>
-              <span
-                title={highlightMode === 'shift'
-                  ? 'Signed 7-day interest shift vs baseline'
-                  : (tasteOverlay.anchorTrack
-                    ? `Percentile rank of cosine similarity to ${tasteOverlay.anchorTrack} among ${tasteOverlay.similarityPoolSize ? `${tasteOverlay.similarityPoolSize.toLocaleString()} ` : ''}mapped tracks (${galaxy.mode === 'audio' ? galaxy.audio?.model : 'metadata tags'})`
-                    : 'No taste or track signal')}
-              >
-                {highlightMode === 'shift' ? (tasteOverlay.hasSignal ? '7D SHIFT' : '') : (tasteOverlay.anchorSongKey ? 'SIMILARITY' : '')}
-              </span>
-            </div>
-            {highlightMode !== 'shift' && tasteOverlay.anchorTrack && (
-              <div
-                style={{
-                  fontSize: '0.67rem',
-                  color: 'var(--text-muted)',
-                  marginBottom: 4,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-                title={`Percentile rank of cosine similarity to ${tasteOverlay.anchorTrack} among mapped tracks`}
-              >
-                Match to {tasteOverlay.anchorTrack}
-              </div>
-            )}
-            <div className="constellation-next-path__list">
-              {topGlowingSongs.slice(0, 4).map((song, idx) => {
-                const metric = tasteOverlay.metricsByKey.get(song.songKey);
-                const valueLabel = formatNextPathValue({
-                  metric,
-                  highlightMode,
-                  hasSignal: tasteOverlay.hasSignal,
-                });
-                const valueTitle = highlightMode === 'shift'
-                  ? 'Signed 7-day interest shift vs baseline'
-                  : (Number.isFinite(metric?.similarityPct) && tasteOverlay.anchorTrack
-                    ? `${formatPercentile(metric.similarityPct)} closest to ${tasteOverlay.anchorTrack} among mapped tracks`
-                    : (Number.isFinite(metric?.focusPct)
-                      ? `${formatPercentile(metric.focusPct)} taste focus percentile`
-                      : undefined));
-                return (
-                  <button
-                    key={song.songKey}
-                    type="button"
-                    className="constellation-next-path__row"
-                    title={valueTitle}
-                    onClick={() => onPlaySong?.(song)}
-                  >
-                    <span className="constellation-next-path__idx">{idx + 1}.</span>
-                    <span className="constellation-next-path__dot" style={{ background: clusterColor(song.clusterId) }} />
-                    <span className="constellation-next-path__track">{cleanTrackTitle(song.track)}</span>
-                    {valueLabel !== null && <span className="constellation-next-path__pct">{valueLabel}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          </aside>
-        )}
+        {!isCompact && trackHud}
+        {!isCompact && nextPathPanel}
         {hoveredSong && (
           <div className="constellation-tooltip" style={{ left: `${tooltipPos.x + 14}px`, top: `${tooltipPos.y + 14}px` }}>
             <div className="tooltip-title">{cleanTrackTitle(hoveredSong.track) || 'Unknown Track'}</div>
@@ -1802,6 +1828,12 @@ export function ConstellationView({
           </div>
         )}
       </div>
+      {isCompact && (trackHud || nextPathPanel) && (
+        <div className="constellation-mobile-panels">
+          {trackHud}
+          {nextPathPanel}
+        </div>
+      )}
     </div>
   );
 }

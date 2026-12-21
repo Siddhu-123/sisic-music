@@ -17,6 +17,8 @@
 .navigation-confirm__actions { display: flex; justify-content: flex-end; gap: 12px; }
 .navigation-actions { display: grid; gap: 8px; }
 .galaxy-focus-ring { position: absolute; width: 30px; height: 30px; border: 3px solid var(--green); outline: 2px solid var(--text); border-radius: var(--radius-pill); transform: translate(-50%, -50%); pointer-events: none; }
-.navigation-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* top/left 0: left at its natural spot, a label inside a sideways-scrolling chip row
+   escaped the row and widened the whole page on phones (Explore 821px, Tasks 555px). */
+.navigation-sr-only { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .song-card__primary[role="button"] { cursor: pointer; }
 .navigation-actions-backdrop { z-index: 11000; }

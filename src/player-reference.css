@@ -303,3 +303,14 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
 /* Best Part and Queue share the second controls row, so the main row stays centred on Play. */
 .expanded-controls:has(> .expanded-controls__break) { row-gap: 0; }
 .expanded-controls__break { flex-basis: 100%; height: 10px; }
+
+/* Phones: Play and the seek bar must be on the first screen. The record shrinks to fit
+   the height, and the RPM/pitch panel moves below the song actions. */
+@media (max-width: 768px) {
+  .expanded-player--reference .expanded-player__layout { gap: 14px; }
+  .expanded-player--reference .expanded-player__art-container,
+  .expanded-player--reference .turntable-shell { display: contents; }
+  /* 440px = header, title block, seek bar and Play below the record. */
+  .expanded-player--reference .turntable { width: max(160px, min(100%, 36dvh, 100dvh - 440px)); justify-self: center; }
+  .expanded-player--reference .turntable__controls { order: 1; }
+}

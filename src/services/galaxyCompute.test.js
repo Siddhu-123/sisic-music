@@ -168,3 +168,11 @@ test('computeGalaxyWorkerRaw preserves cluster labels and handles empty inputs',
   ];
   assert.equal(labelCluster(rockSongs), 'Rock · Artist X');
 });
+
+test('labelCluster never names a cluster after the Unknown Artist placeholder', () => {
+  const songs = [
+    { songKey: 'u1', track: 'One', artist: 'Unknown Artist', genre: 'Romantic' },
+    { songKey: 'u2', track: 'Two', artist: 'Unknown Artist', genre: 'Romantic' },
+  ];
+  assert.equal(labelCluster(songs), 'Romantic');
+});

@@ -542,7 +542,7 @@ export function TasteDeckHud({
       {telemetry.focusMixes.length > 0 && (
         <section className="focus-mix-deck" aria-label="For your current focus">
           <div className="focus-mix-deck__head">
-            <span className="focus-mix-deck__eyebrow">FOR YOUR CURRENT FOCUS</span>
+            <span className="focus-mix-deck__eyebrow">For your current focus</span>
             <span className="focus-mix-deck__sub">Acoustic cluster &amp; seam continuity mixes</span>
           </div>
           <div className="focus-mix-deck__grid">

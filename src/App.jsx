@@ -2966,41 +2966,6 @@ function App() {
         )}
         <ImportStatusPanel jobs={importJobs} embeddingJobs={embeddingJobs} />
 
-        {view === VIEWS.DOWNLOADS && (
-        <section className="drive-summary" aria-label="Drive storage summary">
-          <div>
-            <span className="drive-summary__label" title="Indexed audio file sizes">Drive folder (indexed)</span>
-            <strong>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</strong>
-          </div>
-          <div>
-            <span className="drive-summary__label">Ready</span>
-            <strong>{libraryStats.ready.toLocaleString()} {libraryStats.ready === 1 ? 'ready track' : 'ready tracks'}</strong>
-          </div>
-          <div className={missingRequiredSongs.length > 0 ? 'drive-summary__warn' : ''}>
-            <span className="drive-summary__label">Playlist coverage</span>
-            <strong>{missingRequiredSongs.length.toLocaleString()} {missingRequiredSongs.length === 1 ? 'playlist song not in Drive' : 'playlist songs not in Drive'}</strong>
-          </div>
-          <div className={deletedRequiredSongs.length > 0 ? 'drive-summary__warn' : ''}>
-            <span className="drive-summary__label">Deleted history</span>
-            <strong>{driveDeletedSongs.length.toLocaleString()} {driveDeletedSongs.length === 1 ? 'deleted song' : 'deleted songs'}</strong>
-          </div>
-          <div>
-            <span className="drive-summary__label">Account free</span>
-            <strong>{(() => {
-              const limitBytes = parseFiniteNumber(driveQuota?.limitBytes);
-              const usageBytes = parseFiniteNumber(driveQuota?.usageBytes);
-              if (limitBytes !== null && limitBytes > 0 && usageBytes !== null) {
-                return formatBytes(Math.max(0, limitBytes - usageBytes));
-              }
-              return driveIndexesLoaded ? 'Unknown' : 'Loading…';
-            })()}</strong>
-          </div>
-          <button className="drive-summary__button" onClick={() => setShowStoragePanel(true)}>
-            <BarChart3 size={16} />
-            <span>Storage</span>
-          </button>
-        </section>
-        )}
 
         {view === VIEWS.HOME && (
           <>
@@ -3099,6 +3064,39 @@ function App() {
             <header className="main-view__header">
               <h1 className="main-view__title">Drive Tasks</h1>
             </header>
+            <section className="drive-summary" aria-label="Drive storage summary">
+              <div>
+                <span className="drive-summary__label" title="Indexed audio file sizes">Drive folder (indexed)</span>
+                <strong>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</strong>
+              </div>
+              <div>
+                <span className="drive-summary__label">Ready</span>
+                <strong>{libraryStats.ready.toLocaleString()} {libraryStats.ready === 1 ? 'ready track' : 'ready tracks'}</strong>
+              </div>
+              <div className={missingRequiredSongs.length > 0 ? 'drive-summary__warn' : ''}>
+                <span className="drive-summary__label">Playlist coverage</span>
+                <strong>{missingRequiredSongs.length.toLocaleString()} {missingRequiredSongs.length === 1 ? 'playlist song not in Drive' : 'playlist songs not in Drive'}</strong>
+              </div>
+              <div className={deletedRequiredSongs.length > 0 ? 'drive-summary__warn' : ''}>
+                <span className="drive-summary__label">Deleted history</span>
+                <strong>{driveDeletedSongs.length.toLocaleString()} {driveDeletedSongs.length === 1 ? 'deleted song' : 'deleted songs'}</strong>
+              </div>
+              <div>
+                <span className="drive-summary__label">Account free</span>
+                <strong>{(() => {
+                  const limitBytes = parseFiniteNumber(driveQuota?.limitBytes);
+                  const usageBytes = parseFiniteNumber(driveQuota?.usageBytes);
+                  if (limitBytes !== null && limitBytes > 0 && usageBytes !== null) {
+                    return formatBytes(Math.max(0, limitBytes - usageBytes));
+                  }
+                  return driveIndexesLoaded ? 'Unknown' : 'Loading…';
+                })()}</strong>
+              </div>
+              <button className="drive-summary__button" onClick={() => setShowStoragePanel(true)}>
+                <BarChart3 size={16} />
+                <span>Storage</span>
+              </button>
+            </section>
             <MacWorkerTasksPanel
               tasks={workerTasks}
               playableSongs={driveReadySongs}

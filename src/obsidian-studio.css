@@ -1246,6 +1246,7 @@
   font-size: 0.7rem;
   font-weight: 700;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--text-muted);
 }
 
@@ -1757,6 +1758,7 @@
     width: min(250px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 16px));
     max-height: calc(100dvh - var(--dock-clearance) - env(safe-area-inset-top, 0px) - 24px);
     overflow-y: auto;
+    background: var(--bg-elevated, #0e131f); /* the 90% panel colour let page text show through the menu */
   }
   .app-shell--studio .main-view {
     padding: 16px 14px var(--player-h);
@@ -2777,4 +2779,94 @@
   .app-shell--studio .sidebar--studio-rail .sidebar__nav-item,
   .app-shell--studio .sidebar--studio-rail .sidebar__import-btn { height: 34px; min-height: 0; }
   .app-shell--studio .sidebar--studio-rail .sidebar__nav-item { height: 34px; min-height: 0; }
+}
+
+/* Galaxy on phones: the chips, the playing-track card and the next-path list sit
+   above and below the map instead of on it, so they no longer cover the map,
+   its zoom bar or each other. */
+@media (max-width: 768px) {
+  .constellation-view--compact .constellation-header--studio { justify-content: flex-start; gap: 6px; padding-bottom: 2px; }
+  .constellation-view--compact .constellation-title-group { flex-basis: 100%; }
+  .constellation-view--compact .constellation-title__count { display: block; margin-top: 2px; font-size: .7rem; }
+  /* The count line already says how many tracks are mapped; the subtitle repeated it and pushed the map down. */
+  .constellation-view--compact .constellation-subtitle { display: none; }
+  .constellation-view--compact .constellation-filters--center,
+  .constellation-view--compact .constellation-controls--compact { display: contents; }
+  .constellation-view--compact .constellation-canvas-top { position: static; pointer-events: auto; }
+  .constellation-view--compact .constellation-cluster-legend small { flex: none; white-space: nowrap; }
+  .constellation-view--compact .constellation-now-playing { display: none; }
+  /* Shorter map so the cards below peek out; a finger on the map moves the map, not the page. */
+  .main-view--constellation .constellation-view--compact .constellation-canvas-wrapper { height: clamp(300px, 50dvh, 520px); min-height: 300px; }
+  .constellation-mobile-panels { display: grid; gap: 10px; }
+  .constellation-mobile-panels > aside { position: static; width: auto; max-width: none; }
+}
+
+/* Phones: the three status pills stay on one swipeable line instead of wrapping onto a second row on every screen. */
+@media (max-width: 768px) {
+  .studio-telemetry-pills { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -14px; padding-inline: 14px; }
+  .studio-telemetry-pills::-webkit-scrollbar { display: none; }
+  .studio-pill { flex: none; }
+}
+
+/* ── Phone layout pass (2026-12-22): music first, one spacing rhythm, titled sections ── */
+@media (max-width: 768px) {
+  /* Home: the mixes and the music rails come first; the taste-model telemetry moves below them. */
+  .main-view:has(> .taste-deck-wrapper) { display: flex; flex-direction: column; }
+  .main-view:has(> .taste-deck-wrapper) > *,
+  .main-view > .taste-deck-wrapper > * { flex-shrink: 0; }
+  .main-view > .taste-deck-wrapper { display: contents; }
+  .main-view > .taste-deck-wrapper > .focus-mix-deck { order: 1; margin-bottom: 28px; }
+  .main-view:has(> .taste-deck-wrapper) > .home-section { order: 2; margin-bottom: 28px; }
+  .main-view > .taste-deck-wrapper > .taste-deck-hud { order: 3; margin-bottom: 14px; }
+  .main-view > .taste-deck-wrapper > .home-precision-split { order: 4; margin-bottom: 28px; }
+
+  /* Mixes: a titled, swipeable row like the other rails, instead of four stacked cards. */
+  .focus-mix-deck__head { display: grid; gap: 2px; }
+  .focus-mix-deck__eyebrow { font-family: inherit; font-size: 1.05rem; letter-spacing: -0.01em; text-transform: none; color: var(--text); }
+  .focus-mix-deck__grid {
+    grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: min(72%, 260px);
+    overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;
+    margin-inline: -14px; padding: 2px 14px 4px; scroll-padding-inline: 14px;
+  }
+  .focus-mix-deck__grid::-webkit-scrollbar { display: none; }
+  .focus-mix-card { scroll-snap-align: start; padding: 12px 14px; gap: 8px; }
+
+  /* Precision tracklists: title above artist so neither is cut to a few letters. */
+  .precision-table { padding: 12px 14px; }
+  .precision-row { padding: 8px 4px; }
+  .precision-row__name { flex-direction: column; align-items: flex-start; gap: 1px; }
+  .precision-row__name strong, .precision-row__name small { max-width: 100%; }
+
+  /* Explore: a short header (title + its search), and the 13 library mixes as one swipeable row
+     instead of a seven-row grid (1,700 px) that pushed every other section far down. */
+  .explore-hero { gap: 12px; padding: 16px; }
+  .explore-hero > div > p { display: none; }
+  .explore-mix-grid {
+    grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: min(42%, 190px);
+    overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;
+    margin-inline: -14px; padding: 2px 14px 4px; scroll-padding-inline: 14px;
+  }
+  .explore-mix-grid::-webkit-scrollbar { display: none; }
+  .explore-mix-card { scroll-snap-align: start; }
+
+  /* Ready: the track count and Play all share one line. */
+  .library-count { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-bottom: 14px; }
+  .library-count .library-count__action { display: inline-flex; margin: 0; min-height: 40px; padding: 6px 16px; }
+  /* Tasks: the five worker counters in three short columns instead of three tall rows. */
+  .mac-worker-tasks__metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .mac-worker-tasks__metrics > div { padding: 10px; gap: 3px; }
+  .mac-worker-tasks__metrics span { font-size: .62rem; letter-spacing: .02em; }
+  /* Sheets: the overlay already covers and blurs the player and nav bar, so the 180 px kept free
+     for them was an empty band under every sheet. The sheet now uses that height. */
+  .modal-overlay,
+  .modal-backdrop { padding-bottom: calc(var(--modal-gutter) + env(safe-area-inset-bottom, 0px)); }
+  /* Taste profile: one padding, and the sticky header's negative margins match it, so the sheet no longer scrolls sideways. */
+  .taste-profile-modal { padding: 16px 14px; }
+  .taste-profile-modal .taste-modal-header { margin: -16px -14px 16px; padding: 16px 14px 14px; }
+  /* Storage: action buttons wrap onto new lines instead of running off the sheet or squeezing their labels. */
+  .panel-actions { flex-wrap: wrap; }
+  .panel-actions > .panel-action-btn { flex: 1 1 auto; white-space: nowrap; justify-content: center; }
+  /* Song info: a long title could not shrink, pushing Edit/Close off the sheet and making it scroll sideways. It now wraps. */
+  .song-info-panel .panel-header > :first-child { flex: 1 1 auto; min-width: 0; }
+  .song-info-panel .panel-header :is(h2, h3) { white-space: normal; overflow-wrap: anywhere; }
 }
