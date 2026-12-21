@@ -15,6 +15,8 @@ import {
 import { songLinkProps } from '../songActions.js';
 import { getSongGenres, getSongMoods } from '../../services/exploreService.js';
 import { formatPercentile } from '../../services/matchCalibration.js';
+import { useCompactLayout } from '../../hooks/useCompactLayout.js';
+import { PhoneSheet } from '../PhoneLayout.jsx';
 
 const MAX_CLUSTER_SONGS = 5000;
 const CLUSTER_COLORS = ['#78a7ff', '#c48cff', '#55d6be', '#ffb86b', '#ff7f9f', '#e7df78', '#74d99f', '#a7a7ff'];
@@ -335,19 +337,6 @@ function createEdgeProgram(gl) {
   );
 }
 
-const COMPACT_QUERY = '(max-width: 768px)';
-
-function useCompactLayout() {
-  const [compact, setCompact] = useState(() => typeof window !== 'undefined' && window.matchMedia?.(COMPACT_QUERY).matches);
-  useEffect(() => {
-    const query = window.matchMedia?.(COMPACT_QUERY);
-    if (!query) return undefined;
-    const update = () => setCompact(query.matches);
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  }, []);
-  return Boolean(compact);
-}
 
 export function ConstellationView({
   songs = [],
@@ -514,6 +503,7 @@ export function ConstellationView({
   );
   const galaxy = cachedGalaxy || (isAsyncMatch ? asyncGalaxyState.galaxy : null) || asyncGalaxyState?.galaxy || null;
   const isCompact = useCompactLayout();
+  const [phoneSheet, setPhoneSheet] = useState(''); // '' | 'tags' | 'clusters' (phones only)
   const isGalaxyReady = Boolean(galaxy);
   const points = galaxy?.points || EMPTY_ARRAY;
   const clusters = galaxy?.clusters || EMPTY_ARRAY;
@@ -1320,13 +1310,7 @@ export function ConstellationView({
     ? `Mapped by how ${galaxy.audio.count.toLocaleString()} ready tracks sound (${galaxy.audio.model}).`
     : 'Mapped by title, artist and mood tags.';
 
-  const mapTopOverlay = (
-    <div
-      className="constellation-canvas-top"
-      onPointerDown={e => e.stopPropagation()}
-      onClick={e => e.stopPropagation()}
-    >
-      {categories.length > 0 && (
+  const categoryLegend = categories.length > 0 && (
         <div className="constellation-cluster-legend" role="group" aria-label="Genre and tag categories">
           {categories.map(({ label, songs: catSongs }) => {
             const isSelected = selectedCategory === label;
@@ -1347,7 +1331,8 @@ export function ConstellationView({
             );
           })}
         </div>
-      )}
+  );
+  const clusterLegend = (
       <div className="constellation-cluster-legend" role="group" aria-label="Clusters">
         {clusters.map(({ clusterId, songs: clusterSongs, label }) => {
           const stats = tasteOverlay.clusterSummary?.get(clusterId);
@@ -1414,7 +1399,8 @@ export function ConstellationView({
           </small>
         )}
       </div>
-      {(currentPoint || selectedCluster || selectedCategoryObj) && (
+  );
+  const statusRow = (currentPoint || selectedCluster || selectedCategoryObj) && (
         <div className="constellation-status-row">
           {currentPoint && (
             <div className="constellation-now-playing">
@@ -1458,7 +1444,39 @@ export function ConstellationView({
             </div>
           )}
         </div>
-      )}
+  );
+  const mapTopOverlay = (
+    <div
+      className="constellation-canvas-top"
+      onPointerDown={e => e.stopPropagation()}
+      onClick={e => e.stopPropagation()}
+    >
+      {categoryLegend}
+      {clusterLegend}
+      {statusRow}
+    </div>
+  );
+  // Phones: two buttons open the tag and cluster lists in a sheet, instead of chip rows above the map.
+  const phoneBrowse = (
+    <div className="constellation-phone-browse">
+      <div className="constellation-browse-triggers">
+        {categories.length > 0 && (
+          <button type="button" className={`constellation-browse-trigger${selectedCategory ? ' constellation-browse-trigger--active' : ''}`} aria-haspopup="dialog" onClick={() => setPhoneSheet('tags')}>
+            <span>{selectedCategory || 'Tags'}</span><small>{categories.length}</small>
+          </button>
+        )}
+        <button type="button" className={`constellation-browse-trigger${selectedCluster ? ' constellation-browse-trigger--active' : ''}`} aria-haspopup="dialog" onClick={() => setPhoneSheet('clusters')}>
+          {selectedCluster && <i style={{ background: clusterColor(selectedCluster.clusterId) }} />}
+          <span>{selectedCluster ? selectedCluster.label : 'Clusters'}</span><small>{clusters.length}</small>
+        </button>
+      </div>
+      {statusRow}
+      <PhoneSheet open={phoneSheet === 'tags'} title="Tags" onClose={() => setPhoneSheet('')}>
+        <div className="constellation-sheet-list" onClick={event => { if (event.target.closest('.constellation-cluster-chip')) setPhoneSheet(''); }}>{categoryLegend}</div>
+      </PhoneSheet>
+      <PhoneSheet open={phoneSheet === 'clusters'} title="Clusters" onClose={() => setPhoneSheet('')}>
+        <div className="constellation-sheet-list" onClick={event => { if (event.target.closest('.constellation-cluster-chip')) setPhoneSheet(''); }}>{clusterLegend}</div>
+      </PhoneSheet>
     </div>
   );
   const trackHud = (
@@ -1589,6 +1607,18 @@ export function ConstellationView({
     )
   );
 
+  const povToggle = (
+    <button
+      type="button"
+      className={`filter-chip ${povMode ? 'filter-chip--active' : ''}`}
+      aria-pressed={povMode}
+      onClick={() => setPovMode(value => !value)}
+      title={povMode ? 'Switch to zoomed-out galaxy overview' : 'Switch to first-person view inside the galaxy'}
+    >
+      <Navigation size={12} style={{ marginRight: 5 }} />{povMode ? 'First-person' : 'Overview'}
+    </button>
+  );
+
   return (
     <div className={`constellation-view${isCompact ? ' constellation-view--compact' : ''}`}>
       <div className="constellation-header constellation-header--studio">
@@ -1596,9 +1626,9 @@ export function ConstellationView({
           <Sparkles className="constellation-icon" size={18} />
           <div>
             <h2 className="constellation-title">
-              MUSIC GALAXY{' '}
+              {isCompact ? 'Galaxy' : 'MUSIC GALAXY'}{' '}
               <span className="constellation-title__count">
-                · {points.length.toLocaleString()} of {totalReadyCount.toLocaleString()} ready tracks mapped
+                {isCompact ? `${points.length.toLocaleString()} mapped` : `· ${points.length.toLocaleString()} of ${totalReadyCount.toLocaleString()} ready tracks mapped`}
                 {isCapped ? ` · sampled ${filteredSongs.length.toLocaleString()} of ${eligibleSongs.length.toLocaleString()} (cap ${MAX_CLUSTER_SONGS.toLocaleString()})` : ''}
               </span>
             </h2>
@@ -1615,15 +1645,7 @@ export function ConstellationView({
         </div>
 
         <div className="constellation-controls constellation-controls--compact">
-          <button
-            type="button"
-            className={`filter-chip ${povMode ? 'filter-chip--active' : ''}`}
-            aria-pressed={povMode}
-            onClick={() => setPovMode(value => !value)}
-            title={povMode ? 'Switch to zoomed-out galaxy overview' : 'Switch to first-person view inside the galaxy'}
-          >
-            <Navigation size={12} style={{ marginRight: 5 }} />{povMode ? 'First-person' : 'Overview'}
-          </button>
+          {!isCompact && povToggle}
           <details
             ref={popoverRef}
             className="constellation-popover"
@@ -1631,9 +1653,15 @@ export function ConstellationView({
             onToggle={event => setPopoverOpen(event.currentTarget.open)}
           >
             <summary className="filter-chip" title="Filter map source, space, and FPS preset">
-              <SlidersHorizontal size={12} style={{ marginRight: 5 }} />Filter &amp; GPU
+              <SlidersHorizontal size={12} style={{ marginRight: 5 }} />{isCompact ? 'Options' : <>Filter &amp; GPU</>}
             </summary>
             <div className="constellation-popover__panel" onClick={e => e.stopPropagation()}>
+              {isCompact && (
+                <div className="constellation-popover__section">
+                  <span>View</span>
+                  <div className="constellation-filters">{povToggle}</div>
+                </div>
+              )}
               <div className="constellation-popover__section">
                 <span>Performance: {PERF_PRESETS[perfMode]?.label}</span>
                 <div className="constellation-filters" role="group" aria-label="Rendering performance">
@@ -1708,12 +1736,12 @@ export function ConstellationView({
               onClick={handleQueueTopFocus}
               title={`Queue top ${topGlowingSongs.length} glowing ready ${topGlowingSongs.length === 1 ? 'track' : 'tracks'} matching the current view`}
             >
-              <ListPlus size={13} />Queue glowing ({topGlowingSongs.length})
+              <ListPlus size={13} />{isCompact ? 'Queue' : 'Queue glowing'} ({topGlowingSongs.length})
             </button>
           )}
         </div>
       </div>
-      {isCompact && mapTopOverlay}
+      {isCompact && phoneBrowse}
       <div
         className={`constellation-canvas-wrapper ${isPanDragging ? 'is-pan-dragging' : (dragMode === 'pan' || spacePanActive ? 'is-pan-cursor' : '')}`}
         ref={wrapperRef}

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Compass, Music2, Search, Sparkles } from 'lucide-react';
 import { AsyncArtworkImage } from './Components.jsx';
+import { CompactShelf, PhoneSheet } from './PhoneLayout.jsx';
+import { useCompactLayout } from '../hooks/useCompactLayout.js';
 import {
   EXPLORE_PAGE_SIZE,
   buildExploreMixes,
@@ -44,9 +46,7 @@ function SongRail({ title, subtitle, songs, renderSong }) {
           {subtitle && <p>{subtitle}</p>}
         </div>
       </div>
-      <div className="content-rail">
-        {songs.map(song => renderSong(song, songs))}
-      </div>
+      <CompactShelf items={songs} renderItem={song => renderSong(song, songs)} />
     </section>
   );
 }
@@ -70,6 +70,8 @@ export function ExploreView({
   const [pageState, setPageState] = useState({ key: '', limit: EXPLORE_PAGE_SIZE });
   const [activeMixId, setActiveMixId] = useState('');
   const [devilMixBusy, setDevilMixBusy] = useState(false);
+  const isCompact = useCompactLayout();
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const devilMixBusyRef = useRef(false);
 
   // Heavy derived data is computed after first paint and cached across mounts (module-level), so a
@@ -173,27 +175,8 @@ export function ExploreView({
     if (songs.length) onPlayMix?.(songs, { sourceType: 'mix', sourceId });
   };
 
-  return (
-    <div className="explore-view">
-      <header className="explore-hero">
-        <div>
-          <span className="explore-hero__eyebrow"><Compass size={15} /> DISCOVER YOUR LIBRARY</span>
-          <h1 className="main-view__title">Explore</h1>
-          <p>Search, filter, and listen through collections built from your own music.</p>
-        </div>
-        <div className="search-box explore-search-box">
-          <Search size={18} className="search-box__icon" />
-          <input
-            type="search"
-            placeholder="Search Explore…"
-            aria-label="Search Explore by song, artist, album, or mood"
-            value={query}
-            onChange={event => { setQuery(event.target.value); setActiveMixId(''); }}
-            autoComplete="off"
-          />
-        </div>
-      </header>
-
+  const activeFilterCount = [genre, mood, availability !== 'all'].filter(Boolean).length;
+  const filterSection = (
       <section className="explore-filters" aria-label="Explore filters">
         <div className="explore-filter-row">
           <span>Genres</span>
@@ -237,11 +220,49 @@ export function ExploreView({
           ))}
         </div>
       </section>
+  );
+
+  return (
+    <div className="explore-view">
+      <header className="explore-hero">
+        <div>
+          <span className="explore-hero__eyebrow"><Compass size={15} /> DISCOVER YOUR LIBRARY</span>
+          <h1 className="main-view__title">Explore</h1>
+          <p>Search, filter, and listen through collections built from your own music.</p>
+        </div>
+        <div className="search-box explore-search-box">
+          <Search size={18} className="search-box__icon" />
+          <input
+            type="search"
+            placeholder="Search Explore…"
+            aria-label="Search Explore by song, artist, album, or mood"
+            value={query}
+            onChange={event => { setQuery(event.target.value); setActiveMixId(''); }}
+            autoComplete="off"
+          />
+        </div>
+        {isCompact && (
+          <div className="explore-phone-filters">
+            <button type="button" className="explore-chip explore-filters-trigger" aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
+              Filters{activeFilterCount ? ` (${activeFilterCount})` : ''}
+            </button>
+            {genre && <button type="button" className="explore-chip is-active" onClick={() => setGenre('')} aria-label={`Remove genre ${genre}`}>{genre} ×</button>}
+            {mood && <button type="button" className="explore-chip is-active" onClick={() => setMood('')} aria-label={`Remove mood ${mood}`}>{mood} ×</button>}
+            {availability !== 'all' && <button type="button" className="explore-chip is-active" onClick={() => setAvailability('all')}>Ready to play ×</button>}
+            <PhoneSheet open={filtersOpen} title="Filters" onClose={() => setFiltersOpen(false)}>
+              {filterSection}
+              <button type="button" className="shelf-more" onClick={() => setFiltersOpen(false)}>Show results</button>
+            </PhoneSheet>
+          </div>
+        )}
+      </header>
+
+      {!isCompact && filterSection}
 
       {gemmaVectors?.size > 0 && (
         <section className="explore-section" aria-label="Flow mixes">
           <div className="explore-section__heading"><div><h2>Flow mixes</h2></div></div>
-          <div className="explore-filter-row">
+          <div className="explore-filter-row explore-flow-grid">
             <button type="button" className="explore-chip" onClick={() => playFlowMix('long')}>3-hour flow</button>
             <button type="button" className="explore-chip" disabled={devilMixBusy} onClick={() => playFlowMix('devil')}>{devilMixBusy ? 'Ordering…' : 'Devil mix'}</button>
             <button type="button" className="explore-chip" onClick={() => playFlowMix('infinite')}>Infinite radio</button>
@@ -265,7 +286,7 @@ export function ExploreView({
             {activeMix && <button className="explore-clear" type="button" onClick={() => setActiveMixId('')}>Clear mix</button>}
           </div>
           {activeMix ? (
-            <div className="content-rail">{activeMix.songs.map(song => renderSong(song, activeMix.songs, { sourceType: 'mix', sourceId: activeMix.id }))}</div>
+            <CompactShelf items={activeMix.songs} renderItem={song => renderSong(song, activeMix.songs, { sourceType: 'mix', sourceId: activeMix.id })} />
           ) : resultPage.items.length ? (
             <>
               <div className="songs-grid explore-results-grid">{resultPage.items.map(song => renderSong(song, query.trim() ? null : filteredSongs, { isSearch: Boolean(query.trim()), searchText: query }))}</div>
@@ -293,8 +314,7 @@ export function ExploreView({
               </div>
               <Sparkles size={20} aria-hidden="true" />
             </div>
-            <div className="explore-mix-grid">
-              {taste.mixes.map(mix => {
+            <CompactShelf className="explore-mix-grid" items={taste.mixes} renderItem={mix => {
                 const seenArt = new Set();
                 const mosaicSongs = [];
                 for (const candidate of mix.songs) {
@@ -323,8 +343,7 @@ export function ExploreView({
                     <small>{mix.songs.length} songs · {mix.subtitle}</small>
                   </button>
                 );
-              })}
-            </div>
+              }} />
           </section>
 
           <SongRail title="Suggested for you" subtitle="A gentle next set from your own library" songs={taste.suggestions.slice(0, 8)} renderSong={(song, list) => renderSong(song, list, { sourceType: 'mix', sourceId: 'suggested-for-you' })} />

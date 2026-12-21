@@ -38,6 +38,7 @@ import { groupAlbums, groupArtists, songMatchesFilter, albumFilterLabel } from '
 import { VirtualSongGrid } from './components/VirtualSongGrid.jsx';
 import { ThemeToggle } from './components/ThemeToggle.jsx';
 import { StudioTopBar, TasteDeckHud } from './components/TasteDeckHud.jsx';
+import { CompactShelf } from './components/PhoneLayout.jsx';
 import { hydrateFromDevCache } from './services/devCacheHydration.js';
 import { ToastContainer } from './components/Toast.jsx';
 import { AsyncBoundary } from './components/AsyncBoundary.jsx';
@@ -2997,16 +2998,17 @@ function App() {
                     </button>
                   )}
                 </div>
-                <div className="content-rail">
-                  {visiblePlaylists.slice(0, 12).map(playlist => (
+                <CompactShelf
+                  items={visiblePlaylists.slice(0, 12)}
+                  renderItem={playlist => (
                     <PlaylistTile
                       key={playlist.playlistKey}
                       playlist={playlist}
                       songs={playlistPreviewSongs.get(playlist.playlistKey) || []}
                       onOpen={() => { setSelectedPlaylistKey(playlist.playlistKey); setPlaylistFilterQuery(''); }}
                     />
-                  ))}
-                </div>
+                  )}
+                />
               </section>
             )}
 
@@ -3016,36 +3018,28 @@ function App() {
                   <TrendingUp size={18} style={{ marginRight: 8, verticalAlign: 'middle' }} />
                   Most Played
                 </h2>
-                <div className="content-rail">
-                  {topPlayed.map(song => renderSongCard(song, topPlayed))}
-                </div>
+                <CompactShelf items={topPlayed} renderItem={song => renderSongCard(song, topPlayed)} />
               </section>
             )}
 
             {continueListening.length > 0 && (
               <section className="home-section">
                 <h2 className="home-section__title">Continue listening</h2>
-                <div className="content-rail">
-                  {continueListening.map(song => renderSongCard(song, continueListening))}
-                </div>
+                <CompactShelf items={continueListening} renderItem={song => renderSongCard(song, continueListening)} />
               </section>
             )}
 
             {recentlyAdded.length > 0 && (
               <section className="home-section">
                 <h2 className="home-section__title">Recently added</h2>
-                <div className="content-rail">
-                  {recentlyAdded.map(song => renderSongCard(song, recentlyAdded))}
-                </div>
+                <CompactShelf items={recentlyAdded} renderItem={song => renderSongCard(song, recentlyAdded)} />
               </section>
             )}
 
             {availableSongs.length > 0 && (
               <section className="home-section">
                 <h2 className="home-section__title">Ready to Play</h2>
-                <div className="content-rail">
-                  {availableSongs.slice(0, 8).map(song => renderSongCard(song, availableSongs))}
-                </div>
+                <CompactShelf items={availableSongs.slice(0, 8)} renderItem={song => renderSongCard(song, availableSongs)} />
               </section>
             )}
 

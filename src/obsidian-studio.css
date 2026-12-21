@@ -1780,15 +1780,6 @@
     height: clamp(380px, 58dvh, 620px);
     min-height: 360px;
   }
-  .constellation-canvas-top .constellation-cluster-legend {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding: 2px 0 4px;
-  }
-  .constellation-canvas-top .constellation-cluster-legend::-webkit-scrollbar {
-    display: none;
-  }
   .player-dock-right {
     display: contents;
   }
@@ -1933,19 +1924,6 @@
   overflow-x: visible;
   padding: 2px 0;
   gap: 6px;
-}
-
-@media (max-width: 768px) {
-  .constellation-canvas-top .constellation-cluster-legend {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    margin-inline: 0;
-    padding: 2px 0 4px;
-  }
-  .constellation-canvas-top .constellation-cluster-legend::-webkit-scrollbar {
-    display: none;
-  }
 }
 
 .constellation-canvas-top .constellation-cluster-chip,
@@ -2792,20 +2770,12 @@
   .constellation-view--compact .constellation-subtitle { display: none; }
   .constellation-view--compact .constellation-filters--center,
   .constellation-view--compact .constellation-controls--compact { display: contents; }
-  .constellation-view--compact .constellation-canvas-top { position: static; pointer-events: auto; }
-  .constellation-view--compact .constellation-cluster-legend small { flex: none; white-space: nowrap; }
   .constellation-view--compact .constellation-now-playing { display: none; }
   /* Shorter map so the cards below peek out; a finger on the map moves the map, not the page. */
-  .main-view--constellation .constellation-view--compact .constellation-canvas-wrapper { height: clamp(300px, 50dvh, 520px); min-height: 300px; }
+  /* The map fills what is left above the player, so its zoom bar is on the first screen; the cards below it scroll up. */
+  .main-view--constellation .constellation-view--compact .constellation-canvas-wrapper { height: clamp(280px, calc(100dvh - var(--dock-clearance, 190px) - 290px), 520px); min-height: 280px; }
   .constellation-mobile-panels { display: grid; gap: 10px; }
   .constellation-mobile-panels > aside { position: static; width: auto; max-width: none; }
-}
-
-/* Phones: the three status pills stay on one swipeable line instead of wrapping onto a second row on every screen. */
-@media (max-width: 768px) {
-  .studio-telemetry-pills { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -14px; padding-inline: 14px; }
-  .studio-telemetry-pills::-webkit-scrollbar { display: none; }
-  .studio-pill { flex: none; }
 }
 
 /* ── Phone layout pass (2026-12-22): music first, one spacing rhythm, titled sections ── */
@@ -2820,16 +2790,12 @@
   .main-view > .taste-deck-wrapper > .taste-deck-hud { order: 3; margin-bottom: 14px; }
   .main-view > .taste-deck-wrapper > .home-precision-split { order: 4; margin-bottom: 28px; }
 
-  /* Mixes: a titled, swipeable row like the other rails, instead of four stacked cards. */
+  /* Mixes: a titled 2 × 2 grid, all four visible without swiping. */
   .focus-mix-deck__head { display: grid; gap: 2px; }
   .focus-mix-deck__eyebrow { font-family: inherit; font-size: 1.05rem; letter-spacing: -0.01em; text-transform: none; color: var(--text); }
-  .focus-mix-deck__grid {
-    grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: min(72%, 260px);
-    overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;
-    margin-inline: -14px; padding: 2px 14px 4px; scroll-padding-inline: 14px;
-  }
-  .focus-mix-deck__grid::-webkit-scrollbar { display: none; }
-  .focus-mix-card { scroll-snap-align: start; padding: 12px 14px; gap: 8px; }
+  .focus-mix-deck__sub { display: none; }
+  .focus-mix-deck__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .focus-mix-card { padding: 10px; gap: 6px; min-width: 0; }
 
   /* Precision tracklists: title above artist so neither is cut to a few letters. */
   .precision-table { padding: 12px 14px; }
@@ -2837,17 +2803,10 @@
   .precision-row__name { flex-direction: column; align-items: flex-start; gap: 1px; }
   .precision-row__name strong, .precision-row__name small { max-width: 100%; }
 
-  /* Explore: a short header (title + its search), and the 13 library mixes as one swipeable row
-     instead of a seven-row grid (1,700 px) that pushed every other section far down. */
+  /* Explore: a short header (title + its search); the library mixes are a 2-column grid of four with "Show all". */
   .explore-hero { gap: 12px; padding: 16px; }
   .explore-hero > div > p { display: none; }
-  .explore-mix-grid {
-    grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: min(42%, 190px);
-    overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none;
-    margin-inline: -14px; padding: 2px 14px 4px; scroll-padding-inline: 14px;
-  }
-  .explore-mix-grid::-webkit-scrollbar { display: none; }
-  .explore-mix-card { scroll-snap-align: start; }
+  .explore-mix-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 
   /* Ready: the track count and Play all share one line. */
   .library-count { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-bottom: 14px; }
@@ -2869,4 +2828,94 @@
   /* Song info: a long title could not shrink, pushing Edit/Close off the sheet and making it scroll sideways. It now wraps. */
   .song-info-panel .panel-header > :first-child { flex: 1 1 auto; min-width: 0; }
   .song-info-panel .panel-header :is(h2, h3) { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* ── Phones, no sideways rows (2026-12-22) ──
+   Every chip row, card rail and summary fits the screen width: short lists wrap or form a grid,
+   long lists open in a bottom sheet, shelves show four cards with "Show all". */
+.phone-sheet-backdrop {
+  position: fixed; inset: 0; z-index: 1200;
+  display: flex; align-items: flex-end; justify-content: center;
+  background: rgba(3, 6, 12, 0.62);
+}
+.phone-sheet {
+  width: 100%; max-width: 560px; max-height: min(78dvh, 640px);
+  display: flex; flex-direction: column;
+  background: var(--bg-elevated, #0e131f);
+  border: 1px solid var(--obsidian-hairline-cyan, rgba(255, 255, 255, 0.12)); border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  outline: none;
+}
+.phone-sheet__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 10px; }
+.phone-sheet__header h2 { margin: 0; font-size: 1.05rem; color: var(--text); }
+.phone-sheet__close { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--obsidian-hairline, rgba(255, 255, 255, 0.1)); background: transparent; color: var(--text-muted); }
+.phone-sheet__body { overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 16px; display: grid; gap: 12px; }
+/* Lists inside a sheet: one full-width row per item. */
+.phone-sheet .constellation-cluster-legend { display: grid; gap: 6px; margin: 0; padding: 0; overflow: visible; }
+.phone-sheet .constellation-cluster-chip { width: 100%; min-height: 44px; justify-content: flex-start; white-space: normal; text-align: left; padding: 8px 12px; }
+.phone-sheet .constellation-cluster-legend small { white-space: normal; color: var(--text-muted); }
+.phone-sheet .studio-telemetry-pills { display: grid; gap: 8px; }
+.phone-sheet .studio-pill { width: 100%; min-height: 44px; justify-content: flex-start; white-space: normal; text-align: left; }
+.phone-sheet .explore-filters { display: grid; gap: 14px; }
+.shelf-more {
+  width: 100%; min-height: 42px; margin-top: 10px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm, 10px); border: 1px solid var(--obsidian-hairline, rgba(255, 255, 255, 0.1));
+  background: var(--bg-raised, rgba(255, 255, 255, 0.04)); color: var(--text); font-weight: 600; font-size: .85rem;
+}
+
+@media (max-width: 768px) {
+  /* Top bar: search and one status button on a single line; the details open in a sheet. */
+  .studio-topbar { flex-wrap: nowrap; gap: 8px; }
+  .studio-command-search { flex: 1 1 0; min-width: 0; }
+  .studio-status-trigger { flex: 0 0 auto; min-width: 44px; min-height: 44px; padding: 0 12px; justify-content: center; }
+  /* Explore has its own search box; the global one above it was a second, different search. */
+  .main-view:has(> .explore-view) .studio-topbar { display: none; }
+
+  /* Shelves: two columns, four cards, then "Show all". */
+  .content-rail {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+    overflow: visible; padding: 0; scroll-snap-type: none;
+    mask-image: none; -webkit-mask-image: none;
+  }
+  .content-rail > * { min-width: 0; width: auto; }
+  .content-rail > .song-card { flex: none; min-height: 0; }
+  .content-rail > .song-card .song-card__primary { min-height: 0; }
+
+  /* Galaxy: short header, Focus/Shifts/All as one segmented row, Tags and Clusters as two sheet buttons. */
+  .constellation-view--compact .constellation-filters--center { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; flex-basis: 100%; }
+  .constellation-view--compact .constellation-filters--center .filter-chip { justify-content: center; min-height: 36px; }
+  .constellation-phone-browse { display: grid; gap: 8px; margin-bottom: 10px; }
+  .constellation-browse-triggers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .constellation-browse-trigger {
+    display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 40px; padding: 6px 12px;
+    border-radius: var(--radius-sm, 10px); border: 1px solid var(--obsidian-hairline, rgba(255, 255, 255, 0.1));
+    background: var(--bg-raised, rgba(255, 255, 255, 0.04)); color: var(--text); font-size: .82rem; font-weight: 600;
+  }
+  .constellation-browse-trigger > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  .constellation-browse-trigger > small { flex: none; color: var(--text-muted); font-weight: 500; }
+  .constellation-browse-trigger > i { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+  .constellation-browse-trigger--active { border-color: var(--obsidian-cyan, #4fd1e8); }
+  .constellation-phone-browse .constellation-status-row { position: static; display: grid; gap: 6px; }
+  .constellation-phone-browse .constellation-cluster-focus-bar { flex-wrap: wrap; }
+
+  /* Explore: Filters button plus the active filters; the three flow mixes share one row. */
+  .explore-phone-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+  .explore-flow-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .explore-flow-grid > button { justify-content: center; text-align: center; white-space: normal; min-height: 40px; padding: 6px 4px; }
+
+  /* Home: the four taste bars as a 2 × 2 grid (two 150 px columns missed 375 px by 1 px). */
+  .taste-deck-hud__bars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Mix names wrap onto two lines instead of being cut to a few words in the narrow columns. */
+  .focus-mix-card__title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+  /* Tasks: the three worker groups as one segmented row. */
+  .download-status-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; overflow: visible; }
+  .download-status-tab { min-width: 0; white-space: normal; text-align: center; justify-content: center; }
+
+  /* Full player: the crate is a 2-column grid of four instead of a sideways strip ("View queue" shows the rest). */
+  .expanded-crate-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; overflow: visible; padding: 4px 0 12px; }
+  .expanded-crate-row > :nth-child(n + 5) { display: none; }
+  .expanded-player--reference .crate-card { flex: none !important; width: auto; }
 }

@@ -1,6 +1,6 @@
 import { cleanTrackTitle } from '../services/titleClean.js';
 import { createResultCache } from '../services/exploreCache.js';
-import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Activity, Cpu, Database, Play, Search, Sparkles } from 'lucide-react';
 import { buildContextualTasteProfile, rankContextualSongs } from '../services/contextualRecommendationService.js';
 import { outcomeWeight } from '../services/behaviourLearning.js';
@@ -10,6 +10,8 @@ import { EMBEDDING_DIMENSIONS } from '../services/tasteEmbeddingService.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 import { dot } from '../services/tasteInterests.js';
 import { getSongKey } from '../songIdentity.js';
+import { PhoneSheet } from './PhoneLayout.jsx';
+import { useCompactLayout } from '../hooks/useCompactLayout.js';
 import { calibrateMatchCosine } from '../services/matchCalibration.js';
 import { getDriveChipLabel, getPrecisionTracklist, getSearchShortcutLabel, getSoundMatchDisplay } from './studioDisplay.js';
 
@@ -49,6 +51,8 @@ export function StudioTopBar({
   onReconnect,
 }) {
   const inputRef = useRef(null);
+  const isPhone = useCompactLayout();
+  const [statusOpen, setStatusOpen] = useState(false);
   const compactSearch = useSyncExternalStore(subscribeToCompactSearch, getCompactSearch, () => false);
   const shortcutLabel = useMemo(() => getSearchShortcutLabel(), []);
   const effectiveReadyCount = libraryStats?.ready ?? readyCount;
@@ -74,29 +78,7 @@ export function StudioTopBar({
   });
   const driveLabel = getDriveChipLabel({ isSyncing, isAuthenticated, isDev: import.meta.env.DEV, hasLocalData });
 
-  return (
-    <header className="studio-topbar" aria-label="Library search and status">
-      <form
-        className="studio-command-search"
-        onSubmit={event => {
-          event.preventDefault();
-          onSearchSubmit?.(searchQuery);
-        }}
-      >
-        <Search size={15} className="studio-command-search__icon" aria-hidden="true" />
-        <input
-          ref={inputRef}
-          type="search"
-          className="studio-command-search__input"
-          placeholder={compactSearch ? 'Search tracks or moods…' : 'Search tracks, moods, or similar sounds…'}
-          value={searchQuery}
-          onChange={event => onSearchChange?.(event.target.value)}
-          aria-label="Universal library search"
-          autoComplete="off"
-        />
-        {!compactSearch && <kbd className="studio-command-search__kbd">{shortcutLabel}</kbd>}
-      </form>
-
+  const telemetryPills = (
       <div className="studio-telemetry-pills">
         <button
           type="button"
@@ -128,8 +110,54 @@ export function StudioTopBar({
             : '— ready tracks'}
         </button>
       </div>
+  );
+
+  return (
+    <header className="studio-topbar" aria-label="Library search and status">
+      <form
+        className="studio-command-search"
+        onSubmit={event => {
+          event.preventDefault();
+          onSearchSubmit?.(searchQuery);
+        }}
+      >
+        <Search size={15} className="studio-command-search__icon" aria-hidden="true" />
+        <input
+          ref={inputRef}
+          type="search"
+          className="studio-command-search__input"
+          placeholder={compactSearch ? 'Search tracks or moods…' : 'Search tracks, moods, or similar sounds…'}
+          value={searchQuery}
+          onChange={event => onSearchChange?.(event.target.value)}
+          aria-label="Universal library search"
+          autoComplete="off"
+        />
+        {!compactSearch && <kbd className="studio-command-search__kbd">{shortcutLabel}</kbd>}
+      </form>
+
+      {isPhone ? (
+        <>
+          <button
+            type="button"
+            className={`studio-pill studio-status-trigger ${isAuthenticated ? 'studio-pill--ok' : 'studio-pill--warn'}`}
+            aria-haspopup="dialog"
+            aria-label="Library and Drive status"
+            onClick={() => setStatusOpen(true)}
+          >
+            <span className="studio-pill__dot" aria-hidden="true" />
+            {Number.isFinite(effectiveReadyCount) ? formatCompactCount(effectiveReadyCount) : '—'}
+          </button>
+          <PhoneSheet open={statusOpen} title="Library status" onClose={() => setStatusOpen(false)}>
+            <div onClick={event => { if (event.target.closest('button')) setStatusOpen(false); }}>{telemetryPills}</div>
+          </PhoneSheet>
+        </>
+      ) : telemetryPills}
     </header>
   );
+}
+
+function formatCompactCount(count) {
+  return count >= 1000 ? `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k` : count.toLocaleString();
 }
 
 function songCosine(vecA, vecB) {

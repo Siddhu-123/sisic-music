@@ -1256,10 +1256,6 @@ button:disabled, input:disabled { opacity: .4; cursor: default; }
 .constellation-hud-path-chips span { padding: 2px 7px; border-radius: var(--radius-pill); background: var(--accent-amber-tint); border: 1px solid var(--accent-amber-border); color: var(--obsidian-amber); font-size: .66rem; }
 
 @media (max-width: 760px) {
-  /* One swipeable line of clusters instead of a wall of wrapped chips. */
-  .constellation-cluster-legend { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -16px; padding: 4px 16px 8px; }
-  .constellation-cluster-legend::-webkit-scrollbar { display: none; }
-  .constellation-cluster-chip { flex: none; white-space: nowrap; }
   .constellation-canvas-wrapper { height: 58vh; }
 }
 
@@ -1273,37 +1269,15 @@ button:disabled, input:disabled { opacity: .4; cursor: default; }
 .constellation-controls { flex-wrap: wrap; }
 
 @media (max-width: 760px) {
-  /* Drive summary: one swipeable row instead of filling the first screen. */
-  .drive-summary {
-    display: flex;
-    overflow-x: auto;
-    scroll-snap-type: x proximity;
-    scroll-padding-inline: 16px; /* snap cards to the padded edge, not flush to the screen */
-    scrollbar-width: none;
-    gap: 8px;
-    margin: 0 -16px 16px;
-    padding: 4px 16px 12px;
-  }
-  .drive-summary::-webkit-scrollbar { display: none; }
+  /* Drive summary: a compact 2-column grid that fits the screen. */
+  .drive-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: auto; min-height: 0; gap: 8px; margin-bottom: 16px; }
   .drive-summary > div,
-  .drive-summary__button {
-    flex: 0 0 auto;
-    min-width: 128px;
-    min-height: 0;
-    padding: 8px 12px;
-    scroll-snap-align: start;
-  }
-  /* Explore filters: one swipeable line per group instead of a wall of chips. */
-  .explore-filter-row {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    margin-inline: -16px;
-    padding: 4px 16px 8px;
-  }
-  .explore-filter-row::-webkit-scrollbar { display: none; }
-  .explore-filter-row > span { width: auto; flex: none; }
-  .explore-filter-row > button { flex: none; white-space: nowrap; }
+  .drive-summary__button { min-width: 0; min-height: 0; padding: 8px 10px; }
+  .drive-summary__label,
+  .drive-summary strong { white-space: normal; overflow-wrap: anywhere; }
+  /* Explore filters (inside the Filters sheet): chips wrap onto new lines. */
+  .explore-filter-row { flex-wrap: wrap; }
+  .explore-filter-row > span { width: 100%; flex: none; }
   .constellation-title-group { align-items: flex-start; }
 }
 
