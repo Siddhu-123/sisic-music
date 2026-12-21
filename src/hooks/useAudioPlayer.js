@@ -14,7 +14,7 @@ export const ACTIONS = ['loadAndPlay', 'configurePlayback', 'togglePlay', 'play'
   'setPitchModifier', 'setPitchRange', 'beginScratch', 'setScratchAngularVelocity', 'endScratch', 'setNeedleLifted', 'clearError',
   'setPlayerError', 'stop', 'playNext', 'playPrev', 'enqueueNext', 'addToQueue', 'removeFromQueue', 'reorderQueue', 'clearQueue',
   'getQueueSnapshot', 'restoreQueueSnapshot',
-  'setQueueAndPlay', 'playQueueItem', 'toggleShuffle', 'toggleRepeat', 'setEqPreset', 'setBandGain', 'setEqGains', 'setEqEnabled', 'setCrossfade', 'setSleepTimer',
+  'setQueueAndPlay', 'playQueueItem', 'toggleShuffle', 'toggleRepeat', 'setEqPreset', 'setBandGain', 'setEqGains', 'setEqEnabled', 'setCrossfade', 'setLoudnessLevelling', 'setReverbPreset', 'setSleepTimer',
   'setDjModeEnabled', 'setDjVoiceEnabled', 'setDjPrediction', 'planDjTransition', 'clearDjPlan', 'event'];
 
 export function useAudioPlayer() {

@@ -293,3 +293,13 @@ body:has(.expanded-player--reference) .queue-panel { z-index: 90; }
 @media (prefers-reduced-motion: reduce) {
   .expanded-player--reference *, .expanded-player--reference *::before, .expanded-player--reference *::after { transition: none !important; scroll-behavior: auto; }
 }
+/* Synced lyrics (timed lines from sisic-lyrics.json) */
+.expanded-player--reference .expanded-lyrics-box--synced { max-height: 220px; display: flex; flex-direction: column; gap: 2px; position: relative; }
+.synced-lyric-line { all: unset; display: block; cursor: pointer; padding: 4px 6px; border-radius: 6px; color: var(--player-muted); font-size: .86rem; line-height: 1.4; overflow-wrap: anywhere; transition: color .2s; }
+.synced-lyric-line--past { opacity: .6; }
+.synced-lyric-line--active { color: var(--player-ink); font-weight: 700; }
+.synced-lyric-line:hover, .synced-lyric-line:focus-visible { background: var(--player-border); }
+
+/* Best Part and Queue share the second controls row, so the main row stays centred on Play. */
+.expanded-controls:has(> .expanded-controls__break) { row-gap: 0; }
+.expanded-controls__break { flex-basis: 100%; height: 10px; }

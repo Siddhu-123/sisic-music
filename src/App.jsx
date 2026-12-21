@@ -90,6 +90,8 @@ import {
   syncGemmaVectorsFromService,
 } from './services/gemmaVectors.js';
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
+import { loadCachedLyricsPack, syncLyricsPackFromDrive } from './services/syncedLyrics.js';
+import { loadCachedBestParts, syncBestPartsFromDrive } from './services/bestPart.js';
 import { useAdaptiveDjMode } from './hooks/useAdaptiveDjMode.js';
 import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS, blockedForAppPick, buildListeningMemory } from './services/listeningMemory.js';
 import { getActiveRadio } from './services/infiniteRadio.js';
@@ -1400,6 +1402,22 @@ function App() {
       window.clearInterval(interval);
     };
   }, [driveIndexesLoaded, isAuthenticated, libraryLoaded, reloadGemmaVectors]);
+
+  // Lyrics and best-part packs: shown from the local copy at once, refreshed from Drive only when a file changed.
+  useEffect(() => { loadCachedLyricsPack().catch(() => {}); loadCachedBestParts().catch(() => {}); }, []);
+  useEffect(() => {
+    if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveIndexesLoaded) return undefined;
+    const sync = () => {
+      if (!driveService.isAuthenticated) return;
+      syncLyricsPackFromDrive({ driveService, folderId: DRIVE_FOLDER_ID })
+        .catch(error => console.warn('Drive lyrics sync failed:', error));
+      syncBestPartsFromDrive({ driveService, folderId: DRIVE_FOLDER_ID })
+        .catch(error => console.warn('Drive best-part sync failed:', error));
+    };
+    const cancel = scheduleIdleWork(sync, 4000);
+    const interval = window.setInterval(sync, 30 * 60 * 1000);
+    return () => { cancel(); window.clearInterval(interval); };
+  }, [driveIndexesLoaded, isAuthenticated]);
 
   useEffect(() => {
     if (!isAuthenticated || !hasPendingJobs) return undefined;

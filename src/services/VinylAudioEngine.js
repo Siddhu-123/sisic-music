@@ -53,6 +53,7 @@ export class VinylAudioEngine {
     this.rpm = 45;
     this.pitchModifier = 1;
     this.volume = 1;
+    this.levelFactor = 1;
     this.handoffMuted = false;
     this.isPlaying = false;
     this.isStopping = false;
@@ -155,7 +156,7 @@ export class VinylAudioEngine {
 
   _applyOutputVolume() {
     if (!this.element) return;
-    const volume = this.needleLifted || this.handoffMuted ? 0 : this.volume;
+    const volume = this.needleLifted || this.handoffMuted ? 0 : this.volume * this.levelFactor;
     this.element.muted = volume === 0;
     if (this.graph.isAttachedTo(this.element)) {
       this.element.volume = 1;
@@ -691,9 +692,21 @@ export class VinylAudioEngine {
     this._applyOutputVolume();
   }
 
+  /** Per-song loudness levelling factor (0–1), applied on top of the user's volume. */
+  setLevelFactor(factor) {
+    const value = Number(factor);
+    this.levelFactor = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 1;
+    this._applyOutputVolume();
+  }
+
   setHandoffMuted(muted) {
     this.handoffMuted = Boolean(muted);
     this._applyOutputVolume();
+  }
+
+  setReverb(presetKey) {
+    if (presetKey && presetKey !== 'off') this.ensureContext();
+    this.graph.setReverb(presetKey);
   }
 
   applyPreset(presetKey) {

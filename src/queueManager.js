@@ -81,7 +81,7 @@ const recordKey = song => { const key = queueItemKey(song); return typeof key ==
 export function serializeQueueState(state = {}) {
   const restored = restoreQueueState(state);
   if (!restored) return JSON.stringify(null);
-  const fields = ['songKey', 'id', 'driveFileId', 'track', 'artist', 'album', 'filename', 'duration', 'durationSeconds', 'artwork', 'cover', 'coverUrl', 'image', 'artworkUrl', 'mimeType', 'playlistName', 'isTestTrack', '_pickedBy', '_playbackSourceType', '_playbackSourceId'];
+  const fields = ['songKey', 'id', 'driveFileId', 'track', 'artist', 'album', 'filename', 'duration', 'durationSeconds', 'artwork', 'cover', 'coverUrl', 'image', 'artworkUrl', 'mimeType', 'loudnessLufs', 'size', 'sourceDuration', 'playlistName', 'isTestTrack', '_pickedBy', '_playbackSourceType', '_playbackSourceId'];
   const records = {};
   for (const song of [...restored.queue, ...restored.manualQueue, ...restored.originalQueue]) {
     const key = recordKey(song);
@@ -145,6 +145,8 @@ export function restoreQueueState(raw) {
       ...restoreEqualizer(parsed),
       djModeEnabled: Boolean(parsed.djModeEnabled),
       djVoiceEnabled: Boolean(parsed.djVoiceEnabled),
+      loudnessLevelling: parsed.loudnessLevelling !== false,
+      reverbPreset: typeof parsed.reverbPreset === 'string' ? parsed.reverbPreset : 'off',
       queueId: typeof parsed.queueId === 'string' ? parsed.queueId : '',
       sourceType: typeof parsed.sourceType === 'string' ? parsed.sourceType : '',
       sourceId: typeof parsed.sourceId === 'string' ? parsed.sourceId : '',

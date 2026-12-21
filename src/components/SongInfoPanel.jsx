@@ -19,6 +19,7 @@ import {
   toggleOfflineAction,
 } from '../services/offlineService.js';
 import '../memory-ui.css';
+import { songFileFacts } from '../services/songFacts.js';
 
 export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null }) {
   const dialogRef = useDialogFocus(true, onClose);
@@ -221,6 +222,7 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
             </dd>
           </div>
           <div><dt>Play count</dt><dd>{Number.isFinite(song.playCount) ? song.playCount : '—'}</dd></div>
+          {songFileFacts(song).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>
         </>}
       </section>

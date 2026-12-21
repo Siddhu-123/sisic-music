@@ -8,6 +8,7 @@ import {
   headroomDb,
 } from './eqMath.js';
 import { equalPowerCurve } from './djBeatMath.js';
+import { REVERB_PRESETS, createImpulseResponse, reverbPresetKey } from './reverbMath.js';
 
 export { EQ_FREQUENCIES, EQ_PRESETS };
 
@@ -45,6 +46,9 @@ export class AudioGraphManager {
     this.echoFeedback = 0;
     this.echoConnected = false;
     this.limiterNode = null;
+    this.reverbPreset = 'off';
+    this.convolverNode = null;
+    this.reverbWetNode = null;
     this.filterNodes = [];
     this.analyserNode = null;
     this.attachedElement = null;
@@ -181,6 +185,7 @@ export class AudioGraphManager {
       this.limiterNode.connect(this.analyserNode);
       this.analyserNode.connect(ctx.destination);
       this.attachedElement = audioElement;
+      this.applyReverb();
 
       return ctx;
     } catch (err) {
@@ -207,6 +212,10 @@ export class AudioGraphManager {
     this.feedbackNode?.disconnect?.();
     this.echoGainNode?.disconnect?.();
     this.limiterNode?.disconnect?.();
+    this.convolverNode?.disconnect?.();
+    this.reverbWetNode?.disconnect?.();
+    this.convolverNode = null;
+    this.reverbWetNode = null;
     this.analyserNode?.disconnect?.();
     this.sourceNode = null;
     this.preampNode = null;
@@ -391,6 +400,35 @@ export class AudioGraphManager {
         this.echoConnected = false;
       }
     }
+    return true;
+  }
+
+  /** Reverb send after the DJ stages: 'off' | 'room' | 'plate' | 'hall' | 'cathedral'. Off disconnects it (no CPU). */
+  setReverb(presetKey) {
+    const next = reverbPresetKey(presetKey);
+    if (next === this.reverbPreset && (next === 'off' || this.convolverNode || !this.duckGainNode)) return Boolean(this.duckGainNode);
+    this.reverbPreset = next;
+    return this.applyReverb();
+  }
+
+  applyReverb() {
+    if (!this.audioContext || !this.duckGainNode || !this.limiterNode) return false;
+    if (this.convolverNode) {
+      try { this.duckGainNode.disconnect(this.convolverNode); } catch { /* already apart */ }
+      this.convolverNode.disconnect();
+      this.reverbWetNode?.disconnect();
+      this.convolverNode = null;
+      this.reverbWetNode = null;
+    }
+    if (this.reverbPreset === 'off') return true;
+    const ctx = this.audioContext;
+    this.convolverNode = ctx.createConvolver();
+    this.convolverNode.buffer = createImpulseResponse(ctx, this.reverbPreset);
+    this.reverbWetNode = ctx.createGain();
+    this.reverbWetNode.gain.setValueAtTime(REVERB_PRESETS[this.reverbPreset].mix, ctx.currentTime);
+    this.duckGainNode.connect(this.convolverNode);
+    this.convolverNode.connect(this.reverbWetNode);
+    this.reverbWetNode.connect(this.limiterNode);
     return true;
   }
 

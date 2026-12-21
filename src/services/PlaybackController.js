@@ -1,6 +1,7 @@
 import { createPlaybackProgressStore } from './playbackProgressStore.js';
 import { VinylAudioEngine } from './VinylAudioEngine.js';
 import { EQ_PRESETS } from './audioGraph.js';
+import { levelFactor } from './loudnessLevel.js';
 import { beatFollower, beatSeconds, decodeBeatList, followerStep, hasBeatGrid, incomingStartPosition, phaseErrorSeconds } from './djBeatMath.js';
 import { createFollowLoop } from './followLoop.js';
 import { rememberDjTransition } from './djModeService.js';
@@ -16,7 +17,7 @@ const keyOf = queueItemKey;
 const PROGRESS_FIELDS = new Set(['progress', 'duration', 'buffered', 'playedSeconds', 'listenInstanceId']);
 const PERSIST_FIELDS = ['queue', 'manualQueue', 'queueIndex', 'queueId', 'sourceType', 'sourceId', 'sessionId',
   'lastEventAt', 'lastPlaybackAt', 'skipsInQueue', 'playedInQueue', 'shuffleMode', 'repeatMode', 'volume', 'muted',
-  'crossfadeSeconds', 'sleepTimer', 'djModeEnabled', 'djVoiceEnabled', 'djHistory', 'eqPreset', 'eqGains', 'eqEnabled'];
+  'crossfadeSeconds', 'sleepTimer', 'djModeEnabled', 'djVoiceEnabled', 'djHistory', 'eqPreset', 'eqGains', 'eqEnabled', 'loudnessLevelling', 'reverbPreset'];
 const transportSnapshot = state => Object.fromEntries(Object.entries(state).filter(([key]) => !PROGRESS_FIELDS.has(key)));
 const sameSource = (a, b) => Boolean(a && b && keyOf(a) === keyOf(b) && a.driveFileId === b.driveFileId);
 const bounded = (value, max, fallback = 0) => Number.isFinite(Number(value)) ? Math.max(0, Math.min(max, Number(value))) : fallback;
@@ -111,6 +112,8 @@ export class PlaybackController {
       djModeEnabled: Boolean(saved?.djModeEnabled), djVoiceEnabled: Boolean(saved?.djVoiceEnabled), djPrediction: null, djPlan: null,
       djHistory: saved?.djHistory || { candidateKeys: [], timingBuckets: [], styles: [] },
       eqPreset: saved?.eqPreset || 'flat', eqGains: saved?.eqGains || [...EQ_PRESETS.flat.gains], eqEnabled: saved?.eqEnabled !== false,
+      loudnessLevelling: saved?.loudnessLevelling !== false,
+      reverbPreset: saved?.reverbPreset || 'off',
       rpm: 45, pitchModifier: 1, pitchRange: 0.08,
     };
     this.progressStore = createPlaybackProgressStore({ progress: 0, duration: 0, buffered: 0, playedSeconds: 0, listenInstanceId: 0 });
@@ -252,11 +255,13 @@ export class PlaybackController {
     }
     return audio;
   }
+  applyLevel(audio, song) { audio?.setLevelFactor?.(this.state.loudnessLevelling ? levelFactor(song?.loudnessLufs) : 1); }
   applySettings(audio) {
     audio.setVolume(this.state.muted ? 0 : this.state.volume);
     audio.setRpm(this.state.rpm);
     audio.setPitchModifier(this.state.pitchModifier);
     audio.setEqEnabled?.(this.state.eqEnabled);
+    audio.setReverb?.(this.state.reverbPreset);
     if (this.state.eqPreset === 'custom') {
       if (typeof audio.setEqGains === 'function') audio.setEqGains(this.state.eqGains);
       else this.state.eqGains.forEach((gain, i) => audio.setBandGain(i, gain));
@@ -330,6 +335,8 @@ export class PlaybackController {
         eqPreset: saved.eqPreset || 'flat',
         eqGains: saved.eqGains || [...EQ_PRESETS.flat.gains],
         eqEnabled: saved.eqEnabled !== false,
+        loudnessLevelling: saved.loudnessLevelling !== false,
+        reverbPreset: saved.reverbPreset || 'off',
         crossfadeSeconds: saved.crossfadeSeconds || 0,
         djModeEnabled: Boolean(saved.djModeEnabled),
         djVoiceEnabled: Boolean(saved.djVoiceEnabled),
@@ -743,6 +750,7 @@ export class PlaybackController {
         if (!latest()) return false;
         if (hidden) outgoing.clear();
         await incoming.loadUrl(url);
+        this.applyLevel(incoming, song);
       }
       if (!latest()) return false;
       this.applySettings(incoming);
@@ -811,6 +819,7 @@ export class PlaybackController {
             crossfade = 0;
             canFade = false;
             await incoming.loadUrl(fallbackUrl);
+            this.applyLevel(incoming, song);
             if (!latest()) return false;
             this.applySettings(incoming);
             if (startAt > 0) incoming.seek(bounded(startAt, Math.max(0, incoming.duration - 0.25)));
@@ -1029,6 +1038,7 @@ export class PlaybackController {
         const url = await this.resolveUrl(song, abort.signal);
         if (!this.active || request !== this.preloadSequence) return;
         await standby.loadUrl(url);
+        this.applyLevel(standby, song);
         if (this.active && request === this.preloadSequence) this.preloaded = song;
       } catch {
         if (request === this.preloadSequence && sameSource(song, this.djPlan?.candidate)) {
@@ -1549,6 +1559,17 @@ export class PlaybackController {
   changeVolume = value => { this.update({ volume: bounded(value, 1), muted: false }); this.applyVolume(); };
   toggleMute = () => { this.update({ muted: !this.state.muted }); this.applyVolume(); };
   applyVolume() { for (const audio of [this.audio, this.retiring]) audio?.setVolume(this.state.muted ? 0 : this.state.volume); this.persist(); }
+  setLoudnessLevelling = enabled => {
+    this.update({ loudnessLevelling: Boolean(enabled) });
+    this.applyLevel(this.audio, this.state.currentSong);
+    if (this.standby) this.applyLevel(this.standby, this.preloadSong);
+    this.persist();
+  };
+  setReverbPreset = preset => {
+    this.update({ reverbPreset: preset || 'off' });
+    for (const audio of [this.audio, this.standby]) audio?.setReverb?.(this.state.reverbPreset);
+    this.persist();
+  };
   setCrossfade = value => { this.cancelGapless(); this.finishFade(); this.update({ crossfadeSeconds: bounded(value, 12) }); this.preloadNext(); this.persist(); };
   setDjModeEnabled = enabled => {
     const djModeEnabled = Boolean(enabled);

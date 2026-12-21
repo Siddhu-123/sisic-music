@@ -128,3 +128,13 @@ test('compact records distinguish numeric and string ids', () => {
   const queue = [{ id: 7, track: 'number' }, { id: '7', track: 'string' }];
   assert.deepEqual(restoreQueueState(serializeQueueState({ queue })).queue, queue);
 });
+
+test('keeps loudness and the new playback settings across a save', () => {
+  const restored = restoreQueueState(serializeQueueState({
+    queue: [{ songKey: 'a', track: 'A', loudnessLufs: -8.5 }], queueIndex: 0, loudnessLevelling: false, reverbPreset: 'hall',
+  }));
+  assert.equal(restored.queue[0].loudnessLufs, -8.5);
+  assert.equal(restored.loudnessLevelling, false);
+  assert.equal(restored.reverbPreset, 'hall');
+  assert.equal(restoreQueueState({ queue: [] }).loudnessLevelling, true);
+});

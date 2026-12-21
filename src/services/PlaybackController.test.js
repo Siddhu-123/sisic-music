@@ -24,6 +24,7 @@ class FakeAudio {
   clear() { this.src = ''; this.duration = 0; this.currentTime = 0; this.paused = true; this.emit('timeupdate'); }
   seek(value) { this.currentTime = value; this.seeks.push(value); this.emit('timeupdate'); }
   setVolume(value) { this.volume = value; }
+  setLevelFactor(value) { this.levelFactor = value; }
   setRpm(value) { this.rpm = Number(value) < 40 ? 100 / 3 : 45; }
   setPitchModifier(value) { this.pitchModifier = value; this.pitchModifierCalls.push(value); this.targetMotorRate = (this.rpm / 45) * value; }
   applyPreset() {} setBandGain() {}
@@ -1667,4 +1668,14 @@ test('a DJ fade in the end-of-song window is logged as a completed play', async 
   assert.equal(isEarlyDjCut({ remaining: 4, duration: 210, currentTime: 206, crossfadeSeconds: 4 }), false);
   assert.equal(isEarlyDjCut({ remaining: 15, duration: 210, currentTime: 195, crossfadeSeconds: 4 }), false);
   assert.equal(isEarlyDjCut({ remaining: 90, duration: 210, currentTime: 120, crossfadeSeconds: 4 }), true);
+});
+
+test('loudness levelling turns a loud song down and can be switched off', async t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay([{ ...songs[0], loudnessLufs: -8 }, songs[1]], 0);
+  await settle();
+  assert.ok(Math.abs(c.audio.levelFactor - 10 ** (-6 / 20)) < 1e-6);
+  c.setLoudnessLevelling(false);
+  assert.equal(c.audio.levelFactor, 1);
+  assert.equal(c.state.loudnessLevelling, false);
 });

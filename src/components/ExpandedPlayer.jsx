@@ -2,9 +2,11 @@ import { cleanTrackTitle } from '../services/titleClean.js';
 import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
 import { songLinkProps } from './songActions.js';
 import { ProgressSlider } from './ProgressSlider.jsx';
+import { LyricsPanel } from './LyricsPanel.jsx';
+import { useBestPartStart } from '../services/bestPart.js';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Play, Pause, SkipForward, SkipBack, Download, Shuffle, Repeat, Repeat1, ListMusic, Plus, Trash2, ChevronDown, Info, RefreshCw, Sliders, Sparkles, LoaderCircle, MoreHorizontal, FileText, Music2, Search } from 'lucide-react';
+import { Play, Pause, SkipForward, SkipBack, Download, Shuffle, Repeat, Repeat1, ListMusic, Plus, Trash2, ChevronDown, Info, RefreshCw, Sliders, Sparkles, LoaderCircle, MoreHorizontal, FileText, Music2, Search, Flame } from 'lucide-react';
 import { Turntable } from './Turntable.jsx';
 import { formatTime } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
@@ -31,6 +33,7 @@ export function ExpandedPlayer({
   onSearchLibrary,
 }) {
   const { progress, duration } = usePlaybackProgress(player);
+  const bestPartAt = useBestPartStart(player.currentSong, duration);
   const {
     currentSong,
     isPlaying,
@@ -237,6 +240,10 @@ export function ExpandedPlayer({
                 <button className={`icon-btn ${repeatMode !== 'off' ? 'icon-btn--active' : ''}`} onClick={toggleRepeat} aria-label={`Repeat: ${repeatMode}`}>
                   {repeatMode === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
                 </button>
+                {bestPartAt != null && duration > 0 && <span className="expanded-controls__break" aria-hidden="true" />}
+                {bestPartAt != null && duration > 0 && <button className="icon-btn best-part-btn" onClick={() => player.seek((bestPartAt / duration) * 100)} aria-label="Jump to the best part" title="Jump to the most replayed part">
+                  <Flame size={20} />
+                </button>}
                 <button className="icon-btn" onClick={onToggleQueue} aria-label="Queue" title="Queue">
                   <ListMusic size={20} />
                 </button>
@@ -266,9 +273,7 @@ export function ExpandedPlayer({
                     </button>
                   )}
                 </div>
-                <div className="expanded-lyrics-box" tabIndex={currentSong.lyrics ? 0 : undefined} aria-label="Lyrics">
-                  <p>{currentSong.lyrics || 'No lyrics available for this track.'}</p>
-                </div>
+                <LyricsPanel player={player} song={currentSong} />
               </section>
 
               <section className="expanded-player__text-panel">
