@@ -1,4 +1,4 @@
-import { cleanTrackTitle } from '../services/titleClean.js';
+import { displayTrackTitle } from '../services/titleClean.js';
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { queueItemKey } from '../queueManager.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
@@ -6,7 +6,6 @@ import { X, Shuffle, Repeat, Clock3, AlertTriangle, Cloud, Trash2, ChevronUp, Ch
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { pickedByLabel } from '../services/memoryView.js';
 import { isAppPick } from '../services/listeningMemory.js';
-import '../memory-ui.css';
 
 const SHUFFLE_LABELS = { off: 'Off', shuffle: 'Shuffle', smart: 'Smart' };
 const REPEAT_LABELS = { off: 'Repeat off', one: 'Repeat one', all: 'Repeat all' };
@@ -142,7 +141,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
       <span className={`queue-pill ${status.className}`}>
         <Icon size={11} /> {status.label}
         {(status.className === 'queue-pill--error' || status.className === 'queue-pill--queued') && onRetry && (
-          <button className="queue-pill__retry" onClick={() => onRetry(song)} aria-label={`Retry ${cleanTrackTitle(song.track)}`}>
+          <button className="queue-pill__retry" onClick={() => onRetry(song)} aria-label={`Retry ${displayTrackTitle(song.track)}`}>
             Retry
           </button>
         )}
@@ -212,7 +211,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
           >
             <div className={`queue-item__bars ${player.isPlaying ? '' : 'queue-item__bars--paused'}`}><span /><span /><span /></div>
             <div className="queue-item__info">
-              <span className="queue-item__title">{cleanTrackTitle(player.currentSong.track)}</span>
+              <span className="queue-item__title">{displayTrackTitle(player.currentSong.track)}</span>
               <span className="queue-item__artist">{player.currentSong.artist}</span>
             </div>
             {renderStatus(player.currentSong)}
@@ -251,9 +250,9 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
                     playQueueItem(queuePosition);
                   }
                 }}
-                title={`Play ${cleanTrackTitle(song.track)}`}
+                title={`Play ${displayTrackTitle(song.track)}`}
               >
-                <button className="icon-btn queue-drag-handle" aria-label={`Drag to reorder ${cleanTrackTitle(song.track)}`} title="Drag to reorder"
+                <button className="icon-btn queue-drag-handle" aria-label={`Drag to reorder ${displayTrackTitle(song.track)}`} title="Drag to reorder"
                   onPointerDown={event => {
                     if (event.button !== 0) return;
                     event.preventDefault(); event.stopPropagation();
@@ -263,19 +262,19 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
                 ><GripVertical size={16} /></button>
                 <span className="queue-item__num">{upcomingNumber}</span>
                 <div className="queue-item__info">
-                  <span className="queue-item__title">{cleanTrackTitle(song.track)}</span>
+                  <span className="queue-item__title">{displayTrackTitle(song.track)}</span>
                   <span className="queue-item__artist">{song.artist}</span>
                   {renderProvenance(song)}
                 </div>
                 {renderStatus(song)}
                 <div className="queue-item__actions">
-                  <button className="icon-btn" disabled={queuePosition <= upcomingStartIndex} onClick={() => reorderQueue(queuePosition, queuePosition - 1)} aria-label={`Move ${cleanTrackTitle(song.track)} up`} title="Move up">
+                  <button className="icon-btn" disabled={queuePosition <= upcomingStartIndex} onClick={() => reorderQueue(queuePosition, queuePosition - 1)} aria-label={`Move ${displayTrackTitle(song.track)} up`} title="Move up">
                     <ChevronUp size={14} />
                   </button>
-                  <button className="icon-btn" onClick={() => reorderQueue(queuePosition, queuePosition + 1)} disabled={queuePosition >= queue.length - 1} aria-label={`Move ${cleanTrackTitle(song.track)} down`} title="Move down">
+                  <button className="icon-btn" onClick={() => reorderQueue(queuePosition, queuePosition + 1)} disabled={queuePosition >= queue.length - 1} aria-label={`Move ${displayTrackTitle(song.track)} down`} title="Move down">
                     <ChevronDown size={14} />
                   </button>
-                  <button className="icon-btn" onClick={() => handleRemoveTrack(queuePosition)} aria-label={`Remove ${cleanTrackTitle(song.track)} from queue`} title="Remove from queue">
+                  <button className="icon-btn" onClick={() => handleRemoveTrack(queuePosition)} aria-label={`Remove ${displayTrackTitle(song.track)} from queue`} title="Remove from queue">
                     <X size={14} />
                   </button>
                 </div>

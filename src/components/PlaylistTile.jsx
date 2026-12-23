@@ -19,7 +19,6 @@ export const PlaylistTile = memo(function PlaylistTile({ playlist, songs, onOpen
       {songs.slice(0, 4).map(song => (
         <AsyncArtworkImage
           key={song.songKey}
-          defaultCover
           song={song}
           className="playlist-tile__mosaic-img"
           size={150}

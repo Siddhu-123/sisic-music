@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Compass, Music2, Search, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Flame, Infinity as InfinityIcon, Music2, Play, Search, SlidersHorizontal, Waves, X } from 'lucide-react';
 import { AsyncArtworkImage } from './Components.jsx';
 import { CompactShelf, PhoneSheet } from './PhoneLayout.jsx';
 import { useCompactLayout } from '../hooks/useCompactLayout.js';
@@ -32,26 +32,9 @@ function computeShell(browseSongs) {
   return shell;
 }
 
-function hueFromLabel(label = '') {
-  return [...label].reduce((total, character) => total + character.charCodeAt(0), 0) % 360;
-}
-
-function SongRail({ title, subtitle, songs, renderSong }) {
-  if (!songs.length) return null;
-  return (
-    <section className="explore-section">
-      <div className="explore-section__heading">
-        <div>
-          <h2>{title}</h2>
-          {subtitle && <p>{subtitle}</p>}
-        </div>
-      </div>
-      <CompactShelf items={songs} renderItem={song => renderSong(song, songs)} />
-    </section>
-  );
-}
-
 export function ExploreView({
+  query = '',
+  onQueryChange,
   browseSongs = [],
   librarySongs = [],
   playbackEvents = [],
@@ -62,7 +45,6 @@ export function ExploreView({
   onRecommendationShown,
   onPlayMix,
 }) {
-  const [query, setQuery] = useState('');
   const [genre, setGenre] = useState('');
   const [mood, setMood] = useState('');
   const [availability, setAvailability] = useState('all');
@@ -72,6 +54,7 @@ export function ExploreView({
   const [devilMixBusy, setDevilMixBusy] = useState(false);
   const isCompact = useCompactLayout();
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [allGenres, setAllGenres] = useState(false);
   const devilMixBusyRef = useRef(false);
 
   // Heavy derived data is computed after first paint and cached across mounts (module-level), so a
@@ -113,7 +96,7 @@ export function ExploreView({
       })));
     });
   }, [songSignature, outcomeSignature, likedSignature, gemmaForMixes]); // eslint-disable-line react-hooks/exhaustive-deps
-  const activeMix = taste?.mixes.find(mix => mix.id === activeMixId) || null;
+  const activeMix = (!query && taste?.mixes.find(mix => mix.id === activeMixId)) || null;
   const isFiltering = Boolean(query || genre || mood || availability !== 'all' || activeMix);
   // Ranking and filtering only matter while a result list is on screen.
   const rankedSongs = useMemo(() => (isFiltering ? rankedExploreSearch(query, browseSongs) : EMPTY_LIST), [browseSongs, query, isFiltering]);
@@ -139,7 +122,7 @@ export function ExploreView({
 
   const chooseMix = mix => {
     setActiveMixId(current => current === mix.id ? '' : mix.id);
-    setQuery('');
+    if (query) onQueryChange?.('');
     setGenre('');
     setMood('');
     setAvailability('all');
@@ -176,178 +159,134 @@ export function ExploreView({
   };
 
   const activeFilterCount = [genre, mood, availability !== 'all'].filter(Boolean).length;
+  const chip = (label, active, onClick, count) => (
+    <button key={label} type="button" className={active ? 'explore-chip is-active' : 'explore-chip'} aria-pressed={active} onClick={onClick}>
+      {label}{count ? <small>{count.toLocaleString()}<span className="navigation-sr-only"> {count === 1 ? 'song' : 'songs'}</span></small> : null}
+    </button>
+  );
+  const pick = (setter, value) => () => { setter(current => (current === value ? '' : value)); setActiveMixId(''); };
+  // The long tail of genres stays behind one button; a chosen genre is always visible.
+  const shownGenres = isCompact || allGenres ? genres : genres.filter((facet, index) => index < 9 || facet.label === genre);
   const filterSection = (
-      <section className="explore-filters" aria-label="Explore filters">
-        <div className="explore-filter-row">
-          <span>Genres</span>
-          <button type="button" className={!genre ? 'explore-chip is-active' : 'explore-chip'} aria-pressed={!genre} onClick={() => setGenre('')}>All</button>
-          {genres.map(facet => (
-            <button
-              key={facet.label}
-              type="button"
-              className={genre === facet.label ? 'explore-chip is-active' : 'explore-chip'}
-              aria-pressed={genre === facet.label}
-              title={`${facet.count.toLocaleString()} ${facet.count === 1 ? 'song' : 'songs'} in ${facet.label}`}
-              onClick={() => { setGenre(current => current === facet.label ? '' : facet.label); setActiveMixId(''); }}
-            >
-              {facet.label}<small>{facet.count.toLocaleString()}<span className="navigation-sr-only"> {facet.count === 1 ? 'song' : 'songs'} in this genre</span></small>
-            </button>
-          ))}
+    <section className="filters" aria-label="Explore filters">
+      <div className="filters__group">
+        <h3>Genre</h3>
+        <div>
+          {shownGenres.map(facet => chip(facet.label, genre === facet.label, pick(setGenre, facet.label), facet.count))}
+          {!isCompact && genres.length > 9 && <button type="button" className="text-btn" onClick={() => setAllGenres(value => !value)}>{allGenres ? 'Fewer genres' : `${genres.length - shownGenres.length} more`}</button>}
         </div>
-        <div className="explore-filter-row">
-          <span>Moods</span>
-          <button type="button" className={!mood ? 'explore-chip is-active' : 'explore-chip'} aria-pressed={!mood} onClick={() => setMood('')}>All</button>
-          {moods.map(facet => (
-            <button
-              key={facet.label}
-              type="button"
-              className={mood === facet.label ? 'explore-chip is-active' : 'explore-chip'}
-              aria-pressed={mood === facet.label}
-              title={`${facet.count.toLocaleString()} ${facet.count === 1 ? 'song' : 'songs'} with ${facet.label} mood`}
-              onClick={() => { setMood(current => current === facet.label ? '' : facet.label); setActiveMixId(''); }}
-            >
-              {facet.label}<small>{facet.count.toLocaleString()}<span className="navigation-sr-only"> {facet.count === 1 ? 'song' : 'songs'} with this mood</span></small>
-            </button>
-          ))}
+      </div>
+      <div className="filters__group">
+        <h3>Mood</h3>
+        <div>
+          {moods.map(facet => chip(facet.label, mood === facet.label, pick(setMood, facet.label), facet.count))}
+          {chip('Ready to play', availability === 'ready', () => { setAvailability(value => (value === 'ready' ? 'all' : 'ready')); setActiveMixId(''); })}
         </div>
-        <div className="explore-filter-row">
-          <span>Library</span>
-          {[
-            ['all', 'All saved'],
-            ['ready', 'Ready to play'],
-          ].map(([value, label]) => (
-            <button key={value} type="button" className={availability === value ? 'explore-chip is-active' : 'explore-chip'} aria-pressed={availability === value} onClick={() => { setAvailability(value); setActiveMixId(''); }}>{label}</button>
-          ))}
-        </div>
-      </section>
+      </div>
+    </section>
   );
 
   return (
     <div className="explore-view">
-      <header className="explore-hero">
-        <div>
-          <span className="explore-hero__eyebrow"><Compass size={15} /> DISCOVER YOUR LIBRARY</span>
-          <h1 className="main-view__title">Explore</h1>
-          <p>Search, filter, and listen through collections built from your own music.</p>
-        </div>
-        <div className="search-box explore-search-box">
-          <Search size={18} className="search-box__icon" />
-          <input
-            type="search"
-            placeholder="Search Explore…"
-            aria-label="Search Explore by song, artist, album, or mood"
-            value={query}
-            onChange={event => { setQuery(event.target.value); setActiveMixId(''); }}
-            autoComplete="off"
-          />
-        </div>
+      <header className="page-head">
+        <h1>Explore</h1>
         {isCompact && (
-          <div className="explore-phone-filters">
-            <button type="button" className="explore-chip explore-filters-trigger" aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
-              Filters{activeFilterCount ? ` (${activeFilterCount})` : ''}
-            </button>
-            {genre && <button type="button" className="explore-chip is-active" onClick={() => setGenre('')} aria-label={`Remove genre ${genre}`}>{genre} ×</button>}
-            {mood && <button type="button" className="explore-chip is-active" onClick={() => setMood('')} aria-label={`Remove mood ${mood}`}>{mood} ×</button>}
-            {availability !== 'all' && <button type="button" className="explore-chip is-active" onClick={() => setAvailability('all')}>Ready to play ×</button>}
-            <PhoneSheet open={filtersOpen} title="Filters" onClose={() => setFiltersOpen(false)}>
-              {filterSection}
-              <button type="button" className="shelf-more" onClick={() => setFiltersOpen(false)}>Show results</button>
-            </PhoneSheet>
-          </div>
+          <button type="button" className="panel-action-btn" aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
+            <SlidersHorizontal size={17} /> Filters{activeFilterCount ? ` (${activeFilterCount})` : ''}
+          </button>
         )}
       </header>
-
-      {!isCompact && filterSection}
-
-      {gemmaVectors?.size > 0 && (
-        <section className="explore-section" aria-label="Flow mixes">
-          <div className="explore-section__heading"><div><h2>Flow mixes</h2></div></div>
-          <div className="explore-filter-row explore-flow-grid">
-            <button type="button" className="explore-chip" onClick={() => playFlowMix('long')}>3-hour flow</button>
-            <button type="button" className="explore-chip" disabled={devilMixBusy} onClick={() => playFlowMix('devil')}>{devilMixBusy ? 'Ordering…' : 'Devil mix'}</button>
-            <button type="button" className="explore-chip" onClick={() => playFlowMix('infinite')}>Infinite radio</button>
-          </div>
-        </section>
-      )}
+      {isCompact ? (
+        <>
+          {activeFilterCount > 0 && (
+            <div className="filters__active">
+              {genre && <button type="button" className="explore-chip is-active" onClick={() => setGenre('')} aria-label={`Remove genre ${genre}`}>{genre} <X size={14} /></button>}
+              {mood && <button type="button" className="explore-chip is-active" onClick={() => setMood('')} aria-label={`Remove mood ${mood}`}>{mood} <X size={14} /></button>}
+              {availability !== 'all' && <button type="button" className="explore-chip is-active" onClick={() => setAvailability('all')}>Ready to play <X size={14} /></button>}
+            </div>
+          )}
+          <PhoneSheet open={filtersOpen} title="Filters" onClose={() => setFiltersOpen(false)}>
+            {filterSection}
+            <button type="button" className="btn-primary btn-wide" onClick={() => setFiltersOpen(false)}>{isFiltering ? `Show ${filteredSongs.length.toLocaleString()} ${filteredSongs.length === 1 ? 'song' : 'songs'}` : 'Done'}</button>
+          </PhoneSheet>
+        </>
+      ) : filterSection}
 
       {catalogueLoading && !browseSongs.length ? (
-        <div className="empty-state" role="status"><Search size={48} color="var(--text-muted)" /><h3>Preparing Explore</h3><p>Loading your searchable music catalogue…</p></div>
+        <div className="empty-state" role="status"><Search size={40} /><h3>Loading your music</h3><p>This takes a moment the first time.</p></div>
       ) : !browseSongs.length ? (
-        <div className="empty-state"><Music2 size={48} color="var(--text-muted)" /><h3>No music to explore yet</h3><p>Sync or import songs to start building personal mixes.</p></div>
-      ) : isFiltering ? (
-        <section className="explore-section">
-          <div className="explore-section__heading">
-            <div>
-              <h2>{activeMix?.title || 'Explore results'}</h2>
-              <p>{activeMix?.subtitle || (resultPage.hasMore
-                ? `Showing ${resultPage.shown} of ${resultPage.total} matching songs in your library`
-                : `${resultPage.total} matching ${resultPage.total === 1 ? 'song' : 'songs'} in your library`)}</p>
+        <div className="empty-state"><Music2 size={40} /><h3>Nothing to explore yet</h3><p>Sync or import songs and your mixes appear here.</p></div>
+      ) : activeMix ? (
+        <section className="shelf">
+          <header className="shelf__head">
+            <div><h2>{activeMix.title}</h2><p>{activeMix.songs.length} songs. {activeMix.subtitle}</p></div>
+            <div className="button-row">
+              <button type="button" className="btn-primary" onClick={() => onPlayMix?.(activeMix.songs, { sourceType: 'mix', sourceId: activeMix.id })}><Play size={16} fill="currentColor" />Play mix</button>
+              <button type="button" className="panel-action-btn" onClick={() => setActiveMixId('')}>Close mix</button>
             </div>
-            {activeMix && <button className="explore-clear" type="button" onClick={() => setActiveMixId('')}>Clear mix</button>}
-          </div>
-          {activeMix ? (
-            <CompactShelf items={activeMix.songs} renderItem={song => renderSong(song, activeMix.songs, { sourceType: 'mix', sourceId: activeMix.id })} />
-          ) : resultPage.items.length ? (
-            <>
-              <div className="songs-grid explore-results-grid">{resultPage.items.map(song => renderSong(song, query.trim() ? null : filteredSongs, { isSearch: Boolean(query.trim()), searchText: query }))}</div>
-              {resultPage.hasMore && (
-                <div className="explore-filter-row">
-                  <button type="button" className="explore-chip" onClick={() => setPageState({ key: resultFilterKey, limit: resultLimit + EXPLORE_PAGE_SIZE })}>
-                    Show more ({resultPage.total - resultPage.shown} left)
-                  </button>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="empty-state explore-empty"><Music2 size={40} color="var(--text-muted)" /><h3>No matches</h3><p>Try clearing a mood, genre, or library filter.</p></div>
-          )}
+          </header>
+          <div className="songs-grid">{activeMix.songs.map(song => renderSong(song, activeMix.songs, { sourceType: 'mix', sourceId: activeMix.id }))}</div>
         </section>
-      ) : !taste ? (
-        <div className="empty-state" role="status"><Sparkles size={40} color="var(--text-muted)" /><h3>Building your mixes</h3><p>Reading your library…</p></div>
+      ) : isFiltering ? (
+        resultPage.items.length ? (
+          <section className="shelf">
+            <header className="shelf__head"><div><h2>{resultPage.total.toLocaleString()} {resultPage.total === 1 ? 'song' : 'songs'}</h2></div></header>
+            <div className="songs-grid">{resultPage.items.map(song => renderSong(song, query.trim() ? null : filteredSongs, { isSearch: Boolean(query.trim()), searchText: query }))}</div>
+            {resultPage.hasMore && (
+              <button type="button" className="load-more-btn" onClick={() => setPageState({ key: resultFilterKey, limit: resultLimit + EXPLORE_PAGE_SIZE })}>
+                Show more ({(resultPage.total - resultPage.shown).toLocaleString()} left)
+              </button>
+            )}
+          </section>
+        ) : (
+          <div className="empty-state"><Music2 size={40} /><h3>No matches</h3><p>Take off a genre or mood, or search for something else.</p></div>
+        )
       ) : (
         <>
-          <section className="explore-section">
-            <div className="explore-section__heading">
-              <div>
-                <h2>Made from your library</h2>
-                <p>{taste.hasTasteSignal ? 'Your private listening pattern powers these mixes.' : 'These mixes will learn as you play and like music.'}</p>
-              </div>
-              <Sparkles size={20} aria-hidden="true" />
-            </div>
-            <CompactShelf className="explore-mix-grid" items={taste.mixes} renderItem={mix => {
-                const seenArt = new Set();
-                const mosaicSongs = [];
-                for (const candidate of mix.songs) {
-                  if (!candidate?.songKey || seenArt.has(candidate.songKey)) continue;
-                  seenArt.add(candidate.songKey);
-                  mosaicSongs.push(candidate);
-                  if (mosaicSongs.length === 4) break;
-                }
-                const hero = mosaicSongs[0] || mix.songs[0];
-                const hue = hueFromLabel(mix.title);
-                return (
-                  <button key={mix.id} type="button" className="explore-mix-card" onClick={() => chooseMix(mix)}>
-                    <div className="explore-mix-card__art" style={{ '--mix-hue': hue }}>
-                      {mosaicSongs.length >= 4 ? (
-                        <div className="explore-mix-card__mosaic">
-                          {mosaicSongs.map(song => (
-                            <AsyncArtworkImage key={song.songKey} defaultCover song={song} className="explore-mix-card__mosaic-img" fallbackSize={16} size={140} />
-                          ))}
-                        </div>
-                      ) : (
-                        hero && <AsyncArtworkImage defaultCover song={hero} className="explore-mix-card__image" fallbackSize={22} size={180} />
-                      )}
-                    </div>
-                    <span>Smart mix · Explore only</span>
-                    <strong title={mix.title}>{mix.title}</strong>
-                    <small>{mix.songs.length} songs · {mix.subtitle}</small>
-                  </button>
-                );
-              }} />
-          </section>
-
-          <SongRail title="Suggested for you" subtitle="A gentle next set from your own library" songs={taste.suggestions.slice(0, 8)} renderSong={(song, list) => renderSong(song, list, { sourceType: 'mix', sourceId: 'suggested-for-you' })} />
-          {genreShelves.map(shelf => <SongRail key={shelf.label} title={shelf.label} subtitle={`${shelf.count} songs in your catalogue`} songs={shelf.songs} renderSong={renderSong} />)}
+          {gemmaVectors?.size > 0 && (
+            <section className="flow-row" aria-label="Long listening">
+              <button type="button" onClick={() => playFlowMix('long')}><Waves size={22} /><span><strong>3-hour flow</strong><small>One long, smooth set</small></span></button>
+              <button type="button" disabled={devilMixBusy} onClick={() => playFlowMix('devil')}><Flame size={22} /><span><strong>{devilMixBusy ? 'Ordering songs…' : 'Devil mix'}</strong><small>The boldest order it can find</small></span></button>
+              <button type="button" onClick={() => playFlowMix('infinite')}><InfinityIcon size={22} /><span><strong>Infinite radio</strong><small>Never runs out</small></span></button>
+            </section>
+          )}
+          {!taste ? (
+            <div className="empty-state" role="status"><span className="spinner" /><h3>Building your mixes</h3></div>
+          ) : (
+            <>
+              <CompactShelf
+                title="Made from your library"
+                subtitle={taste.hasTasteSignal ? '' : 'These learn as you play and like music.'}
+                minCard={210}
+                items={taste.mixes}
+                renderItem={mix => {
+                  const covers = [...new Map(mix.songs.filter(song => song?.songKey).map(song => [song.songKey, song])).values()].slice(0, 4);
+                  return (
+                    <button key={mix.id} type="button" className="mix-tile" onClick={() => chooseMix(mix)}>
+                      <span className={`mix-tile__art${covers.length >= 4 ? ' is-mosaic' : ''}`}>
+                        {(covers.length >= 4 ? covers : covers.slice(0, 1)).map(song => <AsyncArtworkImage key={song.songKey} song={song} size={200} alt="" />)}
+                      </span>
+                      <strong title={mix.title}>{mix.title}</strong>
+                      <small>{mix.songs.length} songs. {mix.subtitle}</small>
+                    </button>
+                  );
+                }}
+              />
+              {taste.suggestions.length > 0 && (() => {
+                const suggestions = taste.suggestions.slice(0, 8);
+                return <CompactShelf title="Suggested for you" items={suggestions} renderItem={song => renderSong(song, suggestions, { sourceType: 'mix', sourceId: 'suggested-for-you' })} />;
+              })()}
+              {genreShelves.map(shelf => (
+                <CompactShelf
+                  key={shelf.label}
+                  title={shelf.label}
+                  action={<button type="button" className="text-btn" onClick={() => setGenre(shelf.label)}>All {shelf.count.toLocaleString()}</button>}
+                  items={shelf.songs}
+                  renderItem={song => renderSong(song, shelf.songs)}
+                />
+              ))}
+            </>
+          )}
         </>
       )}
     </div>

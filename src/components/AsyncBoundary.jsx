@@ -52,9 +52,6 @@ export class AsyncBoundary extends Component {
       >
         <div className="async-boundary__head">
           <div>
-            <span className="async-boundary__eyebrow">
-              {chunkUpdate ? 'New version deployed' : 'Module recovery'}
-            </span>
             <h2 className="async-boundary__title">{title}</h2>
           </div>
           {onDismiss && (

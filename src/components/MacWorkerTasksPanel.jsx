@@ -1,12 +1,10 @@
 import { useState } from 'react';
-import { cleanTrackTitle } from '../services/titleClean.js';
-import { Laptop, RefreshCw } from 'lucide-react';
+import { displayTrackTitle } from '../services/titleClean.js';
+import { RefreshCw } from 'lucide-react';
+import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { workerTaskStatus } from './componentUtils.jsx';
 import { useDriveUser } from '../hooks/useDriveUser.js';
 import { awaitsLongDownloadConfirmation, canActOnJob, filterWorkerTasks, jobNeedsRequesterDecision } from '../services/jobOwnership.js';
-
-// Missing counts (still loading) show an em dash rather than a real-looking 0.
-const formatCount = value => (Number.isFinite(value) ? value.toLocaleString() : '—');
 
 export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenReadySong, canonicalRecordCount = null, onRetry, onReview, onRefresh }) {
   const user = useDriveUser();
@@ -16,41 +14,35 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
   const activeCount = visibleTasks.filter(task => task.workerJob?.status === 'downloading').length;
   const reviewCount = visibleTasks.filter(task => task.workerJob?.status === 'needs-review').length;
   const attentionCount = visibleTasks.length - queuedCount - activeCount - reviewCount;
-  const songCountLabel = Number.isFinite(canonicalRecordCount)
-    ? `${canonicalRecordCount.toLocaleString()} song${canonicalRecordCount === 1 ? '' : 's'} with a queue job`
-    : '—';
+  const summary = [
+    activeCount && `${activeCount.toLocaleString()} downloading`,
+    queuedCount && `${queuedCount.toLocaleString()} waiting`,
+    reviewCount && `${reviewCount.toLocaleString()} need you to choose a source`,
+    attentionCount && `${attentionCount.toLocaleString()} stopped`,
+  ].filter(Boolean).join(', ');
 
   return (
-    <section className="mac-worker-tasks" aria-label="Mac worker tasks">
-      <div className="mac-worker-tasks__header">
+    <section className="block" aria-label="Mac worker tasks">
+      <header className="block__head">
         <div>
-          <Laptop size={20} />
-          <div>
-            <h2>Mac worker tasks</h2>
-            <p>Canonical Drive queue · {songCountLabel}</p>
-          </div>
+          <h2>Requests</h2>
+          <p>
+            {summary ? `${summary}.` : 'Nothing waiting.'}
+            {Number.isFinite(canonicalRecordCount) && ` ${canonicalRecordCount.toLocaleString()} ${canonicalRecordCount === 1 ? 'song' : 'songs'} requested so far.`}
+          </p>
         </div>
-        <button className="download-status-row__action" onClick={onRefresh} type="button">
-          <RefreshCw size={14} /> Refresh
-        </button>
-      </div>
+        <div className="button-row">
+          <div className="segmented" role="group" aria-label="Filter download requests">
+            <button type="button" aria-pressed={filter === 'mine'} onClick={() => setFilter('mine')}>Mine</button>
+            <button type="button" aria-pressed={filter === 'everyone'} onClick={() => setFilter('everyone')}>Everyone</button>
+          </div>
+          <button type="button" className="icon-btn" onClick={onRefresh} aria-label="Refresh requests" title="Refresh"><RefreshCw size={18} /></button>
+        </div>
+      </header>
 
-      <div role="group" aria-label="Filter download requests">
-        <button className="download-status-row__action" type="button" aria-pressed={filter === 'mine'} onClick={() => setFilter('mine')}>Mine</button>
-        <button className="download-status-row__action" type="button" aria-pressed={filter === 'everyone'} onClick={() => setFilter('everyone')}>Everyone</button>
-      </div>
-
-      <div className="mac-worker-tasks__metrics">
-        <div><span>Remaining</span><strong>{formatCount(visibleTasks.length)}</strong></div>
-        <div><span>Queued</span><strong>{formatCount(queuedCount)}</strong></div>
-        <div><span>Active</span><strong>{formatCount(activeCount)}</strong></div>
-        <div><span>Needs review</span><strong>{formatCount(reviewCount)}</strong></div>
-        <div><span>Other attention</span><strong>{formatCount(attentionCount)}</strong></div>
-      </div>
-
-      <div className="mac-worker-tasks__list">
+      <div className="task-list">
         {visibleTasks.length === 0 ? (
-          <div className="download-status-empty">{tasks.length === 0 ? 'No remaining Mac worker tasks. The queue is caught up.' : 'No requests in this filter. Choose Everyone to see all tasks.'}</div>
+          <div className="block__empty">{tasks.length === 0 ? 'All caught up.' : 'None of these are yours. Choose Everyone to see them all.'}</div>
         ) : visibleTasks.map(task => {
           const job = task.workerJob || {};
           const readySong = playableSongs.find(song => song.songKey === task.songKey) || (task.driveFileId ? task : null);
@@ -60,20 +52,22 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
           const readOnly = jobNeedsRequesterDecision(job) && !canActOnJob(job, user?.permissionId);
           const retryable = ['failed', 'error', 'blocked'].includes(job.status) || (job.status === 'done' && !job.uploadedFileId);
           return (
-            <div className="mac-worker-task" key={job.jobId || task.songKey}>
-              <div className="mac-worker-task__status" data-tone={status.tone}>{status.label}</div>
-              <div className="mac-worker-task__copy">
-                <strong>{cleanTrackTitle(task.track || job.track) || 'Untitled'}</strong>
-                <span>{task.artist || job.artist || 'Unknown artist'}</span>
-                {job.requester && <small>Requested by {job.requester.displayName || 'another user'}</small>}
-                <small>{job.sourceFileId ? `Imported source${job.sourceFileName ? ` · ${job.sourceFileName}` : ''}` : 'yt-dlp source'}{job.expectedFilename ? ` · ${job.expectedFilename}` : ''}</small>
-                {job.lastError && <small className="mac-worker-task__error">{job.lastError}</small>}
-                {readOnly && <small>Only the requester can review, confirm, or cancel this request.</small>}
+            <article className="task-row" key={job.jobId || task.songKey}>
+              <AsyncArtworkImage song={task.track ? task : { ...task, track: job.track, artist: job.artist }} size={96} alt="" className="task-row__art" />
+              <div className="task-row__copy">
+                <strong>{displayTrackTitle(task.track || job.track) || 'Untitled'}</strong>
+                <span>{task.artist || job.artist || 'Unknown artist'}{job.requester ? `, asked for by ${job.requester.displayName || 'someone else'}` : ''}</span>
+                {job.sourceFileId && <small>From your file{job.sourceFileName ? ` ${job.sourceFileName}` : ''}</small>}
+                {job.lastError && <small className="task-row__error">{job.lastError}</small>}
+                {readOnly && <small>Only the person who asked can decide this one.</small>}
               </div>
-              {readySong && <a className="download-status-row__action" href={`#/ready?panel=info&info-songKey=${encodeURIComponent(readySong.songKey)}`} onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenReadySong?.(readySong); } }}>Open in Ready</a>}
-              {(needsReview || needsConfirmation) && <button className="download-status-row__action" disabled={readOnly} onClick={() => { if (!readOnly) onReview?.(task); }} type="button">{needsReview ? 'Review sources' : 'Review long download'}</button>}
-              {retryable && <button className="download-status-row__action" disabled={readOnly} onClick={() => { if (!readOnly) onRetry?.(task); }} type="button">Retry</button>}
-            </div>
+              <span className="task-row__status" data-tone={status.tone}>{status.label}</span>
+              <div className="task-row__actions">
+              {readySong && <a className="panel-action-btn" href={`#/ready?panel=info&info-songKey=${encodeURIComponent(readySong.songKey)}`} onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenReadySong?.(readySong); } }}>Open song</a>}
+              {(needsReview || needsConfirmation) && <button className="panel-action-btn" disabled={readOnly} onClick={() => { if (!readOnly) onReview?.(task); }} type="button">{needsReview ? 'Choose source' : 'Check length'}</button>}
+              {retryable && <button className="panel-action-btn" disabled={readOnly} onClick={() => { if (!readOnly) onRetry?.(task); }} type="button">Try again</button>}
+              </div>
+            </article>
           );
         })}
       </div>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
@@ -22,23 +22,44 @@ export function PhoneSheet({ open, title, onClose, children }) {
   );
 }
 
+const SHELF_CARD_MIN = 172;
+
 /**
- * A shelf of cards: a sideways rail on wide screens; on phones a two-column grid
- * that shows the first `phoneLimit` items and a "Show all" button for the rest.
+ * A titled shelf of cards that never scrolls sideways: wide screens show one full row of whole
+ * cards, phones the first `phoneLimit` in two columns, and "Show all" opens the rest in place.
  */
-export function CompactShelf({ items, renderItem, phoneLimit = 4, className = 'content-rail' }) {
+export function CompactShelf({ title, subtitle, action, items, renderItem, phoneLimit = 4, minCard = SHELF_CARD_MIN, className = 'shelf-grid' }) {
   const compact = useCompactLayout();
   const [expanded, setExpanded] = useState(false);
-  const canExpand = compact && items.length > phoneLimit;
-  const shown = canExpand && !expanded ? items.slice(0, phoneLimit) : items;
+  const [columns, setColumns] = useState(5);
+  const gridRef = useRef(null);
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const gap = 20;
+      setColumns(Math.max(2, Math.min(8, Math.floor((entry.contentRect.width + gap) / (minCard + gap)))));
+    });
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, [minCard]);
+  const limit = compact ? phoneLimit : columns;
+  const canExpand = items.length > limit;
+  const shown = canExpand && !expanded ? items.slice(0, limit) : items;
   return (
-    <>
-      <div className={className}>{shown.map(renderItem)}</div>
-      {canExpand && (
-        <button type="button" className="shelf-more" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-          {expanded ? 'Show less' : `Show all ${items.length}`}
-        </button>
-      )}
-    </>
+    <section className="shelf">
+      <header className="shelf__head">
+        <div>
+          {title && <h2>{title}</h2>}
+          {subtitle && <p>{subtitle}</p>}
+        </div>
+        {action || (canExpand && (
+          <button type="button" className="text-btn" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+            {expanded ? 'Show fewer' : `Show all ${items.length}`}
+          </button>
+        ))}
+      </header>
+      <div ref={gridRef} className={className} style={compact ? undefined : { '--shelf-columns': columns }}>{shown.map(renderItem)}</div>
+    </section>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { defaultCoverFor } from '../assets/default-covers/index.js';
+import { sleeveFor } from '../services/sleeves.js';
 
 export function resizeArtworkUrl(url = '', size = 300) {
   if (!url || typeof url !== 'string' || url.startsWith('data:') || url.startsWith('blob:')) return url;
@@ -22,9 +22,9 @@ export function resizeArtworkUrl(url = '', size = 300) {
 }
 
 /**
- * Resolve a song's artwork URL once per consumer with shared defaultCover policy.
+ * Resolve a song's artwork URL once per consumer; songs without a cover get their printed sleeve.
  */
-export function useSongArtworkUrl(song, { size = 300, defaultCover = false } = {}) {
+export function useSongArtworkUrl(song, { size = 300 } = {}) {
   const [fetchedArt, setFetchedArt] = useState(null);
   const [failedUrl, setFailedUrl] = useState('');
   const songKey = `${song?.songKey || song?.id || ''}:${song?.coverArtUrl || ''}`;
@@ -36,18 +36,18 @@ export function useSongArtworkUrl(song, { size = 300, defaultCover = false } = {
       .then(({ getSongArtwork }) => getSongArtwork(song))
       .then(res => {
         if (!active || !res?.coverArtUrl) return;
-        if (defaultCover && res.isProcedural) return;
+        if (res.isProcedural) return;
         setFetchedArt({ key: songKey, url: res.coverArtUrl });
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [song, songKey, defaultCover]);
+  }, [song, songKey]);
 
-  const ownArt = defaultCover && String(song?.coverArtUrl || '').startsWith('data:image/svg+xml') ? '' : song?.coverArtUrl;
+  const ownArt = String(song?.coverArtUrl || '').startsWith('data:image/svg+xml') ? '' : song?.coverArtUrl;
   const candidateUrl = resizeArtworkUrl((fetchedArt?.key === songKey ? fetchedArt.url : '') || ownArt, size);
   const activeUrl = candidateUrl && failedUrl !== candidateUrl ? candidateUrl : '';
-  const src = activeUrl || (defaultCover ? defaultCoverFor(song) : '');
-  const isDefaultCover = !activeUrl && Boolean(defaultCover);
+  const src = activeUrl || sleeveFor(song).url;
+  const isDefaultCover = !activeUrl;
 
   return {
     src,

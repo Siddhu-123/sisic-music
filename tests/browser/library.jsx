@@ -1,0 +1,125 @@
+// Local design fixture: the real library from mac-app/.cache with generated, playable audio.
+// Vite's production entry does not include this file. Nothing is written to Drive.
+//
+// ?state=signin | empty | offline | drive-error | importing   selects a state (default: full library)
+// ?theme=dark|light                                             overrides the saved theme
+import React, { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { driveService } from '../../src/services/GoogleDriveService.js';
+import { db, bulkSeedSnapshotToDb, getPlaylistSnapshotForDrive, syncDownloadJobsToDb } from '../../src/db.js';
+import { importGemmaVectors } from '../../src/services/gemmaVectors.js';
+import { setLyricsPack } from '../../src/services/syncedLyrics.js';
+import { asSongRecord } from '../../src/songIdentity.js';
+import '../../src/index.css';
+
+if (!import.meta.env.DEV) throw new Error('The fixture only runs in the development server.');
+const params = new URLSearchParams(location.search);
+const state = params.get('state') || '';
+const theme = params.get('theme') || localStorage.getItem('sisic_theme') || 'dark';
+localStorage.setItem('sisic_theme', theme);
+document.documentElement.setAttribute('data-theme', theme);
+
+// Public artwork lookups are the only requests that may leave this machine.
+const ART_HOSTS = /(^|\.)(itunes\.apple\.com|mzstatic\.com)$/;
+const localFetch = window.fetch.bind(window);
+window.fetch = (input, options) => {
+  const url = new URL(typeof input === 'string' ? input : (input.url || String(input)), location.href);
+  const local = url.origin === location.origin || ['blob:', 'data:'].includes(url.protocol);
+  if (!local && !ART_HOSTS.test(url.hostname)) return Promise.resolve(new Response('{}', { status: 503 }));
+  return localFetch(input, options);
+};
+if (state === 'offline') Object.defineProperty(navigator, 'onLine', { get: () => false });
+
+const TRACK_SECONDS = 184;
+function tone(frequency) {
+  const rate = 4000, length = rate * TRACK_SECONDS;
+  const buffer = new ArrayBuffer(44 + length), view = new DataView(buffer);
+  const text = (offset, value) => [...value].forEach((char, i) => view.setUint8(offset + i, char.charCodeAt(0)));
+  text(0, 'RIFF'); view.setUint32(4, 36 + length, true); text(8, 'WAVE'); text(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true);
+  text(36, 'data'); view.setUint32(40, length, true);
+  for (let i = 0; i < length; i++) view.setUint8(44 + i, 128 + Math.sin(i / rate * frequency * Math.PI * 2) * 3);
+  return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+}
+const toneUrls = [];
+const audioUrl = id => {
+  const slot = [...String(id)].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 6;
+  toneUrls[slot] ||= tone(160 + slot * 40);
+  return toneUrls[slot];
+};
+
+const snapshot = state === 'empty' || state === 'signin'
+  ? { songs: [], playlists: [], playbackEvents: [] }
+  : await fetch('/@sisic-dev-cache/snapshot').then(response => response.json());
+const songs = snapshot.songs.map(raw => asSongRecord(raw));
+const ready = songs.filter(song => song.driveFileId);
+
+// Sample worker jobs and duplicates, so Tasks, song review and Duplicates have something in every state.
+const minutesAgo = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+const sampleJob = (index, status, extra = {}) => {
+  const track = ['Paper Lanterns', 'Second Monsoon', 'Harbour Lights', 'Nila', 'Late Checkout', 'Slow Train South', 'Kadhal Rojave (Studio Version)', 'Glass Afternoon'][index];
+  const artist = ['The Night Desk', 'Anirudh Ravichander', 'Maren Holt', 'Sid Sriram', 'Dev Hynes', 'Kaveri', 'A.R. Rahman', 'Low Tide Club'][index];
+  return { jobId: `sample-job-${index}`, songKey: `sample::${index}`, track, artist, status, createdAt: minutesAgo(40 - index), updatedAt: minutesAgo(10 - index), ...extra };
+};
+const jobs = songs.length && state !== 'offline' ? [
+  sampleJob(0, 'downloading', { progress: 0.62 }),
+  sampleJob(1, 'queued'), sampleJob(2, 'queued'), sampleJob(3, 'queued'),
+  sampleJob(4, 'needs-review', { reviewCandidates: [
+    { videoId: 'aaaaaaaaaa1', title: 'Late Checkout (Official Audio)', uploader: 'Dev Hynes - Topic', duration: 214, score: 0.91, reason: 'Title and artist match; uploaded to the artist topic channel.' },
+    { videoId: 'aaaaaaaaaa2', title: 'Late Checkout - Lyrics', uploader: 'Lyric Room', duration: 219, score: 0.74 },
+    { videoId: 'aaaaaaaaaa3', title: 'Late Checkout (Live at the Forum) full set', uploader: 'gigarchive', duration: 1260, score: 0.4, durationLimitExceeded: true },
+  ] }),
+  sampleJob(5, 'failed', { lastError: 'yt-dlp could not find a playable source for this song.' }),
+  sampleJob(6, 'needs-review', { duration: 742, durationLimitExceeded: true, reviewCandidates: [] }),
+  sampleJob(7, 'blocked'),
+] : [];
+const jobSongs = jobs.map(({ songKey, track, artist }) => asSongRecord({ songKey, track, artist }));
+const duplicates = ready.slice(40, 47).map(song => ({ songKey: song.songKey, driveFileId: song.driveFileId, track: song.track, artist: song.artist, markedAt: minutesAgo(600) }));
+
+setLyricsPack({ songs: Object.fromEntries(ready.map((song, index) => [song.driveFileId, index % 5 === 4 ? { miss: true } : {
+  synced: Array.from({ length: 34 }, (_, line) => [4000 + line * 5200, ['Sample line for layout checks', 'The words of the song go here', 'A longer sample line that has to wrap on a narrow phone screen', 'Short line', '', 'Another sample line'][line % 6]]),
+}])) });
+
+const signedIn = state !== 'signin';
+Object.assign(driveService, {
+  ...(signedIn ? { accessToken: 'local-fixture-token', tokenExpiry: Date.now() + 86400000, tokenVersion: 'local-fixture', hasAuthorizedSession: true } : {}),
+  tokenClient: {},
+  driveUserState: { user: { permissionId: 'fixture-user', displayName: 'Fixture' }, tokenVersion: '' },
+  getCurrentDriveUser: async () => ({ permissionId: 'fixture-user', displayName: 'Fixture' }),
+  refreshTokenSilently: async () => signedIn,
+  getAudioStreamUrl: audioUrl,
+  getAudioFileMetadata: async id => ({ id, mimeType: 'audio/wav', size: 44 + 4000 * TRACK_SECONDS }),
+  loadDriveIndexes: async () => {
+    if (state === 'drive-error') throw new Error('Google Drive did not answer. Check your connection and try again.');
+    return { songs, playlists: await getPlaylistSnapshotForDrive(), jobs, deleted: [], duplicates, playbackEvents: snapshot.playbackEvents };
+  },
+  listDownloadJobs: async () => jobs,
+  readSongIndex: async () => ({ songs }),
+  fetchSpotifyLibrary: async () => ({ playlists: [] }),
+});
+for (const name of ['requestSongDownload', 'writePlaylistIndex', 'appendPlaybackLog', 'syncSongIndex', 'updateSongMetadata', 'updateSongReview',
+  'recordSourceFeedback', 'retryDownloadSearch', 'selectDownloadCandidate', 'trashDownloadRequest', 'deleteReadySong', 'addDuplicateSong',
+  'removeDuplicateSong', 'removeDuplicateSongs', 'removeDeletedSong', 'confirmSongIndexMatch']) {
+  driveService[name] = async () => ({ ok: true });
+}
+driveService.findSongFile = async song => (song.driveFileId ? { id: song.driveFileId, mimeType: 'audio/wav' } : null);
+window.google = { accounts: { oauth2: { initTokenClient: () => ({}) } } };
+
+if (songs.length && await db.songs.count() < songs.length) {
+  await bulkSeedSnapshotToDb({ songs: [...songs, ...jobSongs], playlists: snapshot.playlists, playbackEvents: snapshot.playbackEvents });
+  if (snapshot.vectorsPayload) await importGemmaVectors(snapshot.vectorsPayload, songs, { replaceFusionPack: true });
+}
+if (jobs.length) await syncDownloadJobsToDb(jobs);
+if (state === 'empty' || state === 'signin') await Promise.all(db.tables.map(table => table.clear()));
+if (state === 'importing') {
+  await db.importJobs.bulkPut([
+    { jobId: 'imp-1', fileName: 'Harbour Lights.flac', status: 'importing', progress: 0.45, createdAt: minutesAgo(1), updatedAt: minutesAgo(0) },
+    { jobId: 'imp-2', fileName: 'Voice memo 14 (final mix) (master).m4a', status: 'reading-metadata', progress: 0.1, createdAt: minutesAgo(1), updatedAt: minutesAgo(0) },
+    { jobId: 'imp-3', fileName: 'broken.aiff', status: 'failed', message: 'The file could not be decoded.', createdAt: minutesAgo(2), updatedAt: minutesAgo(0) },
+  ]);
+} else await db.importJobs?.where('jobId').startsWith('imp-').delete().catch(() => {});
+
+window.__fixture = { db, songs, ready, driveService };
+const { default: App } = await import('../../src/App.jsx');
+createRoot(document.getElementById('root')).render(<StrictMode><App /></StrictMode>);

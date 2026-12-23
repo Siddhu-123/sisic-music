@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useDeferredValue, startTransition } from 'react';
-import { BarChart3, Home, Search, Library, Music2, RefreshCw, TrendingUp, X, FolderOpen, HardDriveDownload, FileDown, Sliders, Sparkles, Compass, Copy, LogOut, MoreHorizontal, Plus, Trash2, ListMusic } from 'lucide-react';
+import { ChevronRight, Compass, Copy, Download, FileDown, FileUp, FolderPlus, HardDrive, Home, Library, ListMusic, LogOut, Menu, Music2, Orbit, Play, Plus, RefreshCw, Search, Sliders, Trash2, UserRound, X } from 'lucide-react';
 import {
   db,
   addSongToPlaylist,
@@ -37,8 +37,10 @@ import { PlaylistTile } from './components/PlaylistTile.jsx';
 import { groupAlbums, groupArtists, songMatchesFilter, albumFilterLabel } from './services/libraryGroups.js';
 import { VirtualSongGrid } from './components/VirtualSongGrid.jsx';
 import { ThemeToggle } from './components/ThemeToggle.jsx';
+import { SisicMark } from './components/SisicMark.jsx';
 import { StudioTopBar, TasteDeckHud } from './components/TasteDeckHud.jsx';
-import { CompactShelf } from './components/PhoneLayout.jsx';
+import { getSoundMatchDisplay } from './components/studioDisplay.js';
+import { CompactShelf, PhoneSheet } from './components/PhoneLayout.jsx';
 import { hydrateFromDevCache } from './services/devCacheHydration.js';
 import { ToastContainer } from './components/Toast.jsx';
 import { AsyncBoundary } from './components/AsyncBoundary.jsx';
@@ -112,11 +114,11 @@ import {
 import { broadcastTabMessage, subscribeStorageKey, subscribeTabMessages } from './services/tabSync.js';
 import { useHashRoute, metadataPath } from './hooks/useHashRoute.js';
 import { ConfirmDialog } from './components/ConfirmDialog.jsx';
-import './App.css';
-import './responsive-ui.css';
-import './player-reference.css';
-import './obsidian-studio.css';
-import './navigation.css';
+import './theme.css';
+import './shell.css';
+import './pages.css';
+import './panels.css';
+import './player.css';
 
 const ExploreView = lazyWithRetry(() => import('./components/ExploreView.jsx'), 'ExploreView');
 const DeletePlaylistModal = lazyWithRetry(() => import('./components/DeletePlaylistModal.jsx'), 'DeletePlaylistModal');
@@ -425,7 +427,7 @@ function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#07090f' : '#e7e8ec');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0e1713' : '#e9efe6');
   }, [theme]);
 
   const toggleTheme = useCallback(() => {
@@ -620,7 +622,6 @@ function App() {
   const gemmaFileInputRef = useRef(null);
   const autoGemmaSyncFailureToastRef = useRef(false);
   const playlistsDrawerRef = useRef(null);
-  const mobileMoreRef = useRef(null);
   const mobileMoreTriggerRef = useRef(null);
   const storageDialogRef = useDialogFocus(showStoragePanel, () => setShowStoragePanel(false));
   const playlistDialogRef = useDialogFocus(Boolean(playlistPicker), () => setPlaylistPicker(null), { canClose: !playlistPicker?.busy });
@@ -649,29 +650,7 @@ function App() {
     };
   }, [showPlaylistsDrawer]);
 
-  useEffect(() => {
-    if (!isMobileMoreOpen) return undefined;
-    const handleEscape = event => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        if (mobileMoreRef.current?.contains(event.target)) mobileMoreTriggerRef.current?.focus();
-        setIsMobileMoreOpen(false);
-      }
-    };
-    const handlePointerDownOutside = event => {
-      if (!mobileMoreRef.current?.contains(event.target)) setIsMobileMoreOpen(false);
-    };
-    document.addEventListener('keydown', handleEscape);
-    document.addEventListener('pointerdown', handlePointerDownOutside);
-    return () => {
-      document.removeEventListener('keydown', handleEscape);
-      document.removeEventListener('pointerdown', handlePointerDownOutside);
-    };
-  }, [isMobileMoreOpen]);
-
-  const closeMobileMore = () => {
-    mobileMoreTriggerRef.current?.focus();
-    setIsMobileMoreOpen(false);
-  };
+  const closeMobileMore = () => setIsMobileMoreOpen(false);
 
   const songClickRequestRef = useRef(0);
   const countedPlaybackRef = useRef(null);
@@ -2696,15 +2675,80 @@ function App() {
   const bannerError = authError || driveLoadError || actionError || player.error || localDbError;
   const bannerStatus = bannerError || syncStatus;
   const navItems = [
-    { id: VIEWS.HOME, icon: Home, label: 'Home', mobileLabel: 'Home' },
-    { id: VIEWS.EXPLORE, icon: Search, label: 'Explore', mobileLabel: 'Explore' },
-    { id: VIEWS.LIBRARY, icon: Library, label: 'Ready', mobileLabel: 'Ready' },
-    { id: VIEWS.DUPLICATES, icon: Copy, label: 'Duplicates', mobileLabel: 'Duplicates' },
-    { id: VIEWS.DOWNLOADS, icon: HardDriveDownload, label: 'Drive Tasks', mobileLabel: 'Tasks' },
-    { id: VIEWS.CONSTELLATION, icon: Sparkles, label: 'Galaxy', mobileLabel: 'Galaxy' },
+    { id: VIEWS.HOME, icon: Home, label: 'Home' },
+    { id: VIEWS.EXPLORE, icon: Compass, label: 'Explore' },
+    { id: VIEWS.LIBRARY, icon: Library, label: 'Library' },
+    { id: VIEWS.CONSTELLATION, icon: Orbit, label: 'Galaxy' },
+    { id: VIEWS.DOWNLOADS, icon: Download, label: 'Downloads' },
   ];
-  const mobilePrimaryNavItems = navItems.filter(item => item.id !== VIEWS.DUPLICATES);
-  const mobileMoreActive = view === VIEWS.DUPLICATES || isTasteProfileOpen || isEqOpen || showPlaylistsDrawer || Boolean(selectedPlaylistKey);
+  const mobilePrimaryNavItems = navItems.filter(item => item.id !== VIEWS.DOWNLOADS);
+  const mobileMoreActive = view === VIEWS.DUPLICATES || view === VIEWS.DOWNLOADS || isTasteProfileOpen || isEqOpen || showPlaylistsDrawer;
+  const goTo = nextView => {
+    setView(nextView);
+    setSelectedPlaylistKey(null);
+    setSearchQuery('');
+    setShowPlaylistsDrawer(false);
+  };
+  const isCurrentNav = item => (item.id === VIEWS.LIBRARY && view === VIEWS.DUPLICATES)
+    || (view === item.id && !selectedPlaylistKey && !route.filter);
+  const activeDownloads = workerTasks.filter(task => ['queued', 'downloading'].includes(task.workerJob?.status)).length;
+  const signOut = () => { player.stop(); logout(); };
+  const canSignOut = isAuthenticated || hasAuthorizedSession;
+  const signOutButton = canSignOut && (
+    <button type="button" className="icon-btn" onClick={signOut} disabled={isAuthorizing} title="Sign out of Google Drive" aria-label="Sign out of Google Drive">
+      <LogOut size={17} />
+    </button>
+  );
+  const playlistRows = (
+    <div className="playlist-list">
+      {visiblePlaylists.length === 0 && <p className="playlist-list__empty">No playlists yet.</p>}
+      {visiblePlaylists.map(playlist => (
+        <div key={playlist.playlistKey} className={`playlist-list__row${selectedPlaylistKey === playlist.playlistKey ? ' is-current' : ''}`}>
+          <button
+            type="button"
+            className="playlist-list__open"
+            aria-current={selectedPlaylistKey === playlist.playlistKey ? 'page' : undefined}
+            title={playlist.name}
+            onClick={() => { setSelectedPlaylistKey(playlist.playlistKey); setPlaylistFilterQuery(''); setShowPlaylistsDrawer(false); }}
+          >
+            {playlist.name}
+          </button>
+          {isDeletablePlaylist(playlist) && (
+            <button type="button" className="playlist-list__delete" onClick={() => setPlaylistToDelete(playlist)} title={`Delete "${playlist.name}"`} aria-label={`Delete "${playlist.name}" playlist`}>
+              <Trash2 size={15} />
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+  const libraryTabs = (
+    <div className="tabs" role="tablist" aria-label="Group library">
+      {[['', 'Songs'], ['albums', 'Albums'], ['artists', 'Artists'], ['duplicates', 'Duplicates']].map(([tab, label]) => {
+        const selected = view === VIEWS.DUPLICATES ? tab === 'duplicates' : (libraryTab || '') === tab;
+        return (
+          <button
+            key={label}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            className={`tabs__tab${selected ? ' is-active' : ''}`}
+            onClick={() => (tab === 'duplicates' ? goTo(VIEWS.DUPLICATES) : navigate(tab ? `/library/${tab}` : '/library'))}
+          >
+            {label}{tab === 'duplicates' && libraryStats.duplicates > 0 ? <small>{libraryStats.duplicates.toLocaleString()}</small> : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+  const formatQuota = value => {
+    if (value !== null) return formatBytes(value);
+    return driveIndexesLoaded ? 'Unknown' : 'Loading…';
+  };
+  const soundMatch = getSoundMatchDisplay({ model: activeVectorModel, dimensions: activeVectorDimensions, vectorCount: libraryStats.analysed, readyCount: libraryStats.ready });
+  const quotaUsed = parseFiniteNumber(driveQuota?.usageBytes);
+  const quotaLimit = parseFiniteNumber(driveQuota?.limitBytes);
+  const quotaFree = quotaLimit !== null && quotaLimit > 0 && quotaUsed !== null ? Math.max(0, quotaLimit - quotaUsed) : null;
 
   const renderSongCard = (song, list, options = {}) => {
     let model = cardModels.cache.get(song);
@@ -2750,207 +2794,101 @@ function App() {
   };
 
   return (
-    <div className="app-shell app-shell--studio">
-      <aside className="sidebar sidebar--studio-rail" aria-label="Studio navigation">
-        <button
-          type="button"
-          className="sidebar__logo"
-          onClick={() => { setView(VIEWS.HOME); setSelectedPlaylistKey(null); setSearchQuery(''); setShowPlaylistsDrawer(false); }}
-          aria-label="Go to Sisic Music home"
-          title="Sisic Studio · Home"
-        >
-          <span className="sidebar__logo-mark">♪</span>
-          <span className="sidebar__rail-label">Sisic Music</span>
+    <div className="app-shell">
+      <aside className="sidebar" aria-label="Main">
+        <button type="button" className="wordmark" onClick={() => goTo(VIEWS.HOME)} aria-label="Go to Sisic Music home" title="Home">
+          <SisicMark />
+          <span className="wordmark__name">Sisic</span>
         </button>
 
         <nav className="sidebar__nav" aria-label="Main navigation">
-          {navItems.map(item => {
-            const itemTitle = item.id === VIEWS.DUPLICATES && libraryStats.duplicates > 0
-              ? `Duplicates (${libraryStats.duplicates.toLocaleString()})`
-              : item.label;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`sidebar__nav-item ${view === item.id && !selectedPlaylistKey && !route.filter ? 'sidebar__nav-item--active' : ''}`}
-                onClick={() => { setView(item.id); setSelectedPlaylistKey(null); setSearchQuery(''); setShowPlaylistsDrawer(false); }}
-                aria-current={view === item.id ? 'page' : undefined}
-                aria-label={itemTitle}
-                title={itemTitle}
-              >
-                <item.icon size={19} />
-                <span className="sidebar__rail-label">{item.label}</span>
-                {item.id === VIEWS.DUPLICATES && libraryStats.duplicates > 0 && (
-                  <span className="sidebar__rail-badge">{libraryStats.duplicates.toLocaleString()}</span>
-                )}
-              </button>
-            );
-          })}
+          {navItems.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-item${isCurrentNav(item) ? ' is-current' : ''}`}
+              onClick={() => goTo(item.id)}
+              aria-current={isCurrentNav(item) ? 'page' : undefined}
+            >
+              <item.icon size={20} />
+              <span>{item.label}</span>
+              {item.id === VIEWS.DOWNLOADS && activeDownloads > 0 && <small className="nav-item__count" title={`${activeDownloads} in progress`}>{activeDownloads.toLocaleString()}</small>}
+            </button>
+          ))}
+          <button type="button" className={`nav-item${isTasteProfileOpen ? ' is-current' : ''}`} onClick={() => { setShowPlaylistsDrawer(false); setIsTasteProfileOpen(true); }}>
+            <UserRound size={20} />
+            <span>Taste</span>
+          </button>
           <button
             type="button"
             data-playlists-drawer-trigger="true"
-            className={`sidebar__nav-item ${showPlaylistsDrawer || selectedPlaylistKey ? 'sidebar__nav-item--active' : ''}`}
+            className={`nav-item nav-item--rail-only${showPlaylistsDrawer || selectedPlaylistKey ? ' is-current' : ''}`}
             onClick={() => setShowPlaylistsDrawer(open => !open)}
             aria-expanded={showPlaylistsDrawer}
-            aria-label="Toggle playlists drawer"
-            title={`Playlists (${visiblePlaylists.length.toLocaleString()})`}
           >
-            <ListMusic size={19} />
-            <span className="sidebar__rail-label">Playlists</span>
-          </button>
-          <button
-            type="button"
-            className={`sidebar__nav-item ${isTasteProfileOpen ? 'sidebar__nav-item--active' : ''}`}
-            onClick={() => { setShowPlaylistsDrawer(false); setIsTasteProfileOpen(true); }}
-            aria-label="View personal taste profile"
-            title="Taste Profile"
-          >
-            <Compass size={19} />
-            <span className="sidebar__rail-label">Taste Profile</span>
-          </button>
-          <button
-            type="button"
-            className={`sidebar__nav-item ${isEqOpen ? 'sidebar__nav-item--active' : ''}`}
-            onClick={() => { setShowPlaylistsDrawer(false); setIsEqOpen(true); }}
-            aria-label="Open audio equalizer"
-            title="Equalizer"
-          >
-            <Sliders size={19} />
-            <span className="sidebar__rail-label">Equalizer</span>
+            <ListMusic size={20} />
+            <span>Playlists</span>
           </button>
         </nav>
 
-        <button
-          type="button"
-          className="sidebar__import-btn"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={isImporting}
-          aria-label={isImporting ? 'Importing music' : 'Import music'}
-          title={isImporting ? 'Importing…' : 'Import music'}
-        >
-          <FolderOpen size={18} />
-          <span className="sidebar__rail-label">{isImporting ? 'Importing…' : 'Import music'}</span>
-        </button>
-        <input
-          ref={fileInputRef}
-          className="import-input"
-          type="file"
-          accept="audio/*,.aac,.aiff,.flac,.m4a,.mp3,.ogg,.opus,.wav"
-          multiple
-          onChange={handleImportInput}
-        />
-        <input
-          ref={gemmaFileInputRef}
-          className="import-input"
-          type="file"
-          accept=".json,application/json"
-          onChange={handleImportGemmaVectors}
-        />
+        <section className="sidebar__playlists" aria-label="Playlists">
+          <header>
+            <h2>Playlists</h2>
+            <button type="button" className="icon-btn" onClick={() => openPlaylistPicker(null)} aria-label="Create playlist" title="Create playlist"><Plus size={18} /></button>
+          </header>
+          {playlistRows}
+        </section>
 
-        <div className="sidebar__rail-footer">
-          <div className="sidebar__rail-theme-wrap" title="Toggle light / dark theme">
-            <ThemeToggle theme={theme} onToggle={toggleTheme} />
-          </div>
-          {(isAuthenticated || hasAuthorizedSession) && (
-            <button
-              type="button"
-              className="sidebar__signout-btn"
-              onClick={() => { player.stop(); logout(); }}
-              disabled={isAuthorizing}
-              title="Sign out of Google Drive"
-              aria-label="Sign out of Google Drive"
-            >
-              <LogOut size={15} />
-            </button>
-          )}
-          <button
-            type="button"
-            className="sidebar__sync-counter"
-            onClick={() => setShowStoragePanel(true)}
-            title={`${libraryStats.ready.toLocaleString()} ready tracks · Open storage summary`}
-            aria-label={`${libraryStats.ready.toLocaleString()} ready tracks`}
-          >
-            <span className="sidebar__sync-dot" aria-hidden="true" />
-            <span>SYNCED</span>
-            <strong>{libraryStats.ready.toLocaleString()}</strong>
+        <input ref={fileInputRef} className="import-input" type="file" accept="audio/*,.aac,.aiff,.flac,.m4a,.mp3,.ogg,.opus,.wav" multiple onChange={handleImportInput} />
+        <input ref={gemmaFileInputRef} className="import-input" type="file" accept=".json,application/json" onChange={handleImportGemmaVectors} />
+
+        <footer className="sidebar__footer">
+          <button type="button" className="nav-item" onClick={() => fileInputRef.current?.click()} disabled={isImporting} aria-label={isImporting ? 'Importing music' : 'Import music'}>
+            <FolderPlus size={20} />
+            <span>{isImporting ? 'Importing…' : 'Import music'}</span>
           </button>
-        </div>
+          <div className="sidebar__footer-row">
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+            {signOutButton}
+          </div>
+        </footer>
       </aside>
 
       {showPlaylistsDrawer && (
-        <aside ref={playlistsDrawerRef} className="studio-playlists-drawer" aria-label="Playlists">
-          <div className="studio-playlists-drawer__head">
-            <span className="studio-playlists-drawer__title">Playlists ({visiblePlaylists.length.toLocaleString()})</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button type="button" className="panel-action-btn" onClick={() => { openPlaylistPicker(null); setShowPlaylistsDrawer(false); }} aria-label="Create playlist">
-                <Plus size={14} /> New
-              </button>
-              <button type="button" className="icon-btn" data-drawer-autofocus onClick={() => setShowPlaylistsDrawer(false)} aria-label="Close playlists drawer">
-                <X size={16} />
-              </button>
+        <aside ref={playlistsDrawerRef} className="playlists-drawer" aria-label="Playlists">
+          <header className="panel-header">
+            <h2>Playlists</h2>
+            <div className="panel-header__tools">
+              <button type="button" className="icon-btn" onClick={() => { openPlaylistPicker(null); setShowPlaylistsDrawer(false); }} aria-label="Create playlist" title="Create playlist"><Plus size={20} /></button>
+              <button type="button" className="icon-btn" data-drawer-autofocus onClick={() => setShowPlaylistsDrawer(false)} aria-label="Close playlists"><X size={20} /></button>
             </div>
-          </div>
-          <div className="sidebar__playlist-list">
-            {visiblePlaylists.length === 0 && <p className="download-status-empty">No playlists yet. Select New to create one.</p>}
-            {visiblePlaylists.map(playlist => (
-              <div key={playlist.playlistKey} className="sidebar__playlist-row">
-                <button
-                  type="button"
-                  className={`playlist-item ${selectedPlaylistKey === playlist.playlistKey ? 'playlist-item--active' : ''}`}
-                  onClick={() => { setSelectedPlaylistKey(playlist.playlistKey); setPlaylistFilterQuery(''); setShowPlaylistsDrawer(false); }}
-                >
-                  <span className="sidebar__playlist-name" title={playlist.name}>{playlist.name}</span>
-                </button>
-                {isDeletablePlaylist(playlist) && (
-                  <button
-                    type="button"
-                    className="sidebar__playlist-delete-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPlaylistToDelete(playlist);
-                    }}
-                    title={`Delete "${playlist.name}"`}
-                    aria-label={`Delete "${playlist.name}" playlist`}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
+          </header>
+          {playlistRows}
         </aside>
       )}
 
       <main className={`main-view ${view === VIEWS.CONSTELLATION ? 'main-view--constellation' : ''}`} onDragOver={event => event.preventDefault()} onDrop={handleDrop}>
         {!isOnline && (
           <div className="sync-banner sync-banner--offline" role="status">
-            <span>You are offline. Imported and cached tracks remain playable; Drive sync and remote streaming require a connection.</span>
+            <span>You are offline. Songs saved on this device still play.</span>
           </div>
         )}
         <StudioTopBar
           isAuthenticated={isAuthenticated}
           isSyncing={isSyncing}
           hasLocalData={allSongs.length > 0}
-          libraryStats={libraryStats}
-          vectorCount={libraryStats.analysed}
-          vectorDimensions={activeVectorDimensions}
-          vectorModel={activeVectorModel}
           readyCount={libraryStats.ready}
           searchQuery={searchQuery}
+          placeholder={view === VIEWS.EXPLORE ? 'Search inside Explore' : 'Search songs, artists, albums'}
           onSearchChange={value => {
-            if (value.trim() && (view !== VIEWS.LIBRARY || selectedPlaylistKey || route.filter)) {
-              navigate('/ready', { params: new URLSearchParams({ q: value }), replace: true });
-            } else {
-              setSearchQuery(value);
-            }
+            const searchesInPlace = view === VIEWS.EXPLORE || (view === VIEWS.LIBRARY && !selectedPlaylistKey && !route.filter);
+            if (value.trim() && !searchesInPlace) navigate('/ready', { params: new URLSearchParams({ q: value }), replace: true });
+            else setSearchQuery(value);
           }}
           onSearchSubmit={submitted => {
             const activeQuery = String(submitted ?? searchQuery).trim();
-            if (activeQuery) {
-              navigate('/ready', { params: new URLSearchParams({ q: activeQuery }) });
-            }
+            if (activeQuery && view !== VIEWS.EXPLORE) navigate('/ready', { params: new URLSearchParams({ q: activeQuery }) });
           }}
-          onOpenTasteProfile={() => setIsTasteProfileOpen(true)}
           onOpenStorage={() => setShowStoragePanel(true)}
           onReconnect={login}
         />
@@ -2972,82 +2910,57 @@ function App() {
           <>
             <TasteDeckHud
               songs={exploreLibrarySongs}
-              libraryStats={libraryStats}
               playbackEvents={canonicalPlaybackEvents}
               gemmaVectors={gemmaVectors}
               likedSongKeys={canonicalLikedKeys}
               queue={player.queue}
               queueIndex={player.queueIndex}
               currentSong={player.currentSong}
+              isPlaying={player.isPlaying}
+              resumeSong={continueListening[0]}
+              onTogglePlay={player.togglePlay}
+              onOpenPlayer={() => openPanel('expanded')}
               onPlaySong={(song, list) => handlePlaySong(song, list)}
               onOpenTasteProfile={() => setIsTasteProfileOpen(true)}
             />
 
             {visiblePlaylists.length > 0 && (
-              <section className="home-section">
-                <div className="home-section__header-row">
-                  <h2 className="home-section__title">Your Playlists</h2>
-                  {visiblePlaylists.length > 12 && (
-                    <button
-                      type="button"
-                      className="home-section__see-all"
-                      data-playlists-drawer-trigger="true"
-                      onClick={() => setShowPlaylistsDrawer(true)}
-                    >
-                      See all ({visiblePlaylists.length})
-                    </button>
-                  )}
-                </div>
-                <CompactShelf
-                  items={visiblePlaylists.slice(0, 12)}
-                  renderItem={playlist => (
-                    <PlaylistTile
-                      key={playlist.playlistKey}
-                      playlist={playlist}
-                      songs={playlistPreviewSongs.get(playlist.playlistKey) || []}
-                      onOpen={() => { setSelectedPlaylistKey(playlist.playlistKey); setPlaylistFilterQuery(''); }}
-                    />
-                  )}
-                />
-              </section>
+              <CompactShelf
+                title="Your playlists"
+                action={visiblePlaylists.length > 4 ? (
+                  <button type="button" className="text-btn" data-playlists-drawer-trigger="true" onClick={() => setShowPlaylistsDrawer(true)}>
+                    See all {visiblePlaylists.length}
+                  </button>
+                ) : null}
+                items={visiblePlaylists.slice(0, 12)}
+                renderItem={playlist => (
+                  <PlaylistTile
+                    key={playlist.playlistKey}
+                    playlist={playlist}
+                    songs={playlistPreviewSongs.get(playlist.playlistKey) || []}
+                    onOpen={() => { setSelectedPlaylistKey(playlist.playlistKey); setPlaylistFilterQuery(''); }}
+                  />
+                )}
+              />
             )}
-
-            {topPlayed.length > 0 && (
-              <section className="home-section">
-                <h2 className="home-section__title">
-                  <TrendingUp size={18} style={{ marginRight: 8, verticalAlign: 'middle' }} />
-                  Most Played
-                </h2>
-                <CompactShelf items={topPlayed} renderItem={song => renderSongCard(song, topPlayed)} />
-              </section>
-            )}
-
-            {continueListening.length > 0 && (
-              <section className="home-section">
-                <h2 className="home-section__title">Continue listening</h2>
-                <CompactShelf items={continueListening} renderItem={song => renderSongCard(song, continueListening)} />
-              </section>
-            )}
-
-            {recentlyAdded.length > 0 && (
-              <section className="home-section">
-                <h2 className="home-section__title">Recently added</h2>
-                <CompactShelf items={recentlyAdded} renderItem={song => renderSongCard(song, recentlyAdded)} />
-              </section>
-            )}
-
+            {topPlayed.length > 0 && <CompactShelf title="Most played" items={topPlayed} renderItem={song => renderSongCard(song, topPlayed)} />}
+            {continueListening.length > 0 && <CompactShelf title="Continue listening" items={continueListening} renderItem={song => renderSongCard(song, continueListening)} />}
+            {recentlyAdded.length > 0 && <CompactShelf title="Recently added" items={recentlyAdded} renderItem={song => renderSongCard(song, recentlyAdded)} />}
             {availableSongs.length > 0 && (
-              <section className="home-section">
-                <h2 className="home-section__title">Ready to Play</h2>
-                <CompactShelf items={availableSongs.slice(0, 8)} renderItem={song => renderSongCard(song, availableSongs)} />
-              </section>
+              <CompactShelf
+                title="Ready to play"
+                action={<button type="button" className="text-btn" onClick={() => goTo(VIEWS.LIBRARY)}>Open library</button>}
+                items={availableSongs.slice(0, 8)}
+                renderItem={song => renderSongCard(song, availableSongs)}
+              />
             )}
 
             {allSongs.length === 0 && (
               <div className="empty-state">
-                <Music2 size={48} color="var(--text-muted)" />
-                <h3>Library is empty</h3>
-                <p>Your library will appear here after syncing with Drive.</p>
+                <Music2 size={40} />
+                <h3>Your library is empty</h3>
+                <p>Songs appear here once your Drive has synced. You can also add your own files.</p>
+                <button type="button" className="btn-primary" onClick={() => fileInputRef.current?.click()} disabled={isImporting}><FolderPlus size={18} />Import music</button>
               </div>
             )}
           </>
@@ -3055,42 +2968,15 @@ function App() {
 
         {view === VIEWS.DOWNLOADS && (
           <>
-            <header className="main-view__header">
-              <h1 className="main-view__title">Drive Tasks</h1>
-            </header>
-            <section className="drive-summary" aria-label="Drive storage summary">
+            <header className="page-head">
               <div>
-                <span className="drive-summary__label" title="Indexed audio file sizes">Drive folder (indexed)</span>
-                <strong>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</strong>
+                <h1>Downloads</h1>
+                <p>Your Mac fetches requested songs and puts them in Drive.</p>
               </div>
-              <div>
-                <span className="drive-summary__label">Ready</span>
-                <strong>{libraryStats.ready.toLocaleString()} {libraryStats.ready === 1 ? 'ready track' : 'ready tracks'}</strong>
-              </div>
-              <div className={missingRequiredSongs.length > 0 ? 'drive-summary__warn' : ''}>
-                <span className="drive-summary__label">Playlist coverage</span>
-                <strong>{missingRequiredSongs.length.toLocaleString()} {missingRequiredSongs.length === 1 ? 'playlist song not in Drive' : 'playlist songs not in Drive'}</strong>
-              </div>
-              <div className={deletedRequiredSongs.length > 0 ? 'drive-summary__warn' : ''}>
-                <span className="drive-summary__label">Deleted history</span>
-                <strong>{driveDeletedSongs.length.toLocaleString()} {driveDeletedSongs.length === 1 ? 'deleted song' : 'deleted songs'}</strong>
-              </div>
-              <div>
-                <span className="drive-summary__label">Account free</span>
-                <strong>{(() => {
-                  const limitBytes = parseFiniteNumber(driveQuota?.limitBytes);
-                  const usageBytes = parseFiniteNumber(driveQuota?.usageBytes);
-                  if (limitBytes !== null && limitBytes > 0 && usageBytes !== null) {
-                    return formatBytes(Math.max(0, limitBytes - usageBytes));
-                  }
-                  return driveIndexesLoaded ? 'Unknown' : 'Loading…';
-                })()}</strong>
-              </div>
-              <button className="drive-summary__button" onClick={() => setShowStoragePanel(true)}>
-                <BarChart3 size={16} />
-                <span>Storage</span>
+              <button type="button" className="btn-primary" onClick={() => fileInputRef.current?.click()} disabled={isImporting}>
+                <FolderPlus size={18} /> {isImporting ? 'Importing…' : 'Import a file'}
               </button>
-            </section>
+            </header>
             <MacWorkerTasksPanel
               tasks={workerTasks}
               playableSongs={driveReadySongs}
@@ -3101,17 +2987,27 @@ function App() {
               onRefresh={refreshDownloadJobs}
             />
             <DownloadStatusPanel
-              readyCount={libraryStats.ready}
               playableSongs={driveReadySongs}
               onOpenReadySong={openReadySong}
               queuedSongs={downloadQueueSongs}
               manualSongs={manualImportSongs}
               notQueuedSongs={notQueuedSongs}
-              isImporting={isImporting}
               onRetry={song => handleQueueDownload(song, { allowRedownload: true })}
               onQueue={song => handleQueueDownload(song)}
-              onImport={() => fileInputRef.current?.click()}
             />
+            <section className="block" aria-label="Drive storage summary">
+              <header className="block__head">
+                <h2>Drive</h2>
+                <button type="button" className="text-btn" onClick={() => setShowStoragePanel(true)}>Storage details</button>
+              </header>
+              <dl className="facts">
+                <div><dt>Ready to play</dt><dd>{libraryStats.ready.toLocaleString()} {libraryStats.ready === 1 ? 'song' : 'songs'}</dd></div>
+                <div><dt>Music folder</dt><dd>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
+                <div><dt>Free in Drive</dt><dd>{formatQuota(quotaFree)}</dd></div>
+                <div><dt>Playlist songs not in Drive</dt><dd>{missingRequiredSongs.length.toLocaleString()}</dd></div>
+                <div><dt>Deleted songs</dt><dd>{driveDeletedSongs.length.toLocaleString()}</dd></div>
+              </dl>
+            </section>
           </>
         )}
 
@@ -3119,6 +3015,8 @@ function App() {
           <AsyncBoundary label="Explore" variant="inline">
             <Suspense fallback={<div className="view-loading" role="status">Loading Explore…</div>}>
               <ExploreView
+                query={searchQuery}
+                onQueryChange={setSearchQuery}
                 browseSongs={exploreBrowseSongs}
                 librarySongs={exploreLibrarySongs}
                 playbackEvents={canonicalPlaybackEvents}
@@ -3143,65 +3041,60 @@ function App() {
 
           return (
             <>
-              <header className="main-view__header">
-                <div className="main-view__title-row">
-                  <h1 className="main-view__title">
+              <header className="page-head">
+                <div>
+                  {selectedPlaylist && <span className="page-head__kind">Playlist</span>}
+                  {route.filter && <span className="page-head__kind">{{ album: 'Album', artist: 'Artist', genre: 'Genre' }[route.filter.type]}</span>}
+                  <h1>
                     {route.filter
                       ? filterLabel
                       : isMissingPlaylist
                         ? 'Playlist not found'
-                        : (selectedPlaylist?.name || (trimmedLibraryQuery ? 'Library & Catalogue Search' : 'Ready'))}
+                        : (selectedPlaylist?.name || (trimmedLibraryQuery ? `Results for “${trimmedLibraryQuery}”` : 'Library'))}
                   </h1>
-                  {selectedPlaylist && isDeletablePlaylist(selectedPlaylist) && (
-                    <button
-                      type="button"
-                      className="playlist-header-delete-btn"
-                      onClick={() => setPlaylistToDelete(selectedPlaylist)}
-                      title={`Delete playlist "${selectedPlaylist.name}"`}
-                      aria-label={`Delete playlist "${selectedPlaylist.name}"`}
-                    >
-                      <Trash2 size={16} />
-                      <span>Delete playlist</span>
-                    </button>
+                  {!isMissingPlaylist && filteredLibrarySongs.length > 0 && !libraryTab && (
+                    <p>
+                      {!selectedPlaylist && !route.filter && !trimmedLibraryQuery
+                        ? `${libraryStats.ready.toLocaleString()} ${libraryStats.ready === 1 ? 'song' : 'songs'} ready to play`
+                        : `${filteredLibrarySongs.length.toLocaleString()} ${filteredLibrarySongs.length === 1 ? 'song' : 'songs'}`}
+                      {!selectedPlaylist && !route.filter && trimmedLibraryQuery && `: ${readyMatches.toLocaleString()} ready, ${catalogueMatches.toLocaleString()} to request`}
+                    </p>
                   )}
+                  {libraryTab && <p>{`${libraryGroups.length.toLocaleString()} ${libraryTab}`}</p>}
                 </div>
                 {!isMissingPlaylist && (
-                  <div className="search-box">
-                    <Search size={18} className="search-box__icon" />
-                    <input
-                      type="search"
-                      placeholder="Filter"
-                      aria-label={selectedPlaylist ? `Filter songs in ${selectedPlaylist.name}` : 'Filter songs'}
-                      value={activeLibraryQuery}
-                      onChange={event => setActiveLibraryQuery(event.target.value)}
-                      autoComplete="off"
-                    />
+                  <div className="page-head__tools">
+                    {(selectedPlaylist || route.filter) && (
+                      <div className="search-box">
+                        <Search size={18} className="search-box__icon" />
+                        <input
+                          type="search"
+                          placeholder="Find in this list"
+                          aria-label={selectedPlaylist ? `Filter songs in ${selectedPlaylist.name}` : 'Filter songs'}
+                          value={activeLibraryQuery}
+                          onChange={event => setActiveLibraryQuery(event.target.value)}
+                          autoComplete="off"
+                        />
+                      </div>
+                    )}
+                    {selectedPlaylist && isDeletablePlaylist(selectedPlaylist) && (
+                      <button type="button" className="icon-btn" onClick={() => setPlaylistToDelete(selectedPlaylist)} title="Delete playlist" aria-label={`Delete playlist "${selectedPlaylist.name}"`}>
+                        <Trash2 size={18} />
+                      </button>
+                    )}
+                    {!libraryTab && filteredLibrarySongs.length > 0 && (
+                      <button type="button" className="btn-primary" onClick={() => handlePlaySong(filteredLibrarySongs[0], filteredLibrarySongs)}>
+                        <Play size={16} fill="currentColor" /> Play all
+                      </button>
+                    )}
                   </div>
                 )}
               </header>
 
-              {!selectedPlaylist && !route.filter && !isMissingPlaylist && (
-                <div className="explore-filter-row library-tabs" role="tablist" aria-label="Group library">
-                  {[['', 'Songs'], ['albums', 'Albums'], ['artists', 'Artists']].map(([tab, label]) => (
-                    <button
-                      key={label}
-                      type="button"
-                      role="tab"
-                      aria-selected={(libraryTab || '') === tab}
-                      className={(libraryTab || '') === tab ? 'explore-chip is-active' : 'explore-chip'}
-                      onClick={() => navigate(tab ? `/library/${tab}` : '/library')}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {!selectedPlaylist && !route.filter && !isMissingPlaylist && libraryTabs}
 
               {libraryTab ? (
                 <>
-                  <div className="library-count">
-                    {`${libraryGroups.length.toLocaleString()} ${libraryTab}`}
-                  </div>
                   <VirtualSongGrid
                     songs={libraryGroups}
                     keyExtractor={group => group.key}
@@ -3219,17 +3112,17 @@ function App() {
                 </>
               ) : isMissingPlaylist ? (
                 <div className="empty-state">
-                  <ListMusic size={48} color="var(--text-muted)" />
-                  <h3>Playlist not found</h3>
-                  <p>This playlist may have been deleted or does not exist.</p>
+                  <ListMusic size={40} />
+                  <h3>This playlist is gone</h3>
+                  <p>It may have been deleted on another device.</p>
                   <button type="button" className="panel-action-btn" onClick={() => setView(VIEWS.LIBRARY)}>
-                    Back to Ready
+                    Open library
                   </button>
                 </div>
               ) : filteredLibrarySongs.length === 0 ? (
                 <div className="empty-state">
-                  <Music2 size={48} color="var(--text-muted)" />
-                  <h3>{trimmedLibraryQuery ? 'No matching songs' : 'No songs'}</h3>
+                  <Music2 size={40} />
+                  <h3>{trimmedLibraryQuery ? 'Nothing found' : 'No songs yet'}</h3>
                   <p>
                     {trimmedLibraryQuery
                       ? (selectedPlaylist
@@ -3242,27 +3135,12 @@ function App() {
                       : (route.filter
                         ? `No songs found for ${filterLabel}.`
                         : selectedPlaylist
-                          ? 'This playlist is empty'
-                          : 'No Drive-ready songs yet')}
+                          ? 'Hold a song tile and choose Add to playlist.'
+                          : 'Songs appear here once they are in your Drive.')}
                   </p>
                 </div>
               ) : (
                 <>
-                  <div className="library-count">
-                    {!selectedPlaylist && !route.filter && !trimmedLibraryQuery
-                      ? `${libraryStats.ready.toLocaleString()} ${libraryStats.ready === 1 ? 'ready track' : 'ready tracks'}`
-                      : selectedPlaylist && !trimmedLibraryQuery
-                        ? `${filteredLibrarySongs.length.toLocaleString()} ${filteredLibrarySongs.length === 1 ? 'song' : 'songs'} in playlist`
-                        : `${filteredLibrarySongs.length.toLocaleString()} ${filteredLibrarySongs.length === 1 ? 'song' : 'songs'}`}
-                    {!selectedPlaylist && !route.filter && trimmedLibraryQuery && (
-                      <span> · {readyMatches.toLocaleString()} ready · {catalogueMatches.toLocaleString()} in catalogue</span>
-                    )}
-                    {filteredLibrarySongs.length > 0 && (
-                      <button type="button" className="panel-action-btn library-count__action" onClick={() => handlePlaySong(filteredLibrarySongs[0], filteredLibrarySongs)}>
-                        Play all
-                      </button>
-                    )}
-                  </div>
                   <VirtualSongGrid
                     songs={filteredLibrarySongs}
                     renderSong={song => renderSongCard(song, null, { isSearch: Boolean(trimmedLibraryQuery), getSongList: getLibrarySongList })}
@@ -3275,47 +3153,38 @@ function App() {
 
         {view === VIEWS.DUPLICATES && (
           <>
-            <header className="main-view__header">
+            <header className="page-head">
               <div>
-                <h1 className="main-view__title">Duplicates</h1>
-                <p className="main-view__subtitle">Songs kept out of Ready because you marked them as duplicate.</p>
+                <h1>Library</h1>
+                <p>{libraryStats.duplicates.toLocaleString()} {libraryStats.duplicates === 1 ? 'song' : 'songs'} you marked as duplicate, kept out of your library.</p>
               </div>
-              <div className="search-box">
-                <Search size={18} className="search-box__icon" />
-                <input
-                  type="search"
-                  placeholder="Filter"
-                  aria-label="Filter duplicate songs"
-                  value={duplicatesFilterQuery}
-                  onChange={event => setDuplicatesFilterQuery(event.target.value)}
-                  autoComplete="off"
-                />
+              <div className="page-head__tools">
+                <div className="search-box">
+                  <Search size={18} className="search-box__icon" />
+                  <input type="search" placeholder="Find a duplicate" aria-label="Filter duplicate songs" value={duplicatesFilterQuery} onChange={event => setDuplicatesFilterQuery(event.target.value)} autoComplete="off" />
+                </div>
+                {removableDuplicateSongs.length > 0 && filteredDuplicateSongs.length > 0 && (
+                  <button
+                    type="button"
+                    className="panel-action-btn panel-action-btn--danger"
+                    onClick={handleRemoveAllDuplicates}
+                    disabled={isRemovingDuplicates}
+                    title={`Remove ${removableDuplicateSongs.length.toLocaleString()} duplicate ${removableDuplicateSongs.length === 1 ? 'track' : 'tracks'} stored in Drive`}
+                  >
+                    {isRemovingDuplicates ? 'Removing…' : `Remove ${removableDuplicateSongs.length.toLocaleString()} from Drive`}
+                  </button>
+                )}
               </div>
             </header>
+            {libraryTabs}
             {filteredDuplicateSongs.length === 0 ? (
               <div className="empty-state">
-                <Copy size={48} color="var(--text-muted)" />
+                <Copy size={40} />
                 <h3>{trimmedDuplicatesQuery ? 'No matching duplicates' : 'No duplicates'}</h3>
-                <p>{trimmedDuplicatesQuery ? `No duplicate songs matching "${trimmedDuplicatesQuery}".` : 'Use Song actions → Duplicate to move a song here.'}</p>
+                <p>{trimmedDuplicatesQuery ? `No duplicate songs matching "${trimmedDuplicatesQuery}".` : 'Hold a song tile and choose Duplicate to move it here.'}</p>
               </div>
             ) : (
               <>
-                <div className="library-count">
-                  {trimmedDuplicatesQuery
-                    ? `${filteredDuplicateSongs.length.toLocaleString()} of ${libraryStats.duplicates.toLocaleString()} duplicates`
-                    : `${libraryStats.duplicates.toLocaleString()} ${libraryStats.duplicates === 1 ? 'duplicate' : 'duplicates'}`}
-                  {removableDuplicateSongs.length > 0 && (
-                    <button
-                      type="button"
-                      className="panel-action-btn library-count__action"
-                      onClick={handleRemoveAllDuplicates}
-                      disabled={isRemovingDuplicates}
-                      title={`Remove ${removableDuplicateSongs.length.toLocaleString()} duplicate ${removableDuplicateSongs.length === 1 ? 'track' : 'tracks'} stored in Drive`}
-                    >
-                      {isRemovingDuplicates ? 'Removing duplicates…' : `Remove ${removableDuplicateSongs.length.toLocaleString()} removable ${removableDuplicateSongs.length === 1 ? 'duplicate' : 'duplicates'}`}
-                    </button>
-                  )}
-                </div>
                 <VirtualSongGrid
                   songs={filteredDuplicateSongs}
                   renderSong={song => renderSongCard(song, null, { isSearch: Boolean(trimmedDuplicatesQuery), getSongList: getDuplicateSongList })}
@@ -3327,7 +3196,7 @@ function App() {
 
         {view === VIEWS.CONSTELLATION && (
           <AsyncBoundary label="Galaxy" variant="inline">
-            <Suspense fallback={<div className="view-loading" role="status">Loading music clusters…</div>}>
+            <Suspense fallback={<div className="view-loading" role="status">Mapping your music…</div>}>
               <ConstellationView
                 songs={driveReadySongs}
                 libraryStats={libraryStats}
@@ -3335,6 +3204,7 @@ function App() {
                 playbackEvents={canonicalPlaybackEvents}
                 likedSongKeys={canonicalLikedKeys}
                 currentSong={player.currentSong}
+                isPlaying={player.isPlaying}
                 isQueueOpen={showQueue}
                 onPlaySong={(song) => handlePlaySong(song, driveReadySongs)}
                 onPlayCluster={(clusterSongs) => clusterSongs.length && handlePlaySong(clusterSongs[0], clusterSongs)}
@@ -3354,61 +3224,28 @@ function App() {
                 <X size={18} />
               </button>
             </div>
-            <div className="storage-metrics">
-              <div><span>Folder used (indexed)</span><strong>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</strong></div>
-              <div>
-                <span title="Audio cached in this browser for offline listening">Offline cache</span>
-                <strong>
-                  {offlineStorageSummary
-                    ? `${formatBytes(offlineStorageSummary.offlineBytes)} / ${formatBytes(offlineStorageSummary.budget)} (${offlineStorageSummary.songCount})`
-                    : 'Loading…'}
-                </strong>
+            <div className="panel-body">
+              <dl className="facts">
+                <div><dt>Music folder in Drive</dt><dd>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
+                <div><dt>Drive used</dt><dd>{formatQuota(quotaUsed)}</dd></div>
+                <div><dt>Drive free</dt><dd>{formatQuota(quotaFree)}</dd></div>
+                <div>
+                  <dt>Saved on this device</dt>
+                  <dd>{offlineStorageSummary ? `${formatBytes(offlineStorageSummary.offlineBytes)} of ${formatBytes(offlineStorageSummary.budget)}, ${offlineStorageSummary.songCount} ${offlineStorageSummary.songCount === 1 ? 'song' : 'songs'}` : 'Loading…'}</dd>
+                </div>
+                <div><dt>Songs in no playlist</dt><dd>{readyFolderSongs.length.toLocaleString()}</dd></div>
+                <div><dt>Playlist songs not in Drive</dt><dd>{missingRequiredSongs.length.toLocaleString()}</dd></div>
+                <div><dt>Playlist songs you deleted</dt><dd>{deletedRequiredSongs.length.toLocaleString()}</dd></div>
+                <div><dt>Duplicates</dt><dd>{libraryStats.duplicates.toLocaleString()}</dd></div>
+                <div><dt>Songs analysed for matching</dt><dd title={soundMatch.title}>{libraryStats.analysed.toLocaleString()} of {libraryStats.ready.toLocaleString()}</dd></div>
+              </dl>
+              <div className="button-row">
+                <button type="button" className="panel-action-btn" onClick={handleReconcileDriveIndex}><RefreshCw size={16} />Recheck Drive</button>
+                <button type="button" className="panel-action-btn" onClick={handleExportData}><FileDown size={16} />Export my data</button>
               </div>
-              <div><span>Account used</span><strong>{(() => {
-                const usageBytes = parseFiniteNumber(driveQuota?.usageBytes);
-                return usageBytes !== null ? formatBytes(usageBytes) : (driveIndexesLoaded ? 'Unknown' : 'Loading…');
-              })()}</strong></div>
-              <div><span>Account free</span><strong>{(() => {
-                const limitBytes = parseFiniteNumber(driveQuota?.limitBytes);
-                const usageBytes = parseFiniteNumber(driveQuota?.usageBytes);
-                if (limitBytes !== null && limitBytes > 0 && usageBytes !== null) {
-                  return formatBytes(Math.max(0, limitBytes - usageBytes));
-                }
-                return driveIndexesLoaded ? 'Unknown' : 'Loading…';
-              })()}</strong></div>
-              <div><span>Ready tracks not in a playlist</span><strong>{readyFolderSongs.length.toLocaleString()}</strong></div>
-              <div><span>Missing playlists</span><strong>{missingRequiredSongs.length.toLocaleString()}</strong></div>
-              <div><span>Deleted blocked</span><strong>{deletedRequiredSongs.length.toLocaleString()}</strong></div>
-              <div><span>Duplicates</span><strong>{libraryStats.duplicates.toLocaleString()}</strong></div>
-            </div>
-            <div className="panel-actions">
-              <button className="panel-action-btn" onClick={handleReconcileDriveIndex}>
-                <RefreshCw size={16} />
-                <span>Reconcile</span>
-              </button>
-              <button className="panel-action-btn" onClick={handleExportData}>
-                <FileDown size={16} />
-                <span>Export full data</span>
-              </button>
-              <button className="panel-action-btn" onClick={() => gemmaFileInputRef.current?.click()}>
-                <FileDown size={16} />
-                <span>Import EmbeddingGemma vectors</span>
-              </button>
-            </div>
-            <AsyncBoundary label="Embedding controls" variant="inline">
-              <Suspense fallback={<div className="view-loading" role="status">Loading embedding controls…</div>}>
-                <GemmaServicePanel
-                  librarySongs={allSongs}
-                  onSynced={reloadGemmaVectors}
-                  status={gemmaServiceStatus}
-                  onStatusChange={setGemmaServiceStatus}
-                  onConfigChange={() => setGemmaConfigRevision(revision => revision + 1)}
-                />
-              </Suspense>
-            </AsyncBoundary>
             {largestReadySongs.length > 0 && (
               <div className="storage-list">
-                <h3>Largest Ready Songs</h3>
+                <h3>Largest songs</h3>
                 {largestReadySongs.map(song => (
                   <button key={song.songKey} type="button" className="storage-list__row" onClick={() => setSongInfo(song)}>
                     <span>{song.track}<small>{song.artist}</small></span>
@@ -3417,6 +3254,23 @@ function App() {
                 ))}
               </div>
             )}
+              <details className="advanced">
+                <summary>Sound matching service <ChevronRight size={16} /></summary>
+                <p>{soundMatch.label}</p>
+                <button type="button" className="panel-action-btn" onClick={() => gemmaFileInputRef.current?.click()}><FileUp size={16} />Import vectors file</button>
+                <AsyncBoundary label="Embedding controls" variant="inline">
+                  <Suspense fallback={<div className="view-loading" role="status">Loading…</div>}>
+                    <GemmaServicePanel
+                      librarySongs={allSongs}
+                      onSynced={reloadGemmaVectors}
+                      status={gemmaServiceStatus}
+                      onStatusChange={setGemmaServiceStatus}
+                      onConfigChange={() => setGemmaConfigRevision(revision => revision + 1)}
+                    />
+                  </Suspense>
+                </AsyncBoundary>
+              </details>
+            </div>
           </section>
         </div>
       )}
@@ -3425,10 +3279,7 @@ function App() {
         <div className="modal-backdrop" role="presentation" onClick={() => !playlistPicker.busy && setPlaylistPicker(null)}>
           <section ref={playlistDialogRef} className="playlist-picker" role="dialog" aria-modal="true" aria-label={playlistPicker.song ? 'Manage playlists' : 'Create playlist'} tabIndex={-1} onClick={event => event.stopPropagation()}>
             <div className="panel-header">
-              <div>
-                <span className="playlist-picker__eyebrow">Organize your library</span>
-                <h2>{playlistPicker.song ? 'Manage playlists' : 'Create playlist'}</h2>
-              </div>
+              <h2>{playlistPicker.song ? 'Add to playlists' : 'New playlist'}</h2>
               <button data-dialog-autofocus className="icon-btn" onClick={() => setPlaylistPicker(null)} aria-label="Close playlist picker" disabled={playlistPicker.busy}>
                 <X size={18} />
               </button>
@@ -3441,7 +3292,7 @@ function App() {
               }}
             >
               {playlistPicker.song && <><div className="playlist-picker__song">
-                <AsyncArtworkImage song={playlistPicker.song} className="playlist-picker__song-art" fallbackSize={18} size={100} sizes="52px" />
+                <AsyncArtworkImage song={playlistPicker.song} className="playlist-picker__song-art" size={100} sizes="52px" />
                 <div>
                   <strong>{playlistPicker.song.track}</strong>
                   <span>{playlistPicker.song.artist}</span>
@@ -3449,7 +3300,6 @@ function App() {
               </div>
               <div className="playlist-picker__toolbar">
                 <input
-                  className="playlist-picker__search"
                   type="search"
                   placeholder="Find a playlist"
                   value={playlistQuery}
@@ -3457,11 +3307,12 @@ function App() {
                   disabled={playlistPicker.busy}
                   aria-label="Find a playlist"
                 />
-                <span>{playlistPicker.selectedKeys.length} selected</span>
-              </div>
+                </div>
               <div className="playlist-picker__bulk-actions">
+                <span>{playlistPicker.selectedKeys.length} selected</span>
                 <button
                   type="button"
+                  className="text-btn"
                   onClick={() => setPlaylistPicker(prev => prev ? {
                     ...prev,
                     validationError: '',
@@ -3469,10 +3320,11 @@ function App() {
                   } : prev)}
                   disabled={playlistPicker.busy || pickerPlaylists.length === 0}
                 >
-                  Select visible
+                  Select all shown
                 </button>
                 <button
                   type="button"
+                  className="text-btn"
                   onClick={() => setPlaylistPicker(prev => prev ? { ...prev, validationError: '', selectedKeys: [] } : prev)}
                   disabled={playlistPicker.busy || playlistPicker.selectedKeys.length === 0}
                 >
@@ -3524,7 +3376,7 @@ function App() {
                 aria-describedby={!playlistPickerState.canSave || playlistPicker.validationError ? 'playlist-picker-hint' : undefined}
                 className="playlist-picker__new"
                 type="text"
-                placeholder="Create a new playlist"
+                placeholder={playlistPicker.song ? 'Or name a new playlist' : 'Playlist name'}
                 value={playlistPicker.newPlaylistName}
                 onChange={event => setPlaylistPicker(prev => prev ? { ...prev, validationError: '', newPlaylistName: event.target.value } : prev)}
                 disabled={playlistPicker.busy}
@@ -3544,7 +3396,7 @@ function App() {
                 disabled={playlistPicker.busy || !playlistPickerState.canSave}
               >
                 {playlistPicker.song
-                  ? (playlistPicker.busy ? 'Saving…' : `Save${playlistPicker.selectedKeys.length ? ` · ${playlistPicker.selectedKeys.length}` : ''}`)
+                  ? (playlistPicker.busy ? 'Saving…' : 'Save')
                   : (playlistPicker.busy ? 'Creating…' : 'Create')}
               </button>
             </form>
@@ -3703,72 +3555,57 @@ function App() {
         {mobilePrimaryNavItems.map(item => (
           <button
             key={item.id}
-            className={`mobile-nav__btn ${view === item.id ? 'mobile-nav__btn--active' : ''}`}
-            onClick={() => { setView(item.id);  setSearchQuery(''); setIsMobileMoreOpen(false); }}
-            aria-current={view === item.id ? 'page' : undefined}
+            type="button"
+            className={`mobile-nav__btn${isCurrentNav(item) ? ' is-current' : ''}`}
+            onClick={() => { goTo(item.id); closeMobileMore(); }}
+            aria-current={isCurrentNav(item) ? 'page' : undefined}
           >
             <item.icon size={22} />
-            {item.mobileLabel}
+            {item.label}
           </button>
         ))}
-        <div ref={mobileMoreRef} className="mobile-nav__more">
-          <button
-            type="button"
-            ref={mobileMoreTriggerRef}
-            className={`mobile-nav__btn ${mobileMoreActive ? 'mobile-nav__btn--active' : ''}`}
-            onClick={() => setIsMobileMoreOpen(open => !open)}
-            aria-expanded={isMobileMoreOpen}
-            aria-controls={isMobileMoreOpen ? 'mobile-more-menu' : undefined}
-            aria-label="More navigation options"
-          >
-            <MoreHorizontal size={22} />
-            More
-          </button>
-          {isMobileMoreOpen && (
-            <div id="mobile-more-menu" className="mobile-nav__more-menu" role="group" aria-label="More navigation options">
-              <button type="button" data-playlists-drawer-trigger="true" onClick={() => { setShowPlaylistsDrawer(true); closeMobileMore(); }}>
-                <ListMusic size={18} />
-                Playlists ({visiblePlaylists.length.toLocaleString()})
-              </button>
-              <button type="button" onClick={() => { openPlaylistPicker(null); closeMobileMore(); }}><Plus size={18} />Create playlist</button>
-              <button type="button" onClick={() => { setShowQueue(open => !open); closeMobileMore(); }}>
-                <Music2 size={18} />
-                Queue{player.queue.length ? ` (${player.queue.length.toLocaleString()})` : ''}
-              </button>
-              <button type="button" aria-current={view === VIEWS.DUPLICATES ? 'page' : undefined} onClick={() => { setView(VIEWS.DUPLICATES); setSelectedPlaylistKey(null); setSearchQuery(''); closeMobileMore(); }}>
-                <Copy size={18} />
-                Duplicates{libraryStats.duplicates ? ` (${libraryStats.duplicates.toLocaleString()})` : ''}
-              </button>
-              <button type="button" onClick={() => { setIsTasteProfileOpen(true); closeMobileMore(); }}>
-                <Compass size={18} />
-                Taste profile
-              </button>
-              <button type="button" onClick={() => { setIsEqOpen(true); closeMobileMore(); }}>
-                <Sliders size={18} />
-                Equalizer
-              </button>
-              <button type="button" onClick={() => { closeMobileMore(); fileInputRef.current?.click(); }} disabled={isImporting}>
-                <FolderOpen size={18} />
-                Import music
-              </button>
-              <button type="button" onClick={() => { setShowStoragePanel(true); closeMobileMore(); }}>
-                <BarChart3 size={18} />
-                Storage
-              </button>
-              {(isAuthenticated || hasAuthorizedSession) && (
-                <button type="button" onClick={() => { setIsMobileMoreOpen(false); player.stop(); logout(); }} disabled={isAuthorizing}>
-                  <LogOut size={18} />
-                  Sign out
-                </button>
-              )}
-              <div className="mobile-more-theme-row">
-                <span>Theme</span>
-                <ThemeToggle theme={theme} onToggle={toggleTheme} />
-              </div>
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          ref={mobileMoreTriggerRef}
+          className={`mobile-nav__btn${mobileMoreActive ? ' is-current' : ''}`}
+          onClick={() => setIsMobileMoreOpen(true)}
+          aria-expanded={isMobileMoreOpen}
+          aria-haspopup="dialog"
+          aria-label="More navigation options"
+        >
+          <Menu size={22} />
+          More
+          {activeDownloads > 0 && <i className="mobile-nav__dot" />}
+        </button>
       </nav>
+      <PhoneSheet open={isMobileMoreOpen} title="More" onClose={closeMobileMore}>
+        <div className="more-list">
+          {[
+            { icon: ListMusic, label: 'Playlists', note: visiblePlaylists.length.toLocaleString(), run: () => setShowPlaylistsDrawer(true) },
+            { icon: Download, label: 'Downloads', note: activeDownloads ? `${activeDownloads.toLocaleString()} in progress` : '', run: () => goTo(VIEWS.DOWNLOADS) },
+            { icon: UserRound, label: 'Your taste', run: () => setIsTasteProfileOpen(true) },
+            { icon: Sliders, label: 'Equalizer', note: player.eqEnabled ? 'On' : 'Off', run: () => setIsEqOpen(true) },
+            { icon: Copy, label: 'Duplicates', note: libraryStats.duplicates ? libraryStats.duplicates.toLocaleString() : '', run: () => goTo(VIEWS.DUPLICATES) },
+            { icon: HardDrive, label: 'Storage', run: () => setShowStoragePanel(true) },
+            { icon: FolderPlus, label: isImporting ? 'Importing…' : 'Import music', disabled: isImporting, run: () => fileInputRef.current?.click() },
+          ].map(({ icon: Icon, label, note, disabled, run }) => (
+            <button key={label} type="button" className="more-list__row" disabled={disabled} onClick={() => { closeMobileMore(); run(); }}>
+              <Icon size={21} />
+              <span>{label}</span>
+              {note && <small>{note}</small>}
+              <ChevronRight size={18} className="more-list__go" />
+            </button>
+          ))}
+          <div className="more-list__foot">
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+            {canSignOut && (
+              <button type="button" className="panel-action-btn" onClick={() => { closeMobileMore(); signOut(); }} disabled={isAuthorizing}>
+                <LogOut size={17} /> Sign out
+              </button>
+            )}
+          </div>
+        </div>
+      </PhoneSheet>
     </div>
   );
 }

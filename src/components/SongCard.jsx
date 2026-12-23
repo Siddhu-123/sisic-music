@@ -1,4 +1,4 @@
-import { cleanTrackTitle } from '../services/titleClean.js';
+import { displayTrackTitle } from '../services/titleClean.js';
 import { songActions, songLinkProps } from './songActions.js';
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -130,13 +130,12 @@ function getPrefersReducedMotion() {
   return reducedMotionMatches;
 }
 
-export function TileFace({ song, statusText, statusTitle, title = cleanTrackTitle(song.track), subtitle = song.artist, cover, children }) {
+export function TileFace({ song, statusText, statusTitle, title = displayTrackTitle(song.track), subtitle = song.artist, cover, children }) {
   return (
     <div className="tile-face">
       <TileFaceArtwork song={song} cover={cover} size={300} />
       {children}
       <div className="tile-face__meta">
-        <span className="tile-face__meta-bg" aria-hidden="true" />
         <p className="tile-face__title" title={title}>{title}</p>
         <div className="tile-face__subrow">
           <p className="tile-face__artist" title={subtitle}>{subtitle}</p>
@@ -267,7 +266,7 @@ function SongCardMenu({
         id={menuId}
         className="song-prototype-stage"
         role="menu"
-        aria-label={`Actions for ${cleanTrackTitle(song.track)}`}
+        aria-label={`Actions for ${displayTrackTitle(song.track)}`}
         tabIndex={-1}
         onClick={event => event.stopPropagation()}
         onKeyDown={handleMenuKeyDown}
@@ -544,7 +543,7 @@ export const SongCard = memo(function SongCard({
           handleCardKeyDown(event);
           if (!event.defaultPrevented && ['Enter', ' '].includes(event.key)) { event.preventDefault(); playSong(song); }
         }}
-        aria-label={`${isCurrentSong ? 'Resume' : 'Play'} ${cleanTrackTitle(song.track)} by ${song.artist}`}
+        aria-label={`${isCurrentSong ? 'Resume' : 'Play'} ${displayTrackTitle(song.track)} by ${song.artist}`}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? menuId : undefined}

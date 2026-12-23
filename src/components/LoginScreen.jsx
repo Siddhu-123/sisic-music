@@ -1,4 +1,5 @@
 import { ExternalLink } from 'lucide-react';
+import { SisicMark } from './SisicMark.jsx';
 
 const CONFIG_LABELS = {
   VITE_GOOGLE_CLIENT_ID: 'client ID',
@@ -14,32 +15,30 @@ export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) 
     : 'All required build variables (client ID, Drive folder ID, and library JSON file ID) are configured.';
   return (
     <div className="login-screen">
-      <div className="login-glow" />
-      <div className="login-card">
-        <div className="login-logo">
-          <span className="login-logo__icon">♪</span>
-        </div>
-        <h1 className="login-title">Sisic Music</h1>
-        <p className="login-sub">Your music. Everywhere. Streamed when you need it.</p>
-        <button className="btn-primary login-btn" onClick={onLogin} disabled={busy}>
+      <div className="login-record" aria-hidden="true">
+        <svg viewBox="0 0 600 600">
+          <circle cx="300" cy="300" r="300" fill="#0b120f" />
+          {[284, 268, 252, 236, 220, 204, 188, 172, 156, 140].map(r => <circle key={r} cx="300" cy="300" r={r} fill="none" stroke="#1d2a24" strokeWidth="2" />)}
+          <circle cx="300" cy="300" r="112" fill="#f5b52e" />
+          <path d="M338 270A38 27 0 0 0 300 245a27 27 0 0 0 0 54a27 27 0 0 1 0 54a38 27 0 0 1-38-24" fill="none" stroke="#12201a" strokeWidth="20" strokeLinecap="round" />
+          <circle cx="300" cy="300" r="7" fill="#e9efe6" />
+        </svg>
+      </div>
+      <main className="login-card">
+        <SisicMark size={44} />
+        <h1>Your music, on every device you own.</h1>
+        <p className="login-sub">Sisic plays the library in your Google Drive. Nothing is stored anywhere else.</p>
+        <button type="button" className="btn-primary login-btn" onClick={onLogin} disabled={busy}>
           {busy ? 'Connecting…' : 'Sign in with Google'}
         </button>
         {error && <p className="login-error" role="alert">{error}</p>}
         {missing.length > 0 && (
-          <div className={`setup-card ${missing.length ? 'setup-card--needs-config' : 'setup-card--ready'}`}>
-            <div className="setup-card__heading">
-              <div>
-                <span className="setup-card__eyebrow">First-time setup</span>
-                <h2>{missing.length ? 'Connect your own Drive library' : 'Your site is configured'}</h2>
-              </div>
-              <span className="setup-card__status">
-                {missing.length ? 'Needs setup' : 'Ready'}
-              </span>
-            </div>
-            <p className="setup-card__copy">
+          <details className="setup-card" open>
+            <summary>First-time setup</summary>
+            <p>
               {setupStatus.hasOptionHAuth
-                ? 'This Cloudflare Pages app keeps your Google Drive credentials sealed server-side in a D1 AEAD vault behind an HttpOnly cookie. Your music stays private in your Drive.'
-                : 'GitHub Pages hosts the interface only. Your music stays private in your Google Drive and is accessed after you authorize this site.'}
+                ? 'Your Google sign-in is kept encrypted on this site’s own server. Your music stays private in your Drive.'
+                : 'This site hosts the interface only. Your music stays private in your Google Drive.'}
             </p>
             <ol className="setup-card__steps">
               <li>Create a Google Cloud OAuth web client and enable the Google Drive API.</li>
@@ -56,13 +55,10 @@ export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) 
                 Enable Drive API <ExternalLink size={13} />
               </a>
             </div>
-            <p className="setup-card__permissions"><strong>Session mode:</strong> {setupStatus.hasOptionHAuth ? 'Same-origin D1 Encrypted Session Vault + HttpOnly cookie active — stays signed in across reloads, PWAs, and multi-day wakes.' : setupStatus.hasAuthWorker ? 'Cloudflare Auth Relay active — background token refresh keeps you logged in across refreshes.' : 'Client-only session — tokens expire after 1 hour.'}</p>
-            <p className="setup-card__automation"><strong>Automated:</strong> Google sign-in, Drive authorization, library sync, and Mac-worker source preparation. <strong>One-time manual step:</strong> Google Cloud OAuth and build variables.</p>
-            {missing.length > 0 && <p className="setup-card__missing">Missing from this build: {missing.join(', ')}</p>}
-          </div>
+            <p className="setup-card__missing">Missing from this build: {missing.join(', ')}</p>
+          </details>
         )}
-        <p className="login-hint">Connect to your Google Drive music library</p>
-      </div>
+      </main>
     </div>
   );
 }

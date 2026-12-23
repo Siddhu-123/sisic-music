@@ -1,4 +1,3 @@
-import { UploadCloud, BrainCircuit } from 'lucide-react';
 import { toProgressPct } from '../services/matchCalibration.js';
 
 const IMPORT_STATUS_LABELS = {
@@ -10,6 +9,9 @@ const IMPORT_STATUS_LABELS = {
   failed: 'Failed',
 };
 
+// Song keys read "artist::track"; show them as a person would write them.
+const songNameFromKey = key => String(key || 'Song').split(/::|\|/).reverse().join(' by ');
+
 export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
   const activeJobs = jobs.filter(job => !['complete', 'duplicate'].includes(job.status));
   const activeEmbeddings = embeddingJobs.filter(job => ['queued', 'processing', 'failed'].includes(job.status));
@@ -20,13 +22,10 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
   const totalActive = activeJobs.length + activeEmbeddings.length;
   if (!visibleJobs.length && !visibleEmbeddings.length) return null;
   return (
-    <section className="import-status-panel" aria-label="Import pipeline status">
+    <section className="import-status-panel" aria-label="Imports">
       <div className="import-status-panel__header">
-        <div>
-          <UploadCloud size={18} />
-          <strong>Import pipeline</strong>
-        </div>
-        <span>{totalActive.toLocaleString()} active {totalActive === 1 ? 'job' : 'jobs'}</span>
+        <strong>Adding your music</strong>
+        <span>{totalActive.toLocaleString()} left</span>
       </div>
       <div className="import-status-panel__list">
         {visibleJobs.map(job => {
@@ -35,7 +34,7 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
             <div className="import-status-row" key={job.jobId}>
               <div className="import-status-row__copy">
                 <span title={job.fileName || job.songKey}>{job.fileName || job.songKey || 'Audio file'}</span>
-                <small>{IMPORT_STATUS_LABELS[job.status] || job.status}{job.message ? ` · ${job.message}` : ''}</small>
+                <small>{IMPORT_STATUS_LABELS[job.status] || job.status}{job.message ? `: ${job.message}` : ''}</small>
               </div>
               <div
                 className="import-progress"
@@ -59,8 +58,8 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
           return (
             <div className="import-status-row import-status-row--embedding" key={job.jobId}>
               <div className="import-status-row__copy">
-                <span title={job.songKey}><BrainCircuit size={14} /> Embedding {job.songKey}</span>
-                <small>{job.status === 'processing' ? 'Generating embedding' : job.status === 'failed' ? 'Retry required' : 'Queued'}</small>
+                <span title={job.songKey}>{songNameFromKey(job.songKey)}</span>
+                <small>{job.status === 'processing' ? 'Analysing its sound' : job.status === 'failed' ? 'Sound analysis failed' : 'Waiting for sound analysis'}</small>
               </div>
               <div
                 className="import-progress"
@@ -77,7 +76,7 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
           );
         })}
         {extraEmbeddings > 0 && (
-          <div className="import-status-row__more">+{extraEmbeddings} more embedding{extraEmbeddings === 1 ? '' : 's'}</div>
+          <div className="import-status-row__more">+{extraEmbeddings} more to analyse</div>
         )}
       </div>
     </section>

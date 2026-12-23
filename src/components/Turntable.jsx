@@ -1,19 +1,15 @@
-import { cleanTrackTitle } from '../services/titleClean.js';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { displayTrackTitle } from '../services/titleClean.js';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  TONEARM_LIFTED_ANGLE,
-  TONEARM_END_ANGLE,
-  TONEARM_START_ANGLE,
   clamp,
   createTonearmGeometry,
-  tonearmAngleFromProgress,
-  tonearmProgressFromAngle,
   vinylSecondsPerTurn,
   wrappedAngleDelta,
   calculateMotorTargetVelocity,
   stepMotorVelocity,
   inertiaVelocity,
 } from '../vinylPhysics.js';
+import { RecordSurface } from './RecordSurface.jsx';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 
 const LONG_PRESS_MS = 420;
@@ -21,14 +17,12 @@ const RADIANS_TO_DEGREES = 180 / Math.PI;
 // A finger resting on the record stops it. Pointer events stop firing when the hand holds still,
 // so no movement for this long means "held still" and the scratch velocity drops to zero.
 const SCRATCH_HOLD_MS = 90;
-// Used until the deck has been measured (and if measuring is impossible).
-const FALLBACK_ARM = {
-  startAngle: TONEARM_START_ANGLE,
-  endAngle: TONEARM_END_ANGLE,
-  liftedAngle: TONEARM_LIFTED_ANGLE,
-  angleForProgress: tonearmAngleFromProgress,
-  progressForAngle: tonearmProgressFromAngle,
-};
+// Width of the paper label as a share of the record. The stylesheet reads it as --label-size.
+const LABEL_RATIO = 0.4;
+// The deck's own proportions (in % of its width, see player.css), used until it has been measured.
+const FALLBACK_ARM = createTonearmGeometry({
+  pivotToCenter: 47.3, armLength: 50, centerBearing: 21.7, outerRadius: 31, innerRadius: 15, hanging: true,
+});
 const sameAngle = (a, b) => Math.abs(a - b) < 0.05;
 // The deck may lengthen the arm by at most this fraction to reach the run-out grooves.
 const MAX_ARM_STRETCH = 0.25;
@@ -123,7 +117,7 @@ export function Turntable({
   const [recordSwapIndex, setRecordSwapIndex] = useState(null);
   const [recordOffset, setRecordOffset] = useState({ x: 0, y: 0 });
 
-  const displayedProgress = clamp(Number.isFinite(Number(previewProgress)) ? Number(previewProgress) : safeProgress, 0, 100);
+  const displayedProgress = clamp(previewProgress ?? safeProgress, 0, 100);
   const completed = safeDuration > 0 && displayedProgress >= 99.8 && !dragMode;
   const tonearmLifted = needleLifted || dragMode === 'tonearm' || dragMode === 'lifted' || completed;
   const tonearmAngle = dragMode === 'tonearm'
@@ -675,7 +669,8 @@ export function Turntable({
         armLength: Math.hypot(pivot.x - stylusX, pivot.y - stylusY),
         centerBearing: (Math.atan2(centerY - pivot.y, pivot.x - centerX) * RADIANS_TO_DEGREES) - (stylusBearing - renderedAngle),
         outerRadius: recordRadius * 0.93,
-        innerRadius: labelRadius + ((recordRadius - labelRadius) * 0.08),
+        innerRadius: labelRadius + ((recordRadius - labelRadius) * 0.12),
+        hanging: true,
       };
     };
     const measure = () => {
@@ -730,22 +725,24 @@ export function Turntable({
   }) > 0;
 
   const status = dragMode === 'record'
-    ? `Scratching · ${formatTime((displayedProgress / 100) * safeDuration)}`
+    ? `Moving to ${formatTime((displayedProgress / 100) * safeDuration)}`
+    : dragMode === 'tonearm'
+      ? `Needle at ${formatTime((displayedProgress / 100) * safeDuration)}`
     : dragMode === 'inertia'
-      ? 'Platter settling · motor lock engaged'
+      ? 'Back up to speed'
       : dragMode === 'lifted'
         ? (swapSong
-          ? `Release to load ${swapSong.track}`
-          : (ejectReady ? 'Release outside the deck to eject' : 'Record lifted · drag left or right to switch'))
+          ? `Let go to play ${displayTrackTitle(swapSong.track)}`
+          : (ejectReady ? 'Let go off the deck to stop' : 'Record lifted. Drag left or right to change song'))
         : completed
-          ? 'Playback complete · tonearm lifted'
+          ? 'Finished'
           : isBuffering
-            ? 'Buffering audio stream…'
+            ? 'Loading…'
             : isBraking
-              ? `Platter braking · ${rpmLabel} RPM`
+              ? 'Slowing down'
               : !isPlaying
-                ? 'Paused · motor standby'
-                : `${rpmLabel} RPM · ${pitchDelta >= 0 ? '+' : ''}${pitchPercent}% pitch · direct drive`;
+                ? 'Paused'
+                : `${rpmLabel} rpm${Number(pitchPercent) ? ` · pitch ${pitchDelta > 0 ? '+' : ''}${pitchPercent}%` : ''}`;
 
   return (
     <div className="turntable-shell">
@@ -755,20 +752,13 @@ export function Turntable({
         onDragOver={event => event.preventDefault()}
         onDrop={handleDrop}
       >
-        <div className="turntable__deck-label"><span>SISIC / DIRECT DRIVE</span><strong>VINYL MK.II</strong></div>
-        <div className="turntable__strobe" aria-hidden="true">
-          <span className="turntable__strobe-ring" />
-          <span className="turntable__strobe-lens" />
-        </div>
-        <div className="turntable__platter-bed">
-          <div className="turntable__platter-rim" aria-hidden="true" />
+        <div
+          className="turntable__platter-bed"
+          style={{ '--eject-x': `${recordOffset.x}px`, '--eject-y': `${recordOffset.y}px`, '--label-size': `${LABEL_RATIO * 100}%` }}
+        >
           <div
             ref={vinylRef}
             className={`turntable__vinyl turntable__vinyl--motor ${isBraking ? 'turntable__vinyl--braking' : ''} ${!motorRunning && !isBraking ? 'turntable__vinyl--paused' : ''} ${isBuffering ? 'turntable__vinyl--buffering' : ''}`}
-            style={{
-              '--eject-x': `${recordOffset.x}px`,
-              '--eject-y': `${recordOffset.y}px`,
-            }}
             role="slider"
             tabIndex={0}
             aria-label="Vinyl record scrubber"
@@ -783,10 +773,16 @@ export function Turntable({
             onKeyDown={handleVinylKeyDown}
           >
             <div className="turntable__vinyl-surface" aria-hidden="true">
-              <div className="turntable__label">{artwork}<span className="turntable__spindle" /></div>
+              <RecordSurface labelRatio={LABEL_RATIO} />
+              <div className="turntable__label">{artwork}</div>
             </div>
           </div>
+          {/* The lamp stays put while the record turns under it. */}
+          <span className="turntable__light" aria-hidden="true" />
+          <span className="turntable__spindle" aria-hidden="true" />
         </div>
+        <span className="turntable__armbase" aria-hidden="true" />
+        <span className="turntable__armrest" aria-hidden="true" />
 
         <button
           type="button"
@@ -805,28 +801,37 @@ export function Turntable({
           onPointerCancel={cancelPointer} onLostPointerCapture={cancelPointer}
           onKeyDown={handleTonearmKeyDown}
         >
-          <span className="turntable__gimbal" />
-          <span className="turntable__shaft" />
-          <span className="turntable__headshell"><span className="turntable__stylus" /></span>
+          <svg viewBox="0 0 560 120" aria-hidden="true" focusable="false">
+            <path className="turntable__arm-grab" d="M470 60H340C270 60 240 88 180 88C150 88 130 82 112 74L36 44" />
+            <path className="turntable__arm-tube" d="M470 60H340C270 60 240 88 180 88C150 88 130 82 108 72" />
+            <path className="turntable__arm-shine" d="M470 57H340C268 57 240 85 180 85C151 85 131 79 109 69.5" />
+            <g transform="translate(112 74) rotate(21.5)">
+              <rect className="turntable__arm-collar" x="-12" y="-9" width="16" height="18" rx="3" />
+              <path className="turntable__headshell" d="M-12 -14H-62C-72 -14 -80 -9 -80 0S-72 14 -62 14H-12Z" />
+              <path className="turntable__finger" d="M-52 -14L-60 -34" />
+              <rect className="turntable__cartridge" x="-74" y="-8" width="34" height="16" rx="2" />
+              <circle className="turntable__stylus" cx="-68" cy="0" r="3" />
+            </g>
+            <rect className="turntable__counterweight" x="497" y="36" width="44" height="48" rx="6" />
+            <path className="turntable__counterweight-line" d="M508 38V82M514 38V82" />
+            <path className="turntable__arm-tube" d="M470 60H500" />
+            <circle className="turntable__gimbal" cx="470" cy="60" r="25" />
+            <circle className="turntable__gimbal-cap" cx="470" cy="60" r="11" />
+          </svg>
         </button>
 
-        <div className="turntable__speed-badge" aria-hidden="true">
-          <span className="turntable__speed-dot" />
-          <span>{rpmLabel} RPM</span>
-          <small>Direct Drive</small>
-        </div>
-        <div className="turntable__deck-slogan" aria-hidden="true">GOOD MUSIC BRIGHTER DAYS</div>
-        <div className="turntable__readout" aria-live="polite">{status}</div>
       </div>
 
       <div className="turntable__controls" role="group" aria-label="Turntable controls">
+        <button type="button" className={`turntable__start ${motorRunning ? 'is-on' : ''}`} onClick={onTogglePlay} aria-label={motorRunning ? 'Stop the platter' : 'Start the platter'}>
+          <span aria-hidden="true">Start<br />Stop</span>
+        </button>
         <div className="turntable__rpm-control" role="group" aria-label="Turntable speed">
-          <span>RPM</span>
-          <button type="button" className={safeRpm === 33 ? 'is-active' : ''} onClick={() => onRpmChange?.(33)}>33⅓</button>
-          <button type="button" className={safeRpm === 45 ? 'is-active' : ''} onClick={() => onRpmChange?.(45)}>45</button>
+          <button type="button" className={safeRpm === 33 ? 'is-active' : ''} aria-pressed={safeRpm === 33} aria-label="33⅓ rpm" onClick={() => onRpmChange?.(33)}>33</button>
+          <button type="button" className={safeRpm === 45 ? 'is-active' : ''} aria-pressed={safeRpm === 45} aria-label="45 rpm" onClick={() => onRpmChange?.(45)}>45</button>
         </div>
-        <label className="turntable__pitch-control">
-          <span>Pitch {pitchPercent}%</span>
+        <div className="turntable__pitch-control">
+          <span className="turntable__pitch-label">Pitch</span>
           <input
             type="range"
             min={1 - safePitchRange}
@@ -834,13 +839,17 @@ export function Turntable({
             step="0.001"
             value={safePitchModifier}
             onChange={event => onPitchChange?.(Number(event.target.value))}
+            onDoubleClick={() => onPitchChange?.(1)}
             aria-label="Pitch fader"
+            aria-valuetext={`${pitchPercent}%`}
+            title="Pitch. Double-click to reset"
           />
-          <button type="button" onClick={() => onPitchRangeChange?.(safePitchRange >= 0.16 ? 0.08 : 0.16)} aria-label="Toggle pitch range">
-            ±{Math.round(safePitchRange * 100)}%
+          <button type="button" onClick={() => onPitchRangeChange?.(safePitchRange >= 0.16 ? 0.08 : 0.16)} aria-label={`Pitch range ±${Math.round(safePitchRange * 100)}%`} title="Change the pitch range">
+            ±{Math.round(safePitchRange * 100)}
           </button>
-        </label>
+        </div>
       </div>
+      <p className="turntable__readout" aria-live="polite">{status}</p>
 
       {showCrate && (
         <aside className="turntable__crate" aria-label="Vinyl crate">
@@ -856,7 +865,7 @@ export function Turntable({
                   onClick={() => onLoadSong?.(song)}
                 >
                   <span className="turntable__jacket-art">{song.track?.charAt(0) || '♪'}</span>
-                  <span><strong>{cleanTrackTitle(song.track)}</strong><small>{song.artist}</small></span>
+                  <span><strong>{displayTrackTitle(song.track)}</strong><small>{song.artist}</small></span>
                 </button>
               );
             })}

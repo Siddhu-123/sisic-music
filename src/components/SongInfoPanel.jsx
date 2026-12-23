@@ -1,4 +1,4 @@
-import { cleanTrackTitle } from '../services/titleClean.js';
+import { displayTrackTitle } from '../services/titleClean.js';
 import { songLinkProps } from './songActions.js';
 import { useEffect, useState } from 'react';
 import { Play, SkipForward, Download, ListMusic, Plus, Trash2, RefreshCw, X, Copy, FolderOpen, Heart, Sparkles } from 'lucide-react';
@@ -18,7 +18,6 @@ import {
   subscribeOffline,
   toggleOfflineAction,
 } from '../services/offlineService.js';
-import '../memory-ui.css';
 import { songFileFacts } from '../services/songFacts.js';
 
 export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null }) {
@@ -109,7 +108,7 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
         <div className="panel-header">
           <div>
             <span className="song-info-panel__eyebrow">Song information</span>
-            <h2 id="song-info-title">{unavailable ? 'Song unavailable' : cleanTrackTitle(song.track)}</h2>
+            <h2 id="song-info-title">{unavailable ? 'Song unavailable' : displayTrackTitle(song.track)}</h2>
             <p>{song.artist ? <a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a> : 'Unknown artist'}{song.album && <> · <a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a></>}</p>
           </div>
           <div className="song-info-panel__header-actions">
@@ -123,7 +122,7 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
           <AsyncArtworkImage
             song={song}
             className="song-info-panel__art"
-            alt={`${cleanTrackTitle(song.track)} cover`}
+            alt={`${displayTrackTitle(song.track)} cover`}
             fallbackSize={26}
             size={160}
             priority

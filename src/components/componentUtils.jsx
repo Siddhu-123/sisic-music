@@ -22,30 +22,30 @@ export function statusDetails(song) {
   if (status === 'downloading') return { label: 'Downloading', icon: Clock3, className: 'song-status--downloading' };
   if (status === 'done') return { label: 'Ready', icon: Cloud, className: 'song-status--ready' };
   if (status === 'blocked' || status === 'deleted') return { label: 'Deleted', icon: Trash2, className: 'song-status--error' };
-  if (status === 'cancelled') return { label: 'Request trashed', icon: Trash2, className: 'song-status--error' };
+  if (status === 'cancelled') return { label: 'Cancelled', icon: Trash2, className: 'song-status--error' };
   if (status === 'error' || status === 'failed') return { label: 'Failed', icon: AlertTriangle, className: 'song-status--error' };
   return { label: 'Request', icon: Download, className: 'song-status--missing' };
 }
 
 export function downloadStatusText(song) {
   const job = song.downloadJob;
-  if (job?.status === 'queued') return 'Queued for the Mac worker';
-  if (job?.status === 'downloading') return 'Mac worker is downloading';
-  if (job?.status === 'needs-review') return 'Choose a YouTube source for the Mac worker';
-  if (job?.status === 'blocked') return 'Blocked; manual import required';
-  if (job?.status === 'cancelled') return 'Download request trashed; queue again if needed';
-  if (job?.status === 'failed' || job?.status === 'error') return `Mac failed${job.lastError ? ` · ${job.lastError}` : ''}`;
-  return 'Not queued for the Mac worker';
+  if (job?.status === 'queued') return 'Waiting for your Mac';
+  if (job?.status === 'downloading') return 'Your Mac is downloading it';
+  if (job?.status === 'needs-review') return 'Choose which source to use';
+  if (job?.status === 'blocked') return 'Could not be downloaded. Import a file instead.';
+  if (job?.status === 'cancelled') return 'Request cancelled';
+  if (job?.status === 'failed' || job?.status === 'error') return `Download failed${job.lastError ? `: ${job.lastError}` : ''}`;
+  return 'Not requested';
 }
 
 export function workerTaskStatus(job = {}) {
-  if (awaitsLongDownloadConfirmation(job)) return { label: 'Confirmation required', tone: 'attention' };
+  if (awaitsLongDownloadConfirmation(job)) return { label: 'Check length', tone: 'attention' };
   if (job.status === 'queued') return { label: 'Queued', tone: 'queued' };
   if (job.status === 'downloading') return { label: 'Downloading', tone: 'active' };
-  if (job.status === 'needs-review') return { label: 'Choose source', tone: 'attention' };
+  if (job.status === 'needs-review') return { label: 'Needs a source', tone: 'attention' };
   if (job.status === 'blocked') return { label: 'Blocked', tone: 'attention' };
   if (job.status === 'failed') return { label: 'Failed', tone: 'attention' };
-  if (job.status === 'error') return { label: 'Retry required', tone: 'attention' };
+  if (job.status === 'error') return { label: 'Failed', tone: 'attention' };
   if (job.status === 'done' && !job.uploadedFileId) return { label: 'Upload incomplete', tone: 'attention' };
   return { label: job.status || 'Pending', tone: 'queued' };
 }

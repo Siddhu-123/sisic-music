@@ -1,7 +1,6 @@
 import { StrictMode } from 'react';
 import { Component } from 'react';
 import { createRoot } from 'react-dom/client';
-import './index.css';
 import App from './App.jsx';
 import { getDriveAppBaseUrl, getDriveStreamWorkerUrl } from './services/driveStream.js';
 import { isFramed } from './services/frameGuard.js';
@@ -12,7 +11,7 @@ import { isFramed } from './services/frameGuard.js';
     const theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
     document.documentElement.setAttribute('data-theme', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#07090f' : '#e7e8ec');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0e1713' : '#e9efe6');
   } catch (e) {
     console.warn('Initial theme application failed:', e);
   }

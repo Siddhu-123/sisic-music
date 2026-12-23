@@ -1,26 +1,21 @@
-import { cleanTrackTitle } from '../services/titleClean.js';
+import { displayTrackTitle } from '../services/titleClean.js';
 import { createResultCache } from '../services/exploreCache.js';
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Activity, Cpu, Database, Play, Search, Sparkles } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { ArrowRight, Pause, Play, Search } from 'lucide-react';
 import { buildContextualTasteProfile, rankContextualSongs } from '../services/contextualRecommendationService.js';
 import { outcomeWeight } from '../services/behaviourLearning.js';
-import { appendClusterDetail, chooseGalaxySpace, labelClusters } from '../services/galaxyService.js';
+import { chooseGalaxySpace, labelClusters } from '../services/galaxyService.js';
 import { RECS_V4_MODEL } from '../services/gemmaVectors.js';
 import { EMBEDDING_DIMENSIONS } from '../services/tasteEmbeddingService.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 import { dot } from '../services/tasteInterests.js';
 import { getSongKey } from '../songIdentity.js';
-import { PhoneSheet } from './PhoneLayout.jsx';
-import { useCompactLayout } from '../hooks/useCompactLayout.js';
+import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
+import { useCoverColour } from '../hooks/useCoverColour.js';
 import { calibrateMatchCosine } from '../services/matchCalibration.js';
-import { getDriveChipLabel, getPrecisionTracklist, getSearchShortcutLabel, getSoundMatchDisplay } from './studioDisplay.js';
+import { getDriveChipLabel, getPrecisionTracklist, getSearchShortcutLabel } from './studioDisplay.js';
 
-const CLUSTER_PALETTE = [
-  'var(--obsidian-cyan)',
-  'var(--obsidian-amber)',
-  'var(--accent-purple)',
-  'var(--accent-emerald)',
-];
+const CLUSTER_PALETTE = ['var(--ink-1)', 'var(--ink-3)', 'var(--ink-2)', 'var(--ink-4)'];
 const CHILL_ENERGY_THRESHOLD = 0.58; // 0..1 audio energy scale
 const COMPACT_SEARCH_QUERY = '(max-width: 768px), (pointer: coarse), (hover: none)';
 
@@ -38,25 +33,17 @@ export function StudioTopBar({
   isAuthenticated,
   isSyncing,
   hasLocalData = false,
-  libraryStats = null,
-  vectorCount = 0,
-  vectorDimensions = 64,
-  vectorModel = '',
   readyCount = null,
   searchQuery = '',
+  placeholder = 'Search',
   onSearchChange,
   onSearchSubmit,
-  onOpenTasteProfile,
   onOpenStorage,
   onReconnect,
 }) {
   const inputRef = useRef(null);
-  const isPhone = useCompactLayout();
-  const [statusOpen, setStatusOpen] = useState(false);
   const compactSearch = useSyncExternalStore(subscribeToCompactSearch, getCompactSearch, () => false);
   const shortcutLabel = useMemo(() => getSearchShortcutLabel(), []);
-  const effectiveReadyCount = libraryStats?.ready ?? readyCount;
-  const effectiveAnalysedCount = libraryStats?.analysed ?? vectorCount;
 
   useEffect(() => {
     const handleKeyDown = event => {
@@ -70,94 +57,38 @@ export function StudioTopBar({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const soundMatch = getSoundMatchDisplay({
-    model: vectorModel,
-    dimensions: vectorDimensions,
-    vectorCount: effectiveAnalysedCount,
-    readyCount: effectiveReadyCount,
-  });
   const driveLabel = getDriveChipLabel({ isSyncing, isAuthenticated, isDev: import.meta.env.DEV, hasLocalData });
-
-  const telemetryPills = (
-      <div className="studio-telemetry-pills">
-        <button
-          type="button"
-          className={`studio-pill ${isAuthenticated ? 'studio-pill--ok' : 'studio-pill--warn'}`}
-          onClick={isAuthenticated ? onOpenStorage : onReconnect}
-          title={isAuthenticated ? 'Google Drive connected' : 'Reconnect Google Drive'}
-        >
-          <span className="studio-pill__dot" aria-hidden="true" />
-          {driveLabel}
-        </button>
-        <button
-          type="button"
-          className="studio-pill studio-pill--amber"
-          onClick={onOpenTasteProfile}
-          title={soundMatch.title}
-        >
-          <Cpu size={12} aria-hidden="true" />
-          {soundMatch.label}
-        </button>
-        <button
-          type="button"
-          className="studio-pill studio-pill--cyan"
-          onClick={onOpenStorage}
-          title="Open Drive storage & sync dashboard"
-        >
-          <Database size={12} aria-hidden="true" />
-          {Number.isFinite(effectiveReadyCount)
-            ? `${effectiveReadyCount.toLocaleString()} ${effectiveReadyCount === 1 ? 'ready track' : 'ready tracks'}`
-            : '— ready tracks'}
-        </button>
-      </div>
-  );
+  const songCount = Number.isFinite(readyCount) ? `${readyCount.toLocaleString()} ${readyCount === 1 ? 'song' : 'songs'}` : '';
+  const tone = isSyncing ? 'busy' : isAuthenticated ? 'ok' : 'off';
 
   return (
-    <header className="studio-topbar" aria-label="Library search and status">
-      <form
-        className="studio-command-search"
-        onSubmit={event => {
-          event.preventDefault();
-          onSearchSubmit?.(searchQuery);
-        }}
-      >
-        <Search size={15} className="studio-command-search__icon" aria-hidden="true" />
+    <header className="topbar" aria-label="Library search and status">
+      <form className="topbar__search" onSubmit={event => { event.preventDefault(); onSearchSubmit?.(searchQuery); }}>
+        <Search size={18} aria-hidden="true" />
         <input
           ref={inputRef}
           type="search"
-          className="studio-command-search__input"
-          placeholder={compactSearch ? 'Search tracks or moods…' : 'Search tracks, moods, or similar sounds…'}
+          placeholder={placeholder}
           value={searchQuery}
           onChange={event => onSearchChange?.(event.target.value)}
-          aria-label="Universal library search"
+          aria-label="Search your library"
           autoComplete="off"
         />
-        {!compactSearch && <kbd className="studio-command-search__kbd">{shortcutLabel}</kbd>}
+        {!compactSearch && !searchQuery && <kbd>{shortcutLabel}</kbd>}
       </form>
-
-      {isPhone ? (
-        <>
-          <button
-            type="button"
-            className={`studio-pill studio-status-trigger ${isAuthenticated ? 'studio-pill--ok' : 'studio-pill--warn'}`}
-            aria-haspopup="dialog"
-            aria-label="Library and Drive status"
-            onClick={() => setStatusOpen(true)}
-          >
-            <span className="studio-pill__dot" aria-hidden="true" />
-            {Number.isFinite(effectiveReadyCount) ? formatCompactCount(effectiveReadyCount) : '—'}
-          </button>
-          <PhoneSheet open={statusOpen} title="Library status" onClose={() => setStatusOpen(false)}>
-            <div onClick={event => { if (event.target.closest('button')) setStatusOpen(false); }}>{telemetryPills}</div>
-          </PhoneSheet>
-        </>
-      ) : telemetryPills}
+      <button
+        type="button"
+        className={`drive-status drive-status--${tone}`}
+        onClick={isAuthenticated ? onOpenStorage : onReconnect}
+        aria-label={isAuthenticated ? `${driveLabel}, ${songCount}. Open storage` : `${driveLabel}. Reconnect Google Drive`}
+        title={isAuthenticated ? 'Open storage' : 'Reconnect Google Drive'}
+      >
+        <i aria-hidden="true" />
+        <span>{driveLabel}</span>
+        {songCount && <small>{songCount}</small>}
+      </button>
     </header>
   );
-}
-
-function formatCompactCount(count) {
-  return count >= 1000 ? `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k` : count.toLocaleString();
 }
 
 function songCosine(vecA, vecB) {
@@ -220,44 +151,6 @@ function buildRealTrajectory(playbackEvents = [], songByKey = new Map()) {
   };
 }
 
-/**
- * Computes mean consecutive seam cosine across tracks (`endVector -> startVector`,
- * falling back to full `vector` cosine) so card seam badges reflect real acoustic glue.
- */
-function computeMixSeam(tracks = [], gemmaVectors) {
-  if (!gemmaVectors || tracks.length < 2) return null;
-  let sum = 0;
-  let count = 0;
-  for (let i = 0; i < Math.min(tracks.length - 1, 12); i++) {
-    const cur = gemmaVectors.get(tracks[i].songKey);
-    const nxt = gemmaVectors.get(tracks[i + 1].songKey);
-    const cos = (cur?.endVector && nxt?.startVector)
-      ? songCosine(cur.endVector, nxt.startVector)
-      : (cur?.vector && nxt?.vector ? songCosine(cur.vector, nxt.vector) : null);
-    if (cos != null) {
-      sum += cos;
-      count++;
-    }
-  }
-  return count > 0 ? Math.max(0, Math.min(1, sum / count)) : null;
-}
-
-/**
- * Derives 26 bar heights [0.18..1.0] from actual track energies & vector norms in a focus mix.
- */
-function buildCardWaveformBars(tracks = [], gemmaVectors) {
-  const count = 26;
-  return Array.from({ length: count }, (_, idx) => {
-    if (!tracks.length) return 0.25;
-    const song = tracks[idx % tracks.length];
-    const energy = Number(song?.energy);
-    const vec = gemmaVectors?.get?.(song?.songKey)?.vector;
-    const vecVal = vec ? Math.abs(vec[idx % vec.length]) * 2.8 : 0.45;
-    const raw = Number.isFinite(energy) ? energy * 0.72 + vecVal * 0.28 : 0.35 + vecVal * 0.55;
-    return Math.max(0.16, Math.min(1, raw));
-  });
-}
-
 function calibratedMatchPct(song, profileVector, clusterVector, gemmaVectors) {
   const entry = gemmaVectors?.get?.(song?.songKey);
   const vec = entry?.vector || song?.vector;
@@ -268,44 +161,51 @@ function calibratedMatchPct(song, profileVector, clusterVector, gemmaVectors) {
   return calibrateMatchCosine(cos, entry?.embeddingModel);
 }
 
-function PrecisionTracklist({ title, songs, getMatchPercent, onPlaySong, isQueue = false, noTasteData = false }) {
+function TrackList({ title, songs, getMatchPercent, onPlaySong, matchLabel }) {
   const { rows, showBpm, showMatch } = getPrecisionTracklist(songs, getMatchPercent);
-
   return (
-    <div className="precision-table">
-      <div className="precision-table__head">
-        <span>{title}</span>
-        {(showBpm || showMatch || (!isQueue && noTasteData)) && (
-          <span className={`precision-row__metrics${isQueue ? '' : ' precision-row__metrics--with-play'}`}>
-            {showBpm && <span>BPM</span>}
-            {showMatch ? <span>{isQueue ? 'Fit' : 'Match'}</span> : (!isQueue && noTasteData && <span>No taste data yet</span>)}
-          </span>
-        )}
-      </div>
+    <section className="track-list">
+      <header>
+        <h2>{title}</h2>
+        {showBpm && <span>BPM</span>}
+        {showMatch && <span>{matchLabel}</span>}
+      </header>
       {rows.map(({ song, bpm, match }, index) => (
-        <button
-          key={`${song.songKey}-${index}`}
-          type="button"
-          className="precision-row"
-          onClick={() => onPlaySong?.(song, songs)}
-        >
-          <span className="precision-row__idx">{index + 1}</span>
-          <span className="precision-row__name" title={`${cleanTrackTitle(song.track)} — ${song.artist}`}>
-            <strong>{cleanTrackTitle(song.track)}</strong>
+        <button key={`${song.songKey}-${index}`} type="button" className="track-row" onClick={() => onPlaySong?.(song, songs)}>
+          <span className="track-row__art">
+            <AsyncArtworkImage song={song} size={96} alt="" />
+            <Play size={16} fill="currentColor" aria-hidden="true" />
+          </span>
+          <span className="track-row__name" title={`${displayTrackTitle(song.track)}, ${song.artist}`}>
+            <strong>{displayTrackTitle(song.track)}</strong>
             <small>{song.artist}</small>
           </span>
-          <span className="precision-row__metrics">
-            {showBpm && <span className="precision-bpm">{bpm ?? '—'}</span>}
-            {showMatch && (
-              <span className={`precision-match${isQueue ? ' precision-match--amber' : ''}`}>
-                {match !== null ? `${match}%` : '—'}
-              </span>
-            )}
-            {!isQueue && <Play size={12} className="precision-row__play" aria-hidden="true" />}
-          </span>
+          {showBpm && <span className="track-row__num">{bpm ?? '–'}</span>}
+          {showMatch && <span className="track-row__num">{match !== null ? `${match}%` : '–'}</span>}
         </button>
       ))}
-    </div>
+    </section>
+  );
+}
+
+function SpotlightCard({ song, label, isPlaying, onPlay, onOpen }) {
+  const colour = useCoverColour(song);
+  const title = displayTrackTitle(song.track);
+  return (
+    <section className="spotlight" style={{ background: colour }} aria-label={label}>
+      <button type="button" className="spotlight__art" onClick={onOpen || onPlay} aria-label={onOpen ? `Open player for ${title}` : `Play ${title}`}>
+        <AsyncArtworkImage song={song} size={440} priority alt="" />
+      </button>
+      <div className="spotlight__copy">
+        <p>{label}</p>
+        <h1 title={title}>{title}</h1>
+        <span>{song.artist}</span>
+        <button type="button" className="spotlight__play" onClick={onPlay}>
+          {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
+          {isPlaying ? 'Pause' : 'Play'}
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -319,6 +219,10 @@ export function TasteDeckHud({
   queue = [],
   queueIndex = 0,
   currentSong,
+  isPlaying = false,
+  resumeSong,
+  onTogglePlay,
+  onOpenPlayer,
   onPlaySong,
   onOpenTasteProfile,
 }) {
@@ -406,16 +310,14 @@ export function TasteDeckHud({
       if (tracks.length >= 2) {
         focusMixes.push({
           id: `mix-cluster-${idx}`,
-          title: appendClusterDetail(cluster.label, idx === 0 ? 'Focus' : 'Peak'),
+          title: cluster.label,
+          note: idx === 0 ? 'What you play most' : 'Your other side',
           tracks,
-          seam: computeMixSeam(tracks, activeVectors),
-          tone: idx === 0 ? 'cyan' : 'amber',
-          bars: buildCardWaveformBars(tracks, activeVectors),
         });
       }
     });
 
-    // Mix 3: Low-energy / late-night acoustic seams if metadata has energy scores
+    // Mix 3: low-energy songs, if metadata has energy scores
     const chillTracks = [...playableSongs]
       .filter(s => s.energy != null && s.energy !== '' && Number.isFinite(Number(s.energy)) && Number(s.energy) <= CHILL_ENERGY_THRESHOLD)
       .sort((a, b) => Number(a.energy) - Number(b.energy))
@@ -423,15 +325,13 @@ export function TasteDeckHud({
     if (chillTracks.length >= 2) {
       focusMixes.push({
         id: 'mix-chill',
-        title: 'Late Night Acoustic Seams',
+        title: 'Late night',
+        note: 'Your quietest songs',
         tracks: chillTracks,
-        seam: computeMixSeam(chillTracks, activeVectors),
-        tone: 'cyan',
-        bars: buildCardWaveformBars(chillTracks, activeVectors),
       });
     }
 
-    // Mix 4: Unexplored vault picks matching active interests
+    // Mix 4: never-played songs matching active interests
     const unexploredCandidates = playableSongs.filter(s => !(s.playCount > 0));
     const unexploredMix = rankContextualSongs(unexploredCandidates, {
       profile,
@@ -442,11 +342,9 @@ export function TasteDeckHud({
     if (unexploredMix.length >= 2) {
       focusMixes.push({
         id: 'mix-unexplored',
-        title: 'Unexplored Vault Picks',
+        title: 'Never played',
+        note: 'In your library, still waiting',
         tracks: unexploredMix,
-        seam: computeMixSeam(unexploredMix, activeVectors),
-        tone: 'cyan',
-        bars: buildCardWaveformBars(unexploredMix, activeVectors),
       });
     }
 
@@ -459,16 +357,10 @@ export function TasteDeckHud({
         })
       : [];
 
-    const activeDims = useAudioSpace
-      ? localSpace.audio.dimensions
-      : EMBEDDING_DIMENSIONS;
-
     return tasteTelemetryCache.set(key, {
       interests,
-      activeDims,
       activeVectors,
       hasSignal: profile.hasSignal,
-      sessionCount: profile.sessionCount || 0,
       profileVector: profile.vector || interests[0]?.vector || null,
       primaryClusterVec: interests[0]?.vector || profile.vector || null,
       focusMixes: focusMixes.slice(0, 4),
@@ -487,146 +379,88 @@ export function TasteDeckHud({
       : null
   );
 
+  const { interests, trajectory, focusMixes, focusRanked, hasSignal } = telemetry;
+  const spotlight = currentSong || resumeSong || focusRanked[0];
+  const shareTotal = interests.reduce((sum, interest) => sum + (interest.pct || 0), 0);
+
   return (
-    <div className="taste-deck-wrapper">
-      <section className="taste-deck-hud" aria-label="Live taste model telemetry">
-        <div className="taste-deck-hud__main">
-          <div className="taste-deck-hud__header">
-            <div className="taste-deck-hud__eyebrow">
-              <span><Activity size={13} aria-hidden="true" /> Live taste model</span>
-              <span>
-                {telemetry.interests.length > 0
-                  ? `${telemetry.interests.length} active cluster${telemetry.interests.length === 1 ? '' : 's'}`
-                  : telemetry.hasSignal
-                    ? `${telemetry.sessionCount} session${telemetry.sessionCount === 1 ? '' : 's'}`
-                    : 'Baseline signal'}
-              </span>
-            </div>
-            <button type="button" className="taste-deck-hud__action" onClick={onOpenTasteProfile}>
-              <Sparkles size={12} aria-hidden="true" /> Inspect profile
-            </button>
-          </div>
-
-          {telemetry.interests.length > 0 ? (
-            <div className="taste-deck-hud__bars">
-              {telemetry.interests.map(cluster => (
-                <div key={cluster.id} className="taste-deck-bar">
-                  <div className="taste-deck-bar__track">
-                    {cluster.pct !== null && (
-                      <span
-                        className="taste-deck-bar__fill"
-                        style={{
-                          width: `${Math.max(12, Math.min(100, cluster.pct))}%`,
-                          background: cluster.color,
-                          boxShadow: `0 0 14px color-mix(in srgb, ${cluster.color} 40%, transparent)`,
-                        }}
-                      />
-                    )}
+    <>
+      {spotlight && (
+        <div className="home-top">
+          <SpotlightCard
+            song={spotlight}
+            label={currentSong ? (isPlaying ? 'Playing now' : 'Paused') : resumeSong ? 'Pick up where you left off' : 'Start with this'}
+            isPlaying={Boolean(currentSong && isPlaying)}
+            onPlay={() => (currentSong ? onTogglePlay?.() : onPlaySong?.(spotlight, [spotlight]))}
+            onOpen={currentSong ? onOpenPlayer : undefined}
+          />
+          <section className="taste-card" aria-label="What you listen to">
+            <header>
+              <h2>What you listen to</h2>
+              <button type="button" className="text-btn" onClick={onOpenTasteProfile}>Your taste <ArrowRight size={15} /></button>
+            </header>
+            {interests.length > 0 ? (
+              <>
+                {shareTotal > 0 && (
+                  <div className="share-bar" aria-hidden="true">
+                    {interests.map(interest => <span key={interest.id} style={{ flexGrow: interest.pct || 1, background: interest.color }} />)}
                   </div>
-                  <div className="taste-deck-bar__meta">
-                    <span className="taste-deck-bar__label" style={{ color: cluster.color }} title={cluster.label}>
-                      {cluster.label}
-                    </span>
-                    <strong
-                      className="taste-deck-bar__pct"
-                      title={cluster.pct !== null ? `${cluster.pct}% of your listening taste` : 'Share of listening unavailable'}
-                    >
-                      {cluster.pct !== null ? `${cluster.pct}%` : '—'}
-                    </strong>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="taste-deck-hud__empty">
-              Play or like tracks to separate your listening modes into live {telemetry.activeDims}D clusters.
-            </p>
-          )}
-        </div>
-
-        <div
-          className="taste-deck-sparkline"
-          title={
-            telemetry.trajectory
-              ? (telemetry.trajectory.amber
-                ? `Real session engagement (cyan) & energy (amber) across ${telemetry.trajectory.sampleCount} logged events`
-                : `Real session engagement (cyan) across ${telemetry.trajectory.sampleCount} logged events (energy n/a)`)
-              : undefined
-          }
-        >
-          {telemetry.trajectory ? (
-            <svg viewBox="0 0 200 52" preserveAspectRatio="none" aria-hidden="true">
-              {telemetry.trajectory.amber && (
-                <polyline fill="none" stroke="var(--obsidian-amber)" strokeOpacity="0.72" strokeWidth="1.6" points={telemetry.trajectory.amber} />
-              )}
-              <polyline fill="none" stroke="var(--obsidian-cyan)" strokeOpacity="0.92" strokeWidth="2" points={telemetry.trajectory.cyan} />
-            </svg>
-          ) : (
-            <div className="taste-deck-sparkline__idle">Play a few songs to see this session’s mood</div>
-          )}
-        </div>
-      </section>
-
-      {telemetry.focusMixes.length > 0 && (
-        <section className="focus-mix-deck" aria-label="For your current focus">
-          <div className="focus-mix-deck__head">
-            <span className="focus-mix-deck__eyebrow">For your current focus</span>
-            <span className="focus-mix-deck__sub">Acoustic cluster &amp; seam continuity mixes</span>
-          </div>
-          <div className="focus-mix-deck__grid">
-            {telemetry.focusMixes.map(mix => (
-              <button
-                key={mix.id}
-                type="button"
-                className="focus-mix-card"
-                onClick={() => onPlaySong?.(mix.tracks[0], mix.tracks)}
-              >
-                <div className="focus-mix-card__title" title={mix.title}>{mix.title}</div>
-                <div className="focus-mix-card__wave" aria-hidden="true">
-                  {mix.bars.map((amp, idx) => (
-                    <span
-                      key={idx}
-                      style={{ height: `${Math.round(amp * 100)}%` }}
-                    />
+                )}
+                <ul className="share-list">
+                  {interests.map(interest => (
+                    <li key={interest.id}>
+                      <i style={{ background: interest.color }} aria-hidden="true" />
+                      <span title={interest.label}>{interest.label}</span>
+                      <strong>{interest.pct !== null ? `${interest.pct}%` : '–'}</strong>
+                    </li>
                   ))}
-                </div>
-                <div className="focus-mix-card__badges">
-                  <span className={`focus-mix-badge focus-mix-badge--${mix.tone}`}>
-                    {mix.seam != null ? `SEAM ${mix.seam.toFixed(2)}` : `${mix.tracks.length} TRACKS`}
-                  </span>
-                  <span className="focus-mix-badge focus-mix-badge--muted">
-                    {telemetry.activeVectors?.size ? `${telemetry.activeDims}D` : 'META'}
-                  </span>
-                </div>
+                </ul>
+              </>
+            ) : (
+              <p className="taste-card__empty">{hasSignal ? 'Play a few more songs to see your sides.' : 'Play or like a few songs and the sounds you return to show up here.'}</p>
+            )}
+            {trajectory && (
+              <figure className="taste-card__trend">
+                <svg viewBox="0 0 200 52" preserveAspectRatio="none" aria-hidden="true">
+                  {trajectory.amber && <polyline points={trajectory.amber} className="is-energy" />}
+                  <polyline points={trajectory.cyan} className="is-enjoyed" />
+                </svg>
+                <figcaption>
+                  <span className="is-enjoyed">How much you stayed with songs</span>
+                  {trajectory.amber && <span className="is-energy">Their energy</span>}
+                </figcaption>
+              </figure>
+            )}
+          </section>
+        </div>
+      )}
+
+      {focusMixes.length > 0 && (
+        <section className="shelf" aria-label="Mixes for you">
+          <header className="shelf__head"><div><h2>Mixes for you</h2></div></header>
+          <div className="mix-row">
+            {focusMixes.map((mix, index) => (
+              <button key={mix.id} type="button" className="mix-card" style={{ '--ink': `var(--ink-${[1, 3, 4, 2][index]})` }} onClick={() => onPlaySong?.(mix.tracks[0], mix.tracks)} aria-label={`Play ${mix.title}, ${mix.tracks.length} songs`}>
+                <span className="mix-card__copy">
+                  <strong title={mix.title}>{mix.title}</strong>
+                  <small>{mix.note}</small>
+                </span>
+                <span className="mix-card__covers" aria-hidden="true">
+                  {mix.tracks.slice(0, 3).map(song => <AsyncArtworkImage key={song.songKey} song={song} size={200} alt="" />)}
+                </span>
+                <Play size={18} fill="currentColor" className="mix-card__play" aria-hidden="true" />
               </button>
             ))}
           </div>
         </section>
       )}
 
-      {(telemetry.focusRanked.length > 0 || upNext.length > 0) && (
-        <section className="home-precision-split" aria-label="Precision recommendations and queue path">
-          {telemetry.focusRanked.length > 0 && (
-            <PrecisionTracklist
-              title="Precision Tracklist · Focus Fit"
-              songs={telemetry.focusRanked}
-              getMatchPercent={getMatchPercent}
-              onPlaySong={onPlaySong}
-              noTasteData={!telemetry.hasSignal}
-            />
-          )}
-
-          {upNext.length > 0 && (
-            <PrecisionTracklist
-              title="Active Queue Continuum"
-              songs={upNext}
-              getMatchPercent={getMatchPercent}
-              onPlaySong={onPlaySong}
-              isQueue
-            />
-          )}
-        </section>
+      {(focusRanked.length > 0 || upNext.length > 0) && (
+        <div className="track-lists">
+          {focusRanked.length > 0 && <TrackList title="Picked for you" songs={focusRanked} getMatchPercent={getMatchPercent} onPlaySong={onPlaySong} matchLabel="Match" />}
+          {upNext.length > 0 && <TrackList title="Up next" songs={upNext} getMatchPercent={getMatchPercent} onPlaySong={onPlaySong} matchLabel="Fit" />}
+        </div>
       )}
-    </div>
+    </>
   );
 }

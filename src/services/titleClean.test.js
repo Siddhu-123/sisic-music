@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanArtist, cleanTrackTitle } from './titleClean.js';
+import { cleanArtist, cleanTrackTitle, displayTrackTitle } from './titleClean.js';
 import { workKey } from './songIdentity.js';
 
 test('cleans download decoration while preserving meaningful titles', () => {
@@ -37,6 +37,21 @@ test('cleans download decoration while preserving meaningful titles', () => {
     [null, ''],
   ];
   for (const [input, expected] of cases) assert.equal(cleanTrackTitle(input), expected, String(input));
+});
+
+test('shows the song name of pipe-packed titles without touching ordinary ones', () => {
+  const cases = [
+    ['：   Kabhi Kabhi Aditi Zindagi ｜ Jaane Tu Ya Jaane Na ｜ A.R. Rahman', 'Kabhi Kabhi Aditi Zindagi'],
+    ['" Kabira "  Yeh Jawaani Hai Deewani | Pritam', '"Kabira" Yeh Jawaani Hai Deewani'],
+    ['＂ Kabira ＂  Yeh Jawaani Hai Deewani', '"Kabira" Yeh Jawaani Hai Deewani'],
+    ['Song (Official Video)', 'Song'],
+    ['...Baby One More Time', '...Baby One More Time'],
+    ['Father & Son - Instrumental Version', 'Father & Son - Instrumental Version'],
+    ['Song (From "Film")', 'Song (From "Film")'],
+    ['| |', cleanTrackTitle('| |')],
+    ['', ''],
+  ];
+  for (const [input, expected] of cases) assert.equal(displayTrackTitle(input), expected, input);
 });
 
 test('cleans artist decorations without stripping artist numbers', () => {

@@ -100,8 +100,11 @@ const DEG = Math.PI / 180;
  * cosines turns a radius into the arm angle that puts the stylus on it. Fixed
  * angles cannot work at every breakpoint because layouts change the arm length
  * and pivot, so the stylus would miss the grooves on some screens.
+ *
+ * `hanging` is the arm of a real deck: it hangs down from the pivot, reaches the record from
+ * the front right and swings up towards the spindle, so its angle falls as the song plays.
  */
-export function createTonearmGeometry({ pivotToCenter, armLength, centerBearing, outerRadius: wantedOuter, innerRadius: wantedInner } = {}) {
+export function createTonearmGeometry({ pivotToCenter, armLength, centerBearing, outerRadius: wantedOuter, innerRadius: wantedInner, hanging = false } = {}) {
   const numbersOk = [pivotToCenter, armLength, centerBearing, wantedOuter, wantedInner].every(Number.isFinite)
     && pivotToCenter > 0 && armLength > 0 && wantedOuter > wantedInner && wantedInner >= 0;
   if (!numbersOk) return null;
@@ -113,20 +116,21 @@ export function createTonearmGeometry({ pivotToCenter, armLength, centerBearing,
   const outerRadius = Math.min(wantedOuter, D + L);
   const innerRadius = Math.max(wantedInner, Math.abs(D - L));
   if (!(outerRadius > innerRadius)) return null;
+  const side = hanging ? 1 : -1;
   const angleForRadius = radius => {
     const cosine = clamp(((D * D) + (L * L) - (radius * radius)) / (2 * D * L), -1, 1);
-    return centerBearing - (Math.acos(cosine) / DEG);
+    return centerBearing + (side * Math.acos(cosine) / DEG);
   };
   const radiusForAngle = angle => Math.sqrt(Math.max(0, (D * D) + (L * L) - (2 * D * L * Math.cos((centerBearing - angle) * DEG))));
   const startAngle = angleForRadius(outerRadius);
   const endAngle = angleForRadius(innerRadius);
   // Rest position: just outside the record edge, never hovering over the grooves.
-  const restAngle = angleForRadius(outerRadius * 1.14);
+  const restAngle = angleForRadius(outerRadius * (hanging ? 1.3 : 1.14));
   return {
     startAngle,
     endAngle,
-    liftedAngle: Math.min(startAngle - 3, restAngle),
+    liftedAngle: hanging ? Math.max(startAngle + 3, restAngle) : Math.min(startAngle - 3, restAngle),
     angleForProgress: progress => angleForRadius(outerRadius - ((outerRadius - innerRadius) * clamp(progress, 0, 100) / 100)),
-    progressForAngle: angle => clamp(((outerRadius - radiusForAngle(clamp(angle, startAngle, endAngle))) / (outerRadius - innerRadius)) * 100, 0, 100),
+    progressForAngle: angle => clamp(((outerRadius - radiusForAngle(clamp(angle, Math.min(startAngle, endAngle), Math.max(startAngle, endAngle)))) / (outerRadius - innerRadius)) * 100, 0, 100),
   };
 }

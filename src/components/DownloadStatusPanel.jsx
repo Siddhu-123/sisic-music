@@ -1,59 +1,38 @@
-import { cleanTrackTitle } from '../services/titleClean.js';
+import { displayTrackTitle } from '../services/titleClean.js';
 import { useState } from 'react';
-import { UploadCloud, Laptop } from 'lucide-react';
+import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { downloadStatusText } from './componentUtils.jsx';
 
-// Missing counts (still loading) show an em dash rather than a real-looking 0.
-const formatCount = value => (Number.isFinite(value) ? value.toLocaleString() : '—');
+const PAGE_SIZE = 40;
 
 export function DownloadStatusPanel({
-  readyCount = null,
   playableSongs = [],
   onOpenReadySong,
   queuedSongs = [],
   manualSongs = [],
   notQueuedSongs = [],
-  isImporting = false,
   onRetry,
   onQueue,
-  onImport,
 }) {
   const [tab, setTab] = useState('queued');
+  const [limit, setLimit] = useState(PAGE_SIZE);
   const tabs = [
-    { id: 'queued', label: 'Queued for preparation', songs: queuedSongs },
-    { id: 'manual', label: 'Manual source needed', songs: manualSongs },
-    { id: 'notQueued', label: 'Not queued', songs: notQueuedSongs },
+    { id: 'queued', label: 'On the way', songs: queuedSongs },
+    { id: 'manual', label: 'Needs your file', songs: manualSongs },
+    { id: 'notQueued', label: 'Not requested', songs: notQueuedSongs },
   ];
   const activeTab = tabs.find(item => item.id === tab) || tabs[0];
 
   return (
-    <section className="download-status-panel" aria-label="Mac worker preparation status">
-      <div className="download-status-panel__header">
-        <div>
-          <Laptop size={20} />
-          <div>
-            <h2>Library availability</h2>
-            <p>The Mac worker prepares Drive audio with yt-dlp. Failed or blocked songs need your own source file.</p>
-          </div>
-        </div>
-        <button type="button" className="btn-primary download-status-panel__import" onClick={onImport} disabled={isImporting}>
-          <UploadCloud size={16} /> {isImporting ? 'Importing…' : 'Import source file'}
-        </button>
-      </div>
-
-      <div className="download-status-metrics">
-        <div><span>Ready</span><strong>{formatCount(readyCount)}</strong></div>
-        <div><span>Queued or active</span><strong>{formatCount(queuedSongs.length)}</strong></div>
-        <div><span>Manual source</span><strong>{formatCount(manualSongs.length)}</strong></div>
-        <div><span>Not queued</span><strong>{formatCount(notQueuedSongs.length)}</strong></div>
-      </div>
-
-      <div className="download-status-tabs" role="tablist" aria-label="Mac worker task groups">
+    <section className="block" aria-label="Songs not in Drive yet">
+      <header className="block__head"><h2>Not in Drive yet</h2></header>
+      <div className="tabs" role="tablist" aria-label="Songs not in Drive yet">
         {tabs.map(item => (
           <button
             key={item.id}
-            className={`download-status-tab ${tab === item.id ? 'download-status-tab--active' : ''}`}
-            onClick={() => setTab(item.id)}
+            type="button"
+            className={`tabs__tab${tab === item.id ? ' is-active' : ''}`}
+            onClick={() => { setTab(item.id); setLimit(PAGE_SIZE); }}
             role="tab"
             aria-selected={tab === item.id}
             id={`download-tab-${item.id}`}
@@ -67,46 +46,50 @@ export function DownloadStatusPanel({
               const index = tabs.findIndex(candidate => candidate.id === item.id);
               const nextId = tabs[(index + direction + tabs.length) % tabs.length].id;
               setTab(nextId);
+              setLimit(PAGE_SIZE);
               window.requestAnimationFrame(() => document.getElementById(`download-tab-${nextId}`)?.focus());
             }}
           >
-            {item.label} <span>{item.songs.length.toLocaleString()}<span className="navigation-sr-only"> {item.songs.length === 1 ? 'song' : 'songs'}</span></span>
+            {item.label}<small>{item.songs.length.toLocaleString()}<span className="navigation-sr-only"> {item.songs.length === 1 ? 'song' : 'songs'}</span></small>
           </button>
         ))}
       </div>
 
       <div
         id="download-tabpanel"
-        className="download-status-list"
+        className="task-list"
         role="tabpanel"
         aria-labelledby={`download-tab-${activeTab.id}`}
         tabIndex={0}
       >
-        <div className="download-status-list__heading">
-          <strong>{activeTab.label}</strong>
-          <span>{activeTab.id === 'manual' ? 'Import an audio file when the worker cannot complete it.' : activeTab.id === 'notQueued' ? 'Queue these when you want the Mac worker to try them.' : 'The Mac worker can attempt these automatically.'}</span>
-        </div>
+        <p className="block__note">{activeTab.id === 'manual' ? 'Your Mac could not find these. Import an audio file, or let it try again.' : activeTab.id === 'notQueued' ? 'Request a song and your Mac will try to find it.' : 'Your Mac is working through these.'}</p>
         {activeTab.songs.length === 0 ? (
-          <div className="download-status-empty">No songs in this group.</div>
+          <div className="block__empty">Nothing here.</div>
         ) : (
-          activeTab.songs.map(song => {
+          activeTab.songs.slice(0, limit).map(song => {
             const readySong = playableSongs.find(item => item.songKey === song.songKey) || (song.driveFileId ? song : null);
             return (
-            <div className="download-status-row" key={song.songKey}>
-              <div className="download-status-row__copy">
-                <strong>{cleanTrackTitle(song.track)}</strong>
+            <article className="task-row" key={song.songKey}>
+              <AsyncArtworkImage song={song} size={96} alt="" className="task-row__art" />
+              <div className="task-row__copy">
+                <strong>{displayTrackTitle(song.track)}</strong>
                 <span>{song.artist}</span>
-                <small>{downloadStatusText(song)}</small>
+                {activeTab.id === 'manual' && <small className="task-row__error">{downloadStatusText(song)}</small>}
               </div>
-              {readySong && <a className="download-status-row__action" href={`#/ready?panel=info&info-songKey=${encodeURIComponent(readySong.songKey)}`} onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenReadySong?.(readySong); } }}>Open in Ready</a>}
+              <div className="task-row__actions">
+              {readySong && <a className="panel-action-btn" href={`#/ready?panel=info&info-songKey=${encodeURIComponent(readySong.songKey)}`} onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenReadySong?.(readySong); } }}>Open song</a>}
               {activeTab.id === 'manual' && onRetry && (
-                <button className="download-status-row__action" onClick={() => onRetry(song)}>Retry Mac</button>
+                <button type="button" className="panel-action-btn" onClick={() => onRetry(song)}>Try again</button>
               )}
               {activeTab.id === 'notQueued' && onQueue && (
-                <button className="download-status-row__action" onClick={() => onQueue(song)}>Queue</button>
+                <button type="button" className="panel-action-btn" onClick={() => onQueue(song)}>Request</button>
               )}
-            </div>
+              </div>
+            </article>
           ); })
+        )}
+        {activeTab.songs.length > limit && (
+          <button type="button" className="load-more-btn" onClick={() => setLimit(value => value + PAGE_SIZE)}>Show more ({(activeTab.songs.length - limit).toLocaleString()} left)</button>
         )}
       </div>
     </section>

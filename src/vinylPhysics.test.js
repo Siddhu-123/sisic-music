@@ -130,6 +130,21 @@ test('tonearm geometry puts the stylus on the outer groove at 0% and the run-out
   }
 });
 
+test('a hanging arm reaches the grooves from below and swings up towards the spindle', async () => {
+  const { createTonearmGeometry } = await import('./vinylPhysics.js');
+  const layout = { pivotToCenter: 303, armLength: 320, centerBearing: 21.7, outerRadius: 198, innerRadius: 92 };
+  const arm = createTonearmGeometry({ ...layout, hanging: true });
+  const distance = angle => stylusDistanceFromCentre(layout, angle);
+  assert.ok(Math.abs(distance(arm.angleForProgress(0)) - 198) < 1e-6);
+  assert.ok(Math.abs(distance(arm.angleForProgress(100)) - 92) < 1e-6);
+  assert.ok(arm.startAngle > arm.endAngle, 'the angle falls as the song plays');
+  assert.ok(arm.endAngle > layout.centerBearing, 'the stylus stays on the near side of the record');
+  assert.ok(arm.liftedAngle > arm.startAngle && distance(arm.liftedAngle) > 198 * 1.2, 'the rest is clear of the record');
+  for (const progress of [0, 12.5, 40, 77, 100]) assert.ok(Math.abs(arm.progressForAngle(arm.angleForProgress(progress)) - progress) < 1e-6);
+  assert.equal(arm.progressForAngle(arm.startAngle + 40), 0);
+  assert.equal(arm.progressForAngle(arm.endAngle - 40), 100);
+});
+
 test('the two layouts really do need different angles, which is why they cannot be constants', async () => {
   const { createTonearmGeometry } = await import('./vinylPhysics.js');
   const desktop = createTonearmGeometry({ pivotToCenter: 433, armLength: 411, centerBearing: 34.6, outerRadius: 220, innerRadius: 95 });
