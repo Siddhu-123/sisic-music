@@ -43,7 +43,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
     const snapshot = getQueueSnapshot?.();
     const removed = removeFromQueue(index);
     if (removed && snapshot && addToast) {
-      addToast(`Removed "${song?.track || 'track'}" from queue`, {
+      addToast(`Removed "${displayTrackTitle(song?.track) || 'track'}" from queue`, {
         duration: 6500,
         actionLabel: 'Undo',
         onAction: () => restoreQueueSnapshot?.(snapshot),

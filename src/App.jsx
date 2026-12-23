@@ -3,6 +3,7 @@ import { ChevronRight, Compass, Copy, Download, FileDown, FileUp, FolderPlus, Ha
 import {
   db,
   addSongToPlaylist,
+  addSongsToPlaylist,
   createPlaylist,
   deletePlaylist,
   clearSongPlayable,
@@ -12,6 +13,7 @@ import {
   getPlaylistSnapshotForDrive,
   markSongPlayable,
   removeSongFromPlaylist,
+  removeSongsFromPlaylist,
   resetLocalDatabase,
   recordPlaybackEvent,
   syncDownloadJobsToDb,
@@ -1499,11 +1501,11 @@ function App() {
       if (result.durationLimitExceeded) {
         addToast(result.message || durationLimitMessage(song, result.durationSeconds));
       } else if (result.blocked) {
-        addToast(`"${song.track}" is blocked by deleted history.`);
+        addToast(`"${displayTrackTitle(song.track)}" is blocked by deleted history.`);
       } else if (result.queued) {
         addToast(`Requested "${displayTrackTitle(song.track)}"`);
       } else {
-        addToast(`"${song.track}" is already ${result.job?.status || 'queued'}`);
+        addToast(`"${displayTrackTitle(song.track)}" is already ${result.job?.status || 'queued'}`);
       }
     } catch (error) {
       const message = errorMessage(error);
@@ -1517,7 +1519,7 @@ function App() {
     try {
       await discardDownloadRequest(song);
       setActionError('');
-      addToast(`Trashed the download request for "${song.track}"`);
+      addToast(`Trashed the download request for "${displayTrackTitle(song.track)}"`);
       setReviewSong(null);
     } catch (error) {
       const message = errorMessage(error);
@@ -1544,7 +1546,7 @@ function App() {
       setActionError('');
       setDriveIndexSongs(prev => prev.map(item => item.songKey === song.songKey ? { ...item, ...updated } : item));
       setReviewSong(prev => prev ? { ...prev, ...updated } : prev);
-      addToast(`Marked "${song.track}" as the correct studio song`);
+      addToast(`Marked "${displayTrackTitle(song.track)}" as the correct studio song`);
     } catch (error) {
       const message = errorMessage(error);
       setActionError(message);
@@ -1628,7 +1630,7 @@ function App() {
         setHasPendingJobs(true);
       }
       setActionError('');
-      addToast(`Queued "${song.track}" from "${candidate.title || 'the selected YouTube result'}"`);
+      addToast(`Queued "${displayTrackTitle(song.track)}" from "${candidate.title || 'the selected YouTube result'}"`);
       setReviewSong(null);
     } catch (error) {
       const message = errorMessage(error);
@@ -1682,7 +1684,7 @@ function App() {
       if (result.durationLimitExceeded) {
         addToast(result.message || durationLimitMessage(song, result.durationSeconds));
       } else if (result.queued) {
-        addToast(`Queued the YouTube replacement for "${song.track}"`);
+        addToast(`Queued the YouTube replacement for "${displayTrackTitle(song.track)}"`);
         setReviewSong(null);
       } else {
         addToast(`Replacement is already ${result.job?.status || 'queued'}`);
@@ -2184,7 +2186,7 @@ function App() {
           await driveService.removeDeletedSong(DRIVE_FOLDER_ID, localSong);
           setDriveDeletedSongs(prev => prev.filter(item => item.songKey !== localSong.songKey));
         }
-        addToast(`"${localSong.track}" is ready to stream`);
+        addToast(`"${displayTrackTitle(localSong.track)}" is ready to stream`);
       } else {
         const result = await queueSongForDownload(localSong, { allowRedownload: true });
         if (result.durationLimitExceeded) {
@@ -2261,7 +2263,7 @@ function App() {
       await removeSongFromPlaylist(songKey, selectedPlaylist.playlistKey);
       await persistPlaylistIndex();
       setActionError('');
-      addToast(`Removed "${song.track}" from "${selectedPlaylist.name}"`);
+      addToast(`Removed "${displayTrackTitle(song.track)}" from "${selectedPlaylist.name}"`);
     } catch (error) {
       console.error('Remove from playlist failed:', error);
       const message = errorMessage(error);
@@ -2317,20 +2319,20 @@ function App() {
         if (result.durationLimitExceeded) {
           addToast(result.message || durationLimitMessage(localSong, result.durationSeconds));
         } else if (result.queued) {
-          addToast(`Queued "${localSong.track}" for Mac preparation`);
+          addToast(`Queued "${displayTrackTitle(localSong.track)}" for Mac preparation`);
         }
       }
       setActionError('');
       setPlaylistPicker(null);
       broadcastTabMessage('library-updated', { reason: 'playlist-update' });
       if (targetAddNames.length > 0 && removePlaylists.length > 0) {
-        addToast(`Updated playlists for "${localSong.track}"`);
+        addToast(`Updated playlists for "${displayTrackTitle(localSong.track)}"`);
       } else if (removePlaylists.length === 1 && targetAddNames.length === 0) {
-        addToast(`Removed "${localSong.track}" from "${removePlaylists[0].name}"`);
+        addToast(`Removed "${displayTrackTitle(localSong.track)}" from "${removePlaylists[0].name}"`);
       } else if (removePlaylists.length > 1 && targetAddNames.length === 0) {
-        addToast(`Removed "${localSong.track}" from ${removePlaylists.length} playlists`);
+        addToast(`Removed "${displayTrackTitle(localSong.track)}" from ${removePlaylists.length} playlists`);
       } else {
-        addToast(`Added "${localSong.track}" to ${targetAddNames.length} playlist${targetAddNames.length === 1 ? '' : 's'}`);
+        addToast(`Added "${displayTrackTitle(localSong.track)}" to ${targetAddNames.length} playlist${targetAddNames.length === 1 ? '' : 's'}`);
       }
     } catch (error) {
       console.error('Playlist update failed:', error);
@@ -2359,7 +2361,7 @@ function App() {
     const feedback = { liked, pending: true };
     updateLikeFeedback(key, feedback);
     player.event(liked ? 'song-like' : 'song-unlike', song, { userInitiated: true });
-    addToast(liked ? `Liked "${song.track}"` : `Removed "${song.track}" from liked songs`, !liked && withUndo ? {
+    addToast(liked ? `Liked "${displayTrackTitle(song.track)}"` : `Removed "${displayTrackTitle(song.track)}" from liked songs`, !liked && withUndo ? {
       duration: TOAST_DURATIONS.undo, actionLabel: 'Undo', onAction: () => setSongLiked(song, true, false),
     } : undefined);
 
@@ -2485,7 +2487,7 @@ function App() {
       if (player.currentSongKey === song.songKey) player.stop();
       if (songInfoKeyRef.current === song.songKey) setSongInfo(null);
       setActionError('');
-      addToast(`Deleted "${song.track}" from Drive`);
+      addToast(`Deleted "${displayTrackTitle(song.track)}" from Drive`);
     } catch (error) {
       console.error('Ready delete failed:', error);
       const message = errorMessage(error);
@@ -2507,7 +2509,7 @@ function App() {
       if (player.currentSongKey === song.songKey) player.stop();
       setSongInfo(null);
       setActionError('');
-      addToast(`Moved "${song.track}" to Duplicates`);
+      addToast(`Moved "${displayTrackTitle(song.track)}" to Duplicates`);
     } catch (error) {
       const message = errorMessage(error);
       setActionError(message);
@@ -2524,7 +2526,7 @@ function App() {
       await driveService.removeDuplicateSong(DRIVE_FOLDER_ID, song);
       setDriveDuplicateSongs(prev => prev.filter(item => item.songKey !== song.songKey));
       setActionError('');
-      addToast(`Restored "${song.track}" to Ready`);
+      addToast(`Restored "${displayTrackTitle(song.track)}" to Ready`);
     } catch (error) {
       const message = errorMessage(error);
       setActionError(message);
@@ -2632,7 +2634,7 @@ function App() {
   const cardPlay = useEventCallback(handlePlaySong);
   const cardPrepare = useEventCallback(handlePrepare);
   const cardQueue = useEventCallback(selected => { player.addToQueue(selected); addToast(`Added "${displayTrackTitle(selected.track)}" to queue`); });
-  const cardNext = useEventCallback(selected => { player.enqueueNext(selected); addToast(`Playing "${selected.track}" next`); });
+  const cardNext = useEventCallback(selected => { player.enqueueNext(selected); addToast(`Playing "${displayTrackTitle(selected.track)}" next`); });
   const cardPlaylist = useEventCallback(openPlaylistPicker);
   const cardRemoveFromPlaylist = useEventCallback(handleRemoveFromActivePlaylist);
   const cardArtist = useEventCallback(song => goToMetadata('artist', song));
@@ -2697,20 +2699,28 @@ function App() {
       .then(() => isAuthenticated && soundPack.syncFromDrive({ driveService, folderId: DRIVE_FOLDER_ID }))
       .catch(error => console.warn('Sound pack sync failed:', error));
   }, [isAskOpen, isAuthenticated]);
+  const playlistUploadRef = useRef(Promise.resolve());
   const saveAskPlaylist = async (name, songs) => {
     const existing = visiblePlaylists.find(playlist => playlist.name.toLowerCase() === name.toLowerCase());
     const inside = new Set((existing && playlistVisibleSongs.get(existing.playlistKey) || []).map(song => song.songKey));
     const added = songs.filter(song => !inside.has(song.songKey));
     const playlist = existing || await createPlaylist(name);
-    for (const song of added) await addSongToPlaylist(await ensureLocalSong(song, ''), playlist.name, 'sisic');
-    const publish = async () => { await persistPlaylistIndex(); broadcastTabMessage('library-updated', { reason: 'playlist-update' }); };
-    await publish();
+    const local = [];
+    for (const song of added) local.push(await ensureLocalSong(song, ''));
+    await addSongsToPlaylist(local, playlist.name);
+    // Saved on this device already; the Drive copy follows without holding up the answer.
+    const publish = () => {
+      broadcastTabMessage('library-updated', { reason: 'playlist-update' });
+      // One at a time, so a quick Undo cannot be overwritten by the save before it.
+      playlistUploadRef.current = playlistUploadRef.current.then(persistPlaylistIndex).catch(error => addToast(errorMessage(error)));
+    };
+    publish();
     return {
       name: playlist.name, playlistKey: playlist.playlistKey, created: !existing, added: added.length,
       undo: async () => {
-        if (existing) for (const song of added) await removeSongFromPlaylist(song.songKey, playlist.playlistKey);
+        if (existing) await removeSongsFromPlaylist(added.map(song => song.songKey), playlist.playlistKey);
         else await deletePlaylist(playlist.playlistKey);
-        await publish();
+        publish();
       },
     };
   };
@@ -3240,7 +3250,7 @@ function App() {
                       : (route.filter
                         ? `No songs found for ${filterLabel}.`
                         : selectedPlaylist
-                          ? 'Hold a song tile and choose Add to playlist.'
+                          ? 'Hold or right-click a song and choose Add to playlist.'
                           : 'Songs appear here once they are in your Drive.')}
                   </p>
                   {youTubeResults}
@@ -3288,7 +3298,7 @@ function App() {
               <div className="empty-state">
                 <Copy size={40} />
                 <h3>{trimmedDuplicatesQuery ? 'No matching duplicates' : 'No duplicates'}</h3>
-                <p>{trimmedDuplicatesQuery ? `No duplicate songs matching "${trimmedDuplicatesQuery}".` : 'Hold a song tile and choose Duplicate to move it here.'}</p>
+                <p>{trimmedDuplicatesQuery ? `No duplicate songs matching "${trimmedDuplicatesQuery}".` : 'Hold or right-click a song and choose Mark as duplicate to move it here.'}</p>
               </div>
             ) : (
               <>
@@ -3544,7 +3554,7 @@ function App() {
           listeningMemory={listeningMemoryView}
           onClose={() => setSongInfo(null)}
           onPlay={song => handlePlaySong(song, [song])}
-          onPlayNext={song => { player.enqueueNext(song); addToast(`Playing "${song.track}" next`); }}
+          onPlayNext={song => { player.enqueueNext(song); addToast(`Playing "${displayTrackTitle(song.track)}" next`); }}
           onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
           onAddToPlaylist={openPlaylistPicker}
           onReview={song => { setReviewSong(allSongsByKey.get(song.songKey) || song); }}
@@ -3590,7 +3600,7 @@ function App() {
         onDelete={handleDeleteReadySong}
         onReview={song => setReviewSong(allSongsByKey.get(song.songKey) || song)}
         onPrepare={handlePrepare}
-        onPlayNext={song => { player.enqueueNext(song); addToast(`Playing "${song.track}" next`); }}
+        onPlayNext={song => { player.enqueueNext(song); addToast(`Playing "${displayTrackTitle(song.track)}" next`); }}
         onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
         onOpenEqualizer={() => setIsEqOpen(true)}
         onMoreLikeThis={song => setRecommendationTarget(song)}

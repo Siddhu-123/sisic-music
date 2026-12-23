@@ -64,6 +64,19 @@ describe('libraryViewModel', () => {
     );
   });
 
+  it('finds nothing for nonsense, and puts a full match to request above a partial match that is ready', () => {
+    const songs = [
+      { songKey: 'r1', track: 'Ready Song', artist: 'Other', driveFileId: 'drv-1' },
+      { songKey: 'r2', track: 'Kesariya Remix', artist: 'Someone', driveFileId: 'drv-2' },
+      { songKey: 'c1', track: 'Kesariya', artist: 'Arijit Singh', isCatalogueOnly: true },
+    ];
+    const search = searchQuery => resolveLibrarySearchSongs({ searchQuery, driveReadySongs: songs, browseSongs: songs }).map(s => s.songKey);
+    assert.deepEqual(search('zxqvbl song 9999'), []);
+    assert.deepEqual(search('kesariya arijit'), ['c1', 'r2']);
+    assert.deepEqual(search('kesariya'), ['r2', 'c1']);
+    assert.deepEqual(search('song'), ['r1']);
+  });
+
   it('scopes search to the selected playlist when inside a playlist view', () => {
     const playlist = [{ songKey: 'p1', track: 'Theme Song', artist: 'Composer' }];
     const browse = [...playlist, { songKey: 'c1', track: 'Toxic', artist: 'Britney Spears', isCatalogueOnly: true }];

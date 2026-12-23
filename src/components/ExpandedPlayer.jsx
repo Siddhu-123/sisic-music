@@ -14,6 +14,7 @@ import { Turntable } from './Turntable.jsx';
 import { formatTime } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { useSwipeDown } from '../hooks/useSwipeDown.js';
 import { useCoverColour } from '../hooks/useCoverColour.js';
 import { PlaybackSettings } from './PlaybackSettings.jsx';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
@@ -87,6 +88,7 @@ export function ExpandedPlayer({
     return () => surfaces.forEach((element, index) => { element.inert = previous[index]; });
   }, [isOpen]);
   const dialogRef = useDialogFocus(isOpen, onClose);
+  useSwipeDown(dialogRef, isOpen, onClose);
 
   if (!currentSong) return null;
 

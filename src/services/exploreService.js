@@ -113,6 +113,12 @@ function searchText(song) {
   });
 }
 
+/** How many of these (already normalised) words the song's title, artist, album or tags contain. */
+export function countMatchingWords(song, words) {
+  const { fields } = searchText(song);
+  return words.filter(word => fields.includes(word)).length;
+}
+
 export function rankedExploreSearch(query = '', songs = []) {
   const normalizedQuery = normalizeText(query);
   const queryTokens = normalizedQuery.split(' ').filter(token => token.length >= 2);

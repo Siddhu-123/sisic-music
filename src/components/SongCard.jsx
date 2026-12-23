@@ -31,6 +31,9 @@ import deleteIcon from '../assets/song-tile/delete.png';
 // Room for nine actions down the side, so Delete is always on screen without scrolling.
 const MENU_HEIGHT = 520;
 const ROW_SLOTS = ['next', 'play', 'queue', 'playlist', 'like', 'similar'];
+// Captions over the row on touch screens, where there is no hover to reveal the full label.
+const SHORT_LABELS = { next: 'Next', queue: 'Queue', playlist: 'Playlist', similar: 'Similar' };
+const CAPTION_ROOM = 28;
 
 function sameStringList(a, b) {
   if (a === b) return true;
@@ -182,6 +185,8 @@ function SongCardMenu({
   onToggleOffline,
 }) {
   const positionFrameRef = useRef(null);
+  // The finger that held the tile is still down when the menu opens; lifting it must not count as a tap.
+  const pressedInsideRef = useRef(false);
   const menuRef = useDialogFocus(menuOpen, closeMenu, { canClose: menuOpen });
 
   useEffect(() => {
@@ -232,7 +237,7 @@ function SongCardMenu({
   };
 
   const actionItems = [
-    ...songActions(song, { onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot], Icon: ACTION_ICONS[item.slot] })),
+    ...songActions(song, { onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).filter(item => !(item.disabled && ['artist', 'album'].includes(item.slot))).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot], Icon: ACTION_ICONS[item.slot] })),
     onRemoveFromPlaylist && {
       label: activePlaylistName ? `Remove from ${activePlaylistName}` : 'Remove from playlist',
       Icon: ListMinus,
@@ -240,11 +245,11 @@ function SongCardMenu({
       danger: true,
       slot: 'playlist-remove',
     },
-    onPrepare && { label: song.driveFileId ? 'Ready to stream' : 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
+    onPrepare && !song.driveFileId && { label: 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
     song.driveFileId && !song.isDeleted && { label: offlineUi.actionLabel, title: offlineUi.failed && offlineUi.badgeTitle ? offlineUi.badgeTitle : offlineUi.actionLabel, Icon: ArrowDownToLine, action: onToggleOffline, disabled: offlineUi.busy, busy: offlineUi.busy, danger: offlineUi.failed, slot: 'offline' },
-    onMarkDuplicate && !onRestoreDuplicate && { label: 'Duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
+    onMarkDuplicate && !onRestoreDuplicate && { label: 'Mark as duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
     onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
-    onReview && { label: 'Review', glyph: reviewIcon, action: onReview, slot: 'review' },
+    onReview && { label: 'Fix source', glyph: reviewIcon, action: onReview, slot: 'review' },
     { label: 'Delete', glyph: deleteIcon, action: onDeleteReady, disabled: !song.driveFileId || song.isDeleted, danger: true, slot: 'delete' },
   ].filter(Boolean);
 
@@ -256,12 +261,13 @@ function SongCardMenu({
         {Icon && <Icon className="song-prototype-action__restore" size={22} strokeWidth={2.5} aria-hidden="true" />}
       </span>
       <span className="song-prototype-action__label">{item.label}</span>
+      {ROW_SLOTS.includes(item.slot) && <span className="song-prototype-action__caption" aria-hidden="true">{SHORT_LABELS[item.slot] || item.label}</span>}
       {item.busy && <LoaderCircle className="song-prototype-spinner" size={18} aria-label="Downloading" />}
     </button>;
   };
 
   return createPortal(
-    <div className={`song-prototype-portal is-${menuPhase}`} role="presentation" style={menuPosition ? { '--menu-left': `${menuPosition.left}px`, '--menu-top': `${menuPosition.top}px`, '--menu-scale': menuPosition.scale } : undefined}>
+    <div className={`song-prototype-portal is-${menuPhase}`} role="presentation" onPointerDownCapture={() => { pressedInsideRef.current = true; }} onClickCapture={event => { if (!pressedInsideRef.current && event.detail) event.stopPropagation(); }} style={menuPosition ? { '--menu-left': `${menuPosition.left}px`, '--menu-top': `${menuPosition.top}px`, '--menu-scale': menuPosition.scale } : undefined}>
       <div
         ref={menuRef}
         id={menuId}
@@ -415,7 +421,7 @@ export const SongCard = memo(function SongCard({
     const stageWidth = 352 * scale;
     const stageHeight = MENU_HEIGHT * scale;
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - stageWidth - 8));
-    const top = Math.max(8, Math.min(rect.top - 52 * scale, window.innerHeight - stageHeight - 8));
+    const top = Math.max(window.innerWidth <= 768 ? CAPTION_ROOM : 8, Math.min(rect.top - 52 * scale, window.innerHeight - stageHeight - 8));
     setMenuPosition({ left, top, scale });
   }, []);
 

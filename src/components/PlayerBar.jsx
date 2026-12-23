@@ -37,7 +37,8 @@ export function PlayerBar({
 }) {
   const { progress, duration } = usePlaybackProgress(player);
   const { route, openPanel, closePanel } = useHashRoute();
-  const isExpanded = route.panel === 'expanded';
+  // Stays open underneath when the queue, equalizer or song info opens over it.
+  const isExpanded = route.panels.includes('expanded');
   const setIsExpanded = value => value ? openPanel('expanded') : closePanel('expanded');
   const actionsOpen = route.panel === 'actions';
   const actionsRef = useDialogFocus(actionsOpen, () => closePanel('actions'));

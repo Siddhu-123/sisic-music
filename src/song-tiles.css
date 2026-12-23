@@ -123,6 +123,15 @@
   .song-prototype-action:hover .song-prototype-action__label { max-width: 240px; padding-right: 12px; opacity: 1; }
 }
 .song-prototype-action:focus-visible .song-prototype-action__label { max-width: 240px; padding-right: 12px; opacity: 1; }
+/* Touch screens have no hover: the side buttons keep their label, the top row gets a caption above. */
+.song-prototype-action__caption { display: none; }
+@media (hover: none), (max-width: 768px) {
+  .song-prototype-actions__row .song-prototype-action { overflow: visible; }
+  .song-prototype-actions__row .song-prototype-action__label { display: none; }
+  .song-prototype-action__caption { position: absolute; left: 50%; bottom: calc(100% + 4px); display: block; color: #e6ece7; font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; transform: translateX(-50%); }
+  .song-prototype-actions__column .song-prototype-action { flex-direction: row-reverse; }
+  .song-prototype-actions__column .song-prototype-action__label { max-width: 240px; margin: 0 -4px 0 0; padding: 0 0 0 14px; font-size: 14px; opacity: 1; }
+}
 /* Rest positions: buttons start tucked behind the card and spring out. */
 .song-prototype-actions__row .song-prototype-action { --rest-transform: translate(0, 60px); }
 .song-prototype-actions__row .song-prototype-action--similar { --rest-transform: translate(-69px, 52px); }

@@ -45,11 +45,13 @@ export function VirtualSongGrid({
   remainingCount = 0,
 }) {
   const containerRef = useRef(null);
+  const gridRef = useRef(null);
   const [layoutMetrics, setLayoutMetrics] = useState(() => ({
     containerWidth: 0,
     scrollTop: 0,
     viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 800,
     containerTop: 0,
+    tracks: null,
   }));
   const [pinnedIndex, setPinnedIndex] = useState(-1);
   const loadingMoreRef = useRef(false);
@@ -63,7 +65,7 @@ export function VirtualSongGrid({
     const scrollParent = getScrollParent(node);
     let rafId = null;
 
-    const readMetrics = (widthOverride) => {
+    const readMetrics = (widthOverride, tracks) => {
       const current = containerRef.current;
       if (!current) return;
       const width = widthOverride ?? (current.clientWidth || 0);
@@ -79,7 +81,8 @@ export function VirtualSongGrid({
           Math.abs(prev.containerWidth - width) < 1 &&
           Math.abs(prev.scrollTop - currentScrollTop) < 1 &&
           Math.abs(prev.viewportHeight - currentViewportHeight) < 1 &&
-          Math.abs(prev.containerTop - relativeTop) < 1
+          Math.abs(prev.containerTop - relativeTop) < 1 &&
+          (!tracks || (prev.tracks?.columns === tracks.columns && prev.tracks?.gap === tracks.gap))
         ) {
           return prev;
         }
@@ -88,6 +91,7 @@ export function VirtualSongGrid({
           scrollTop: currentScrollTop,
           viewportHeight: currentViewportHeight,
           containerTop: relativeTop,
+          tracks: tracks || prev.tracks,
         };
       });
 
@@ -117,7 +121,11 @@ export function VirtualSongGrid({
       observer = new ResizeObserver(entries => {
         const lastEntry = entries[entries.length - 1];
         const width = lastEntry?.contentRect?.width;
-        if (width > 0) readMetrics(width);
+        if (!(width > 0)) return;
+        // Phones and tablets set their own column count in CSS; layout is fresh here, so reading it is free.
+        const style = gridRef.current && window.getComputedStyle(gridRef.current);
+        const columns = style?.gridTemplateColumns?.split(' ').filter(track => track.endsWith('px')).length;
+        readMetrics(width, columns ? { columns, gap: parseFloat(style.rowGap) || 0 } : null);
       });
       observer.observe(node);
     } else {
@@ -150,15 +158,16 @@ export function VirtualSongGrid({
     setPinnedIndex(-1);
   }, []);
 
-  const { containerWidth, scrollTop, viewportHeight, containerTop } = layoutMetrics;
+  const { containerWidth, scrollTop, viewportHeight, containerTop, tracks } = layoutMetrics;
+  const rowGap = tracks?.gap ?? gap;
 
   const columns = useMemo(() => {
-    return calculateColumnCount(containerWidth, minColumnWidth, gap);
-  }, [containerWidth, minColumnWidth, gap]);
+    return tracks?.columns || calculateColumnCount(containerWidth, minColumnWidth, gap);
+  }, [containerWidth, minColumnWidth, gap, tracks]);
 
   const cssRowHeight = useMemo(() => {
-    return computeCssRowHeight(containerWidth, columns, gap, estimatedRowHeight);
-  }, [containerWidth, columns, gap, estimatedRowHeight]);
+    return computeCssRowHeight(containerWidth, columns, rowGap, estimatedRowHeight);
+  }, [containerWidth, columns, rowGap, estimatedRowHeight]);
   // The CSS estimate is exact for the standard card; other layouts (mobile, rails) are corrected by
   // one measurement after paint (not in a layout effect, so it never forces a synchronous reflow).
   const [measured, setMeasured] = useState(null);
@@ -166,7 +175,7 @@ export function VirtualSongGrid({
   useEffect(() => {
     if (!containerWidth) return undefined;
     const id = requestAnimationFrame(() => {
-      const card = containerRef.current?.querySelector('.song-card');
+      const card = gridRef.current?.firstElementChild;
       const height = card ? Math.round(card.getBoundingClientRect().height) : 0;
       if (height > 100) setMeasured(prev => (prev && prev.width === containerWidth && Math.abs(prev.height - height) <= 4 ? prev : { width: containerWidth, height }));
     });
@@ -179,14 +188,14 @@ export function VirtualSongGrid({
       totalItems: songs.length,
       columns,
       rowHeight,
-      gap,
+      gap: rowGap,
       scrollTop,
       viewportHeight,
       containerTop,
       overscanRows,
       pinnedIndex,
     });
-  }, [songs.length, columns, rowHeight, gap, scrollTop, viewportHeight, containerTop, overscanRows, pinnedIndex]);
+  }, [songs.length, columns, rowHeight, rowGap, scrollTop, viewportHeight, containerTop, overscanRows, pinnedIndex]);
 
   const { startIndex, endIndex, totalHeight, topOffset } = virtualSlice;
   const visibleSongs = useMemo(() => {
@@ -206,6 +215,7 @@ export function VirtualSongGrid({
       onBlur={handleFocusOut}
     >
       <div
+        ref={gridRef}
         className={className}
         style={{
           transform: topOffset > 0 ? `translateY(${topOffset}px)` : undefined,

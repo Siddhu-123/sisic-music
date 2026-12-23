@@ -6,7 +6,7 @@
  * Taste Profile so individual views cannot drift out of sync.
  */
 import { getPlaylistKey, getSongKey, normalizeText } from '../songIdentity.js';
-import { rankedExploreSearch } from './exploreService.js';
+import { countMatchingWords, rankedExploreSearch } from './exploreService.js';
 
 /**
  * Selects the fuller song index in dev mode so partial live Drive scans do not
@@ -65,6 +65,9 @@ function toKeySet(keys) {
   }
   return set;
 }
+
+// Words found in too many titles to say what was meant.
+const COMMON_WORDS = new Set(['song', 'songs', 'the', 'by', 'from', 'of', 'and', 'video', 'audio', 'full']);
 
 export function substringMatchSongs(query, songs = []) {
   const normalized = normalizeText(query);
@@ -157,12 +160,17 @@ export function resolveLibrarySearchSongs({
   }
   const source = browseSongs.length ? browseSongs : driveReadySongs;
   const normalized = normalizeText(trimmed);
-  const hasRankableToken = normalized.split(' ').some(token => token.length >= 2);
-  const matches = hasRankableToken
-    ? rankedExploreSearch(trimmed, source)
-    : substringMatchSongs(trimmed, source);
-  // Prefer Drive-ready songs above catalogue-only entries when relevance scores are similar.
-  return [...matches].sort((a, b) => Number(Boolean(b?.driveFileId)) - Number(Boolean(a?.driveFileId)));
+  const tokens = normalized.split(' ').filter(token => token.length >= 2);
+  const isReady = song => Number(Boolean(song?.driveFileId));
+  if (!tokens.length) return [...substringMatchSongs(trimmed, source)].sort((a, b) => isReady(b) - isReady(a));
+  const telling = tokens.filter(token => !COMMON_WORDS.has(token));
+  const words = telling.length ? telling : tokens;
+  // At least half the words must match. Songs matching every word come first, and within that the ones ready to play.
+  return rankedExploreSearch(trimmed, source)
+    .map(song => ({ song, hits: countMatchingWords(song, words) }))
+    .filter(({ hits }) => hits * 2 >= words.length)
+    .sort((a, b) => Number(b.hits === words.length) - Number(a.hits === words.length) || isReady(b.song) - isReady(a.song))
+    .map(({ song }) => song);
 }
 
 /**

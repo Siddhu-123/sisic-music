@@ -605,11 +605,22 @@ export async function addSongToPlaylist(songInput, playlistName, source = 'sisic
   }));
 }
 
+/** Many songs in one write, so the screen refreshes once instead of once per song. */
+export async function addSongsToPlaylist(songs, playlistName, source = 'sisic') {
+  await runWithQuotaGuard(() => db.transaction('rw', db.songs, db.playlists, db.playlistSongs, db.syncOutbox, async () => {
+    for (const song of songs) await addSongToPlaylist(song, playlistName, source);
+  }));
+}
+
 export async function removeSongFromPlaylist(songKeyOrSong, playlistKey) {
   const songKey = typeof songKeyOrSong === 'string' ? songKeyOrSong : getSongKey(songKeyOrSong);
   if (!songKey || !playlistKey) return false;
   await db.playlistSongs.delete([playlistKey, songKey]);
   return true;
+}
+
+export async function removeSongsFromPlaylist(songKeys, playlistKey) {
+  await db.playlistSongs.bulkDelete(songKeys.map(songKey => [playlistKey, songKey]));
 }
 
 export async function markSongPlayable(songKeyOrSong, driveFileId) {

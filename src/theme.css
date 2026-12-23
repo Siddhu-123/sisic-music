@@ -124,7 +124,7 @@
   --line-strong: #9fb09e;
   --text: #13221a;
   --muted: #47594e;
-  --faint: #5a6c60;
+  --faint: #54665a;
   --accent-hover: #ffc44a;
   --accent-text: #7a4f00;
   --accent-soft: #f8e6b8;
@@ -340,6 +340,10 @@ select {
 
 .toast-container { position: fixed; left: 50%; bottom: calc(var(--dock-h, 96px) + 16px); z-index: 21000; display: grid; gap: var(--s2); width: max-content; max-width: min(460px, calc(100vw - 32px)); transform: translateX(-50%); pointer-events: none; }
 .toast { display: flex; align-items: center; gap: var(--s4); min-height: 44px; padding: var(--s2) var(--s4); border-radius: var(--r-md); background: var(--text); color: var(--bg); font-size: var(--fs-14); font-weight: 500; box-shadow: var(--lift); pointer-events: auto; animation: sheet-in .2s var(--ease); }
+/* Over the full-screen player on phones the bottom is all buttons. */
+@media (max-width: 960px) {
+  body:has(.expanded-player) .toast-container { top: calc(env(safe-area-inset-top, 0px) + 64px); bottom: auto; }
+}
 .toast__message { overflow-wrap: anywhere; }
 .toast__action { min-height: 32px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 

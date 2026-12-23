@@ -57,7 +57,7 @@
 .galaxy-settings .segmented { display: flex; }
 .galaxy-settings .segmented button { flex: 1; width: auto; padding: 0 8px; }
 .galaxy-settings .galaxy-zoom { display: flex; }
-.galaxy-settings .galaxy-zoom button { flex: 1; height: 40px; }
+.galaxy-settings .galaxy-zoom button { flex: 1; height: 44px; }
 .galaxy-settings__check { display: flex; align-items: center; gap: var(--s3); min-height: var(--control); font-weight: 600; font-size: var(--fs-14); cursor: pointer; }
 .galaxy-message { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--s6); color: var(--muted); text-align: center; pointer-events: none; }
 
@@ -146,6 +146,6 @@
   .galaxy-title { display: none; }
   .galaxy-top { flex-wrap: nowrap; justify-content: flex-end; padding: var(--s2) var(--s3) 0; }
   .galaxy-bottom { left: var(--s3); bottom: var(--s2); }
-  .galaxy-bottom .segmented--icons, .galaxy-bottom > .galaxy-btn { display: none; }
+  .galaxy-bottom .segmented button, .galaxy-bottom .galaxy-zoom button { height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) { .galaxy-mark--playing.is-playing::after { animation: none; opacity: 0; } }
