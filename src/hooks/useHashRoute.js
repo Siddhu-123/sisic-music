@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 
 const screens = { home: 'home', explore: 'explore', library: 'library', ready: 'library', duplicates: 'duplicates', downloads: 'downloads', galaxy: 'constellation' };
-const panels = new Set(['taste', 'eq', 'storage', 'queue', 'info', 'expanded', 'review', 'playlist', 'delete-playlist', 'similar', 'confirm', 'actions']);
+const panels = new Set(['taste', 'eq', 'storage', 'queue', 'info', 'expanded', 'review', 'playlist', 'delete-playlist', 'similar', 'confirm', 'actions', 'ask']);
 const changeEvent = 'sisic-route-change';
 const decode = value => { try { return decodeURIComponent(value); } catch { return value; } };
 

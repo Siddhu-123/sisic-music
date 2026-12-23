@@ -37,8 +37,12 @@ function sisicDevCachePlugin() {
             ? Object.fromEntries(fs.readFileSync(coversPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.cover).map(row => [row.id, row.cover]))
             : null;
 
+          const soundPath = path.resolve(__dirname, '../analysis/sound/sisic-sound.json');
+          const sounds = fs.existsSync(soundPath) ? JSON.parse(fs.readFileSync(soundPath, 'utf8')).songs : null;
+
           const payload = {
             covers,
+            sounds,
             available: Boolean(songsDoc?.songs?.length),
             songs: Array.isArray(songsDoc?.songs) ? songsDoc.songs : [],
             playlists: Array.isArray(playlistsDoc?.playlists) ? playlistsDoc.playlists : [],

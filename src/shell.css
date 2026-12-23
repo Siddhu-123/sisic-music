@@ -70,6 +70,8 @@
 .topbar__search { position: relative; display: flex; align-items: center; flex: 0 1 460px; min-width: 0; }
 .topbar__search > svg { position: absolute; left: 14px; color: var(--faint); pointer-events: none; }
 .topbar__search input[type="search"] { min-height: 44px; padding: 0 var(--s4) 0 42px; border-color: transparent; border-radius: var(--r-pill); background: var(--raised); }
+.topbar__ask { display: inline-flex; align-items: center; gap: var(--s2); min-height: 44px; margin-right: auto; padding: 0 var(--s4); border-radius: var(--r-pill); background: var(--raised); font-weight: 600; }
+.topbar__ask:hover { background: var(--raised-hover); }
 .topbar__search kbd { position: absolute; right: 16px; color: var(--faint); font: 500 var(--fs-12) var(--font-sans); pointer-events: none; }
 .drive-status { display: flex; align-items: center; gap: var(--s2); flex: none; min-height: var(--control); padding: 0 var(--s3); border-radius: var(--r-pill); font-size: var(--fs-13); font-weight: 600; white-space: nowrap; }
 .drive-status:hover { background: var(--raised); }
@@ -150,6 +152,8 @@ input.volume-bar { --track: linear-gradient(to right, var(--text) var(--progress
   .main-view .sync-banner--error { background: var(--danger-soft); }
   .topbar { gap: var(--s2); margin-bottom: var(--s2); padding-block: calc(var(--s2) + env(safe-area-inset-top, 0px)) var(--s2); background: var(--bg); }
   .topbar__search { flex: 1; }
+  .topbar__ask { justify-content: center; flex: none; width: 44px; margin: 0; padding: 0; background: var(--surface); }
+  .topbar__ask span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .topbar__search input[type="search"] { background: var(--surface); }
   .drive-status { width: 44px; justify-content: center; padding: 0; }
   .drive-status--off { width: auto; padding: 0 var(--s3); background: var(--accent-soft); }

@@ -1,7 +1,7 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { createResultCache } from '../services/exploreCache.js';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowRight, Pause, Play, Search } from 'lucide-react';
+import { ArrowRight, Pause, Play, Search, MessageCircle } from 'lucide-react';
 import { buildContextualTasteProfile, rankContextualSongs } from '../services/contextualRecommendationService.js';
 import { outcomeWeight } from '../services/behaviourLearning.js';
 import { chooseGalaxySpace, labelClusters } from '../services/galaxyService.js';
@@ -40,6 +40,7 @@ export function StudioTopBar({
   onSearchSubmit,
   onOpenStorage,
   onReconnect,
+  onAsk,
 }) {
   const inputRef = useRef(null);
   const compactSearch = useSyncExternalStore(subscribeToCompactSearch, getCompactSearch, () => false);
@@ -76,6 +77,7 @@ export function StudioTopBar({
         />
         {!compactSearch && !searchQuery && <kbd>{shortcutLabel}</kbd>}
       </form>
+      {onAsk && <button type="button" className="topbar__ask" onClick={onAsk} title="Ask for music"><MessageCircle size={20} /><span>Ask</span></button>}
       <button
         type="button"
         className={`drive-status drive-status--${tone}`}

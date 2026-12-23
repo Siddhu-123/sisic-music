@@ -10,3 +10,7 @@ binding = "AUTH_DB"
 database_name = "sisic-auth-vault"
 database_id = "3c61071f-e8d9-44a2-90ea-aafec270d876"
 migrations_dir = "migrations"
+
+# Free: 10,000 neurons a day on the Workers Free plan, then requests fail instead of billing.
+[ai]
+binding = "AI"

@@ -95,6 +95,7 @@ import {
 } from './services/gemmaVectors.js';
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
 import { loadCachedLyricsPack, syncLyricsPackFromDrive } from './services/syncedLyrics.js';
+import { askAssistant, runAction, soundPack } from './services/assistant.js';
 import { loadCachedCovers, syncCoversFromDrive } from './services/covers.js';
 import { loadCachedBestParts, syncBestPartsFromDrive } from './services/bestPart.js';
 import { useAdaptiveDjMode } from './hooks/useAdaptiveDjMode.js';
@@ -126,6 +127,7 @@ const ExploreView = lazyWithRetry(() => import('./components/ExploreView.jsx'), 
 const DeletePlaylistModal = lazyWithRetry(() => import('./components/DeletePlaylistModal.jsx'), 'DeletePlaylistModal');
 const GemmaServicePanel = lazyWithRetry(() => import('./components/GemmaServicePanel.jsx'), 'GemmaServicePanel');
 const QueuePanel = lazyWithRetry(() => import('./components/QueuePanel.jsx'), 'QueuePanel');
+const AskPanel = lazyWithRetry(() => import('./components/AskPanel.jsx'), 'AskPanel');
 const ConstellationView = lazyWithRetry(() => import('./components/views/ConstellationView.jsx'), 'ConstellationView');
 const EqualizerModal = lazyWithRetry(() => import('./components/EqualizerModal.jsx'), 'EqualizerModal');
 const RecommendationsModal = lazyWithRetry(() => import('./components/RecommendationsModal.jsx'), 'RecommendationsModal');
@@ -2672,6 +2674,79 @@ function App() {
   const getLibrarySongList = useEventCallback(() => (trimmedLibraryQuery ? null : filteredLibrarySongs));
   const getDuplicateSongList = useEventCallback(() => (trimmedDuplicatesQuery ? null : filteredDuplicateSongs));
 
+  // Ask: one message in, one action out. The songs always come from this library (services/assistant.js).
+  const [askMessages, setAskMessages] = useState([]);
+  const [askBusy, setAskBusy] = useState(false);
+  const askTopArtists = useMemo(() => {
+    const plays = new Map();
+    for (const song of driveReadySongs) if (song.artist && song.playCount) plays.set(song.artist, (plays.get(song.artist) || 0) + song.playCount);
+    return [...plays].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([artist]) => artist);
+  }, [driveReadySongs]);
+  const askSuggestions = [
+    player.currentSong ? 'Play something like this' : 'Play something calm',
+    askTopArtists[0] ? `Queue 10 songs by ${askTopArtists[0]}` : 'Queue 10 happy songs',
+    'Make a playlist for a late night drive',
+    'Loud, fast songs for the gym',
+  ];
+  const isAskOpen = route.panel === 'ask';
+  useEffect(() => {
+    if (!isAskOpen) return;
+    soundPack.loadCached()
+      .then(() => isAuthenticated && soundPack.syncFromDrive({ driveService, folderId: DRIVE_FOLDER_ID }))
+      .catch(error => console.warn('Sound pack sync failed:', error));
+  }, [isAskOpen, isAuthenticated]);
+  const saveAskPlaylist = async (name, songs) => {
+    const existing = visiblePlaylists.find(playlist => playlist.name.toLowerCase() === name.toLowerCase());
+    const inside = new Set((existing && playlistVisibleSongs.get(existing.playlistKey) || []).map(song => song.songKey));
+    const added = songs.filter(song => !inside.has(song.songKey));
+    const playlist = existing || await createPlaylist(name);
+    for (const song of added) await addSongToPlaylist(await ensureLocalSong(song, ''), playlist.name, 'sisic');
+    const publish = async () => { await persistPlaylistIndex(); broadcastTabMessage('library-updated', { reason: 'playlist-update' }); };
+    await publish();
+    return {
+      name: playlist.name, playlistKey: playlist.playlistKey, created: !existing, added: added.length,
+      undo: async () => {
+        if (existing) for (const song of added) await removeSongFromPlaylist(song.songKey, playlist.playlistKey);
+        else await deletePlaylist(playlist.playlistKey);
+        await publish();
+      },
+    };
+  };
+  const addAskReply = reply => setAskMessages(list => [...list, { id: crypto.randomUUID(), role: 'assistant', ...reply }]);
+  const sendAsk = useEventCallback(async content => {
+    const history = [...askMessages, { id: crypto.randomUUID(), role: 'user', content }];
+    setAskMessages(history);
+    setAskBusy(true);
+    try {
+      const answer = await askAssistant({
+        messages: history.slice(-6).map(({ role, content: said }) => ({ role, content: said })),
+        nowPlaying: player.currentSong ? `${player.currentSong.track} by ${player.currentSong.artist}` : '',
+        playlists: visiblePlaylists.map(playlist => playlist.name),
+        artists: askTopArtists,
+      });
+      const { text, ...result } = await runAction(answer, {
+        songs: driveReadySongs,
+        vectors: gemmaVectors,
+        currentSong: player.currentSong,
+        play: songs => handlePlaySong(songs[0], songs, { sourceType: 'mix', sourceId: 'ask' }),
+        queue: songs => songs.forEach(song => player.addToQueue(song)),
+        control: name => ({ pause: player.pause, resume: player.play, next: () => player.playNext({ reason: 'user-next' }), previous: player.playPrev })[name]?.(),
+        savePlaylist: saveAskPlaylist,
+      });
+      addAskReply({ content: text, action: answer.action.action, ...result });
+    } catch (error) {
+      addAskReply({ content: errorMessage(error) });
+    } finally {
+      setAskBusy(false);
+    }
+  });
+  const undoAsk = useEventCallback(async message => {
+    try {
+      await message.undo();
+      setAskMessages(list => list.map(item => (item.id === message.id ? { ...item, content: 'Undone.', songs: [], undo: null, playlistKey: '' } : item)));
+    } catch (error) { addToast(errorMessage(error)); }
+  });
+
   if (signedOutExplicitly || (!isAuthenticated && !hasAuthorizedSession && allSongs.length === 0)) {
     return <LoginScreen onLogin={login} error={authError} busy={isAuthorizing} setupStatus={setupStatus} />;
   }
@@ -2894,6 +2969,7 @@ function App() {
           }}
           onOpenStorage={() => setShowStoragePanel(true)}
           onReconnect={login}
+          onAsk={() => openPanel('ask')}
         />
         {!isOnline && (
           <div className="sync-banner sync-banner--offline" role="status">
@@ -3412,6 +3488,24 @@ function App() {
             </form>
           </section>
         </div>
+      )}
+
+      {route.panel === 'ask' && (
+        <AsyncBoundary label="Ask" variant="modal" onDismiss={() => closePanel('ask')}>
+          <Suspense fallback={<div className="queue-loading" role="status">Loading…</div>}>
+            <AskPanel
+              messages={askMessages}
+              busy={askBusy}
+              suggestions={askSuggestions}
+              onSend={sendAsk}
+              onPlay={(song, songs) => handlePlaySong(song, songs, { sourceType: 'mix', sourceId: 'ask' })}
+              onQueue={songs => { songs.forEach(song => player.addToQueue(song)); addToast(`Added ${songs.length} songs to queue`); }}
+              onOpenPlaylist={key => { setSelectedPlaylistKey(key); setPlaylistFilterQuery(''); }}
+              onUndo={undoAsk}
+              onClose={() => closePanel('ask')}
+            />
+          </Suspense>
+        </AsyncBoundary>
       )}
 
       {showQueue && (

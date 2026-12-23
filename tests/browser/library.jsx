@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { driveService } from '../../src/services/GoogleDriveService.js';
 import { db, bulkSeedSnapshotToDb, getPlaylistSnapshotForDrive, syncDownloadJobsToDb } from '../../src/db.js';
 import { importGemmaVectors } from '../../src/services/gemmaVectors.js';
+import { soundPack } from '../../src/services/assistant.js';
 import { setCoversPack } from '../../src/services/covers.js';
 import { setLyricsPack } from '../../src/services/syncedLyrics.js';
 import { asSongRecord } from '../../src/songIdentity.js';
@@ -84,6 +85,7 @@ setLyricsPack({ songs: Object.fromEntries(ready.map((song, index) => [song.drive
 }])) });
 
 if (snapshot.covers) setCoversPack({ songs: snapshot.covers });
+if (snapshot.sounds) soundPack.set({ songs: snapshot.sounds });
 
 const signedIn = state !== 'signin';
 Object.assign(driveService, {
