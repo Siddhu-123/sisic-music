@@ -1,8 +1,10 @@
-// Local design fixture: the real library from mac-app/.cache with generated, playable audio.
+// Local design fixture: the real library from mac-app/.cache, playing CC0 test music (./audio), muted.
 // Vite's production entry does not include this file. Nothing is written to Drive.
 //
 // ?state=signin | empty | offline | drive-error | importing   selects a state (default: full library)
 // ?theme=dark|light                                             overrides the saved theme
+// ?sound=1                                                       plays through the speakers
+import './quiet.js';
 import React, { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { driveService } from '../../src/services/GoogleDriveService.js';
@@ -29,24 +31,24 @@ window.fetch = (input, options) => {
 };
 if (state === 'offline') Object.defineProperty(navigator, 'onLine', { get: () => false });
 
-const TRACK_SECONDS = 184;
-function tone(frequency) {
-  const rate = 4000, length = rate * TRACK_SECONDS;
-  const buffer = new ArrayBuffer(44 + length), view = new DataView(buffer);
+const silentTrack = () => {
+  const rate = 4000, length = rate * 184;
+  const view = new DataView(new ArrayBuffer(44 + length));
   const text = (offset, value) => [...value].forEach((char, i) => view.setUint8(offset + i, char.charCodeAt(0)));
   text(0, 'RIFF'); view.setUint32(4, 36 + length, true); text(8, 'WAVE'); text(12, 'fmt ');
   view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
   view.setUint32(24, rate, true); view.setUint32(28, rate, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true);
   text(36, 'data'); view.setUint32(40, length, true);
-  for (let i = 0; i < length; i++) view.setUint8(44 + i, 128 + Math.sin(i / rate * frequency * Math.PI * 2) * 3);
-  return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
-}
-const toneUrls = [];
-const audioUrl = id => {
-  const slot = [...String(id)].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 6;
-  toneUrls[slot] ||= tone(160 + slot * 40);
-  return toneUrls[slot];
+  new Uint8Array(view.buffer, 44).fill(128);
+  return new Blob([view.buffer], { type: 'audio/wav' });
 };
+const tracks = await Promise.all(['sweet-sun', 'street-of-love', 'no-cadillac'].map(async name => {
+  const response = await localFetch(`/tests/browser/audio/${name}.mp3`);
+  const isAudio = response.ok && response.headers.get('content-type')?.startsWith('audio/');
+  const blob = isAudio ? await response.blob() : silentTrack();
+  return { url: URL.createObjectURL(blob), mimeType: blob.type, size: blob.size };
+}));
+const trackFor = id => tracks[[...String(id)].reduce((sum, char) => sum + char.charCodeAt(0), 0) % tracks.length];
 
 const snapshot = state === 'empty' || state === 'signin'
   ? { songs: [], playlists: [], playbackEvents: [] }
@@ -87,8 +89,8 @@ Object.assign(driveService, {
   driveUserState: { user: { permissionId: 'fixture-user', displayName: 'Fixture' }, tokenVersion: '' },
   getCurrentDriveUser: async () => ({ permissionId: 'fixture-user', displayName: 'Fixture' }),
   refreshTokenSilently: async () => signedIn,
-  getAudioStreamUrl: audioUrl,
-  getAudioFileMetadata: async id => ({ id, mimeType: 'audio/wav', size: 44 + 4000 * TRACK_SECONDS }),
+  getAudioStreamUrl: id => trackFor(id).url,
+  getAudioFileMetadata: async id => ({ id, mimeType: trackFor(id).mimeType, size: trackFor(id).size }),
   loadDriveIndexes: async () => {
     if (state === 'drive-error') throw new Error('Google Drive did not answer. Check your connection and try again.');
     return { songs, playlists: await getPlaylistSnapshotForDrive(), jobs, deleted: [], duplicates, playbackEvents: snapshot.playbackEvents };
@@ -102,7 +104,7 @@ for (const name of ['requestSongDownload', 'writePlaylistIndex', 'appendPlayback
   'removeDuplicateSong', 'removeDuplicateSongs', 'removeDeletedSong', 'confirmSongIndexMatch']) {
   driveService[name] = async () => ({ ok: true });
 }
-driveService.findSongFile = async song => (song.driveFileId ? { id: song.driveFileId, mimeType: 'audio/wav' } : null);
+driveService.findSongFile = async song => (song.driveFileId ? { id: song.driveFileId, mimeType: trackFor(song.driveFileId).mimeType } : null);
 window.google = { accounts: { oauth2: { initTokenClient: () => ({}) } } };
 
 if (songs.length && await db.songs.count() < songs.length) {

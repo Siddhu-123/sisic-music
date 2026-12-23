@@ -1,4 +1,5 @@
 // Local browser regression fixture. Vite's production entry does not include this file.
+import './quiet.js';
 import React, { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { driveService } from '../../src/services/GoogleDriveService.js';
