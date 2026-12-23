@@ -165,3 +165,5 @@
   .song-prototype-stage,
   .song-prototype-scrim { transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
+/* The text line clips, so an outline here would be cut off. */
+.tile-face .song-metadata-link:focus-visible { outline: 0; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 2px; }

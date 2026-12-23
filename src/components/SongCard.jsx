@@ -411,7 +411,7 @@ export const SongCard = memo(function SongCard({
     const rect = cardRef.current.getBoundingClientRect();
     const viewportScale = Math.min((window.innerWidth - 16) / 352, (window.innerHeight - 16) / MENU_HEIGHT, 1);
     const cardScale = Math.min(rect.width / 300, rect.height / 336, 1);
-    const scale = window.innerWidth <= 600 ? viewportScale : Math.min(cardScale, viewportScale);
+    const scale = window.innerWidth <= 768 ? viewportScale : Math.min(Math.max(cardScale, .84), viewportScale);
     const stageWidth = 352 * scale;
     const stageHeight = MENU_HEIGHT * scale;
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - stageWidth - 8));

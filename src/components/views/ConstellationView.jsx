@@ -1639,7 +1639,7 @@ export function ConstellationView({
         </span>
 
         <div className="galaxy-top" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
-          <div className="galaxy-title"><h1>Galaxy</h1>{!isCompact && !filterBar && <p title={galaxy.mode === 'audio' ? `Sound data: ${galaxy.audio.model}` : undefined}>{subtitle}</p>}</div>
+          <div className="galaxy-title"><h1>Galaxy</h1>{!isCompact && !filterBar && <p title={galaxy.mode === 'audio' ? `Sound data: ${galaxy.audio.model}` : undefined}>{countLabel(points.length)}</p>}</div>
           {isCompact ? (
             <>
               {filterBar || <button type="button" className="galaxy-btn" aria-haspopup="dialog" onClick={() => setPhoneSheet('regions')}><Layers size={17} /> Regions</button>}

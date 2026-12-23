@@ -1,6 +1,6 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { createResultCache } from '../services/exploreCache.js';
-import React, { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, Pause, Play, Search } from 'lucide-react';
 import { buildContextualTasteProfile, rankContextualSongs } from '../services/contextualRecommendationService.js';
 import { outcomeWeight } from '../services/behaviourLearning.js';
@@ -211,9 +211,23 @@ function SpotlightCard({ song, label, isPlaying, onPlay, onOpen }) {
 
 const tasteTelemetryCache = createResultCache(4);
 
+// Reading a long history takes about a second. It waits a few seconds after the last play is logged,
+// so it never runs at the moment one song hands over to the next.
+const SETTLE_MS = 4000;
+const NO_EVENTS = [];
+function useSettledEvents(events) {
+  const [settled, setSettled] = useState(events);
+  const isFirst = !settled?.length;
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(events), isFirst ? 0 : SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [events, isFirst]);
+  return settled;
+}
+
 export function TasteDeckHud({
   songs = [],
-  playbackEvents = [],
+  playbackEvents: latestEvents = NO_EVENTS,
   gemmaVectors,
   likedSongKeys,
   queue = [],
@@ -226,6 +240,7 @@ export function TasteDeckHud({
   onPlaySong,
   onOpenTasteProfile,
 }) {
+  const playbackEvents = useSettledEvents(latestEvents);
   const telemetry = useMemo(() => {
     const key = [songs, playbackEvents, gemmaVectors, likedSongKeys];
     const cached = tasteTelemetryCache.get(key);

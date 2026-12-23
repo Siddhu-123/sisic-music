@@ -2956,7 +2956,7 @@ function App() {
               />
             )}
 
-            {allSongs.length === 0 && (
+            {allSongs.length === 0 && !isSyncing && (
               <div className="empty-state">
                 <Music2 size={40} />
                 <h3>Your library is empty</h3>

@@ -199,7 +199,7 @@
   .mix-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .mix-card { min-height: 150px; }
   .mix-card__copy { padding: var(--s3); padding-right: 36px; }
-  .mix-card strong { font-size: var(--fs-17); }
+  .mix-card strong { font-size: var(--fs-17); -webkit-line-clamp: 3; }
   .mix-card__play { right: 12px; top: 13px; }
   .track-row:hover { background: transparent; }
 

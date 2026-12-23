@@ -312,8 +312,13 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .sync-banner--offline { padding-right: var(--s4); }
 .view-loading, .queue-loading { padding: var(--s7) var(--s4); text-align: center; color: var(--muted); }
 
+select {
+  padding-right: 36px; appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(-45deg, transparent 50%, currentColor 50%);
+  background-position: right 19px center, right 14px center; background-size: 5px 5px; background-repeat: no-repeat;
+}
 .empty-state { display: grid; justify-items: center; gap: var(--s2); max-width: 420px; margin: clamp(40px, 12vh, 120px) auto; text-align: center; color: var(--muted); }
-.empty-state svg { color: var(--faint); margin-bottom: var(--s2); }
+.empty-state > svg { color: var(--faint); margin-bottom: var(--s2); }
 .empty-state h3 { font-size: var(--fs-20); color: var(--text); }
 .empty-state .panel-action-btn, .empty-state .btn-primary { margin-top: var(--s3); }
 
