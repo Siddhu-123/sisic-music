@@ -331,9 +331,9 @@ test('assertGaplessHandoff accepts silent pre-roll + timely unmute and rejects f
 });
 
 test('fonts use font-display: swap, match used CSS weights, and preload only above-the-fold weights', () => {
-  const css = readFileSync(path.join(ROOT, 'src/obsidian-studio.css'), 'utf8');
+  const css = readFileSync(path.join(ROOT, 'src/theme.css'), 'utf8');
   const faceBlocks = [...css.matchAll(/@font-face\s*\{([^}]+)\}/g)].map(m => m[1]);
-  assert.ok(faceBlocks.length >= 5, 'Expected @font-face declarations in src/obsidian-studio.css');
+  assert.ok(faceBlocks.length >= 5, 'Expected @font-face declarations in src/theme.css');
 
   const declaredWeights = new Set();
   const declaredFiles = new Set();

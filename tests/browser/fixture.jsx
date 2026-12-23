@@ -3,7 +3,6 @@ import React, { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { driveService } from '../../src/services/GoogleDriveService.js';
 import { db, upsertSongToDb, getPlaylistSnapshotForDrive } from '../../src/db.js';
-import '../../src/index.css';
 
 if (!import.meta.env.DEV) throw new Error('The fixture only runs in the development server.');
 (() => {

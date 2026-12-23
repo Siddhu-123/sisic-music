@@ -361,6 +361,7 @@ export function ConstellationView({
   libraryStats = null,
   onPlaySong,
   onAddToQueue,
+  onAddAllToQueue,
   onPlayCluster,
   onGoToArtist,
   onGoToGenre,
@@ -1371,10 +1372,6 @@ export function ConstellationView({
     else playSong(target);
   };
 
-  const handleQueueTopFocus = () => {
-    topGlowingSongs.forEach(song => onAddToQueue?.(song));
-  };
-
   const hoveredCluster = hoveredSong && clusterById.get(hoveredSong.clusterId);
   const hoveredMetric = hoveredSong && tasteOverlay.metricsByKey.get(hoveredSong.songKey);
   const hoveredStatus = hoveredMetric ? STATUS_META[hoveredMetric.status] : null;
@@ -1596,7 +1593,7 @@ export function ConstellationView({
           );
         })}
       </ol>
-      {onAddToQueue && <button type="button" className="panel-action-btn" onClick={handleQueueTopFocus}><ListPlus size={16} /> Queue {topGlowingSongs.length === 1 ? 'it' : `these ${topGlowingSongs.length}`}</button>}
+      {onAddAllToQueue && <button type="button" className="panel-action-btn" onClick={() => { onAddAllToQueue?.(topGlowingSongs); setPhoneSheet(''); }}><ListPlus size={16} /> Queue {topGlowingSongs.length === 1 ? 'it' : `these ${topGlowingSongs.length}`}</button>}
     </section>
   );
 

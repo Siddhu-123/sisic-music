@@ -185,12 +185,10 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
             {repeatMode === 'one' ? 'Repeat one' : repeatMode === 'all' ? 'Repeat all' : 'Repeat'}
           </button>
           <span className="queue-panel__spacer" />
-          <button className="text-btn" onClick={handleClearQueue} disabled={queue.length === 0} aria-label="Clear queue">
-            Clear
-          </button>
+          {queue.length > 0 && <button className="text-btn" onClick={handleClearQueue} aria-label="Clear queue">Clear</button>}
         </div>
 
-      <label className="queue-search search-box"><Search size={16} className="search-box__icon" /><input type="search" aria-label="Filter queue" placeholder="Find in queue" value={query} onChange={e => { setQuery(e.target.value); setLimit(50); }} /></label>
+      {queue.length > 0 && <label className="queue-search search-box"><Search size={16} className="search-box__icon" /><input type="search" aria-label="Filter queue" placeholder="Find in queue" value={query} onChange={e => { setQuery(e.target.value); setLimit(50); }} /></label>}
       {player.currentSong && (
         <div className="queue-section">
           <div className="queue-section__label">Playing</div>
@@ -224,9 +222,9 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
       )}
 
       <div className="queue-section">
-        <div className="queue-section__label">
-          Next {searchableUpcoming.length > 0 && <small>{searchableUpcoming.length.toLocaleString()} songs</small>}
-        </div>
+        {searchableUpcoming.length > 0 && <div className="queue-section__label">
+          Next <small>{searchableUpcoming.length.toLocaleString()} {searchableUpcoming.length === 1 ? 'song' : 'songs'}</small>
+        </div>}
         {upcoming.length === 0 ? (
           <div className="empty-state queue-empty" role="status">
             <h3>{query ? 'No songs match' : 'Nothing queued'}</h3>

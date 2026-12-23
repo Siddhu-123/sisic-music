@@ -10,7 +10,6 @@ import { db, bulkSeedSnapshotToDb, getPlaylistSnapshotForDrive, syncDownloadJobs
 import { importGemmaVectors } from '../../src/services/gemmaVectors.js';
 import { setLyricsPack } from '../../src/services/syncedLyrics.js';
 import { asSongRecord } from '../../src/songIdentity.js';
-import '../../src/index.css';
 
 if (!import.meta.env.DEV) throw new Error('The fixture only runs in the development server.');
 const params = new URLSearchParams(location.search);

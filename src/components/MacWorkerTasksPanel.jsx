@@ -23,7 +23,7 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
 
   return (
     <section className="block" aria-label="Mac worker tasks">
-      <header className="block__head">
+      <header className="block__head block__head--requests">
         <div>
           <h2>Requests</h2>
           <p>
@@ -58,7 +58,7 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
                 <strong>{displayTrackTitle(task.track || job.track) || 'Untitled'}</strong>
                 <span>{task.artist || job.artist || 'Unknown artist'}{job.requester ? `, asked for by ${job.requester.displayName || 'someone else'}` : ''}</span>
                 {job.sourceFileId && <small>From your file{job.sourceFileName ? ` ${job.sourceFileName}` : ''}</small>}
-                {job.lastError && <small className="task-row__error">{job.lastError}</small>}
+                {job.lastError && <small className="task-row__error">{job.lastError.replace(/^yt-dlp\b/i, 'The downloader')}</small>}
                 {readOnly && <small>Only the person who asked can decide this one.</small>}
               </div>
               <span className="task-row__status" data-tone={status.tone}>{status.label}</span>

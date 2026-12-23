@@ -1,5 +1,4 @@
 import { ExternalLink } from 'lucide-react';
-import { SisicMark } from './SisicMark.jsx';
 
 const CONFIG_LABELS = {
   VITE_GOOGLE_CLIENT_ID: 'client ID',
@@ -25,7 +24,6 @@ export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) 
         </svg>
       </div>
       <main className="login-card">
-        <SisicMark size={44} />
         <h1>Your music, on every device you own.</h1>
         <p className="login-sub">Sisic plays the library in your Google Drive. Nothing is stored anywhere else.</p>
         <button type="button" className="btn-primary login-btn" onClick={onLogin} disabled={busy}>

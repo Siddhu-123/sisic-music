@@ -2,7 +2,7 @@ import { displayTrackTitle } from '../services/titleClean.js';
 import { songActions, songLinkProps } from './songActions.js';
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FolderOpen, ListMinus, LoaderCircle } from 'lucide-react';
+import { ArrowDownToLine, Disc3, FolderOpen, ListMinus, LoaderCircle, UserRound } from 'lucide-react';
 import { statusDetails } from './componentUtils.jsx';
 import { TileFaceArtwork } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
@@ -28,6 +28,8 @@ import similarIcon from '../assets/song-tile/sparkles.png';
 import downloadIcon from '../assets/song-tile/download.png';
 import deleteIcon from '../assets/song-tile/delete.png';
 
+// Room for nine actions down the side, so Delete is always on screen without scrolling.
+const MENU_HEIGHT = 520;
 const ROW_SLOTS = ['next', 'play', 'queue', 'playlist', 'like', 'similar'];
 
 function sameStringList(a, b) {
@@ -112,9 +114,8 @@ const ACTION_GLYPHS = {
   like: likeGlyph,
   similar: similarIcon,
   info: infoGlyph,
-  artist: infoGlyph,
-  album: playlistIcon,
 };
+const ACTION_ICONS = { artist: UserRound, album: Disc3 };
 
 let reducedMotionQuery = null;
 let reducedMotionMatches = false;
@@ -231,7 +232,7 @@ function SongCardMenu({
   };
 
   const actionItems = [
-    ...songActions(song, { onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot] })),
+    ...songActions(song, { onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot], Icon: ACTION_ICONS[item.slot] })),
     onRemoveFromPlaylist && {
       label: activePlaylistName ? `Remove from ${activePlaylistName}` : 'Remove from playlist',
       Icon: ListMinus,
@@ -240,7 +241,7 @@ function SongCardMenu({
       slot: 'playlist-remove',
     },
     onPrepare && { label: song.driveFileId ? 'Ready to stream' : 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
-    song.driveFileId && !song.isDeleted && { label: offlineUi.actionLabel, title: offlineUi.failed && offlineUi.badgeTitle ? offlineUi.badgeTitle : offlineUi.actionLabel, glyph: downloadIcon, action: onToggleOffline, disabled: offlineUi.busy, busy: offlineUi.busy, danger: offlineUi.failed, slot: 'offline' },
+    song.driveFileId && !song.isDeleted && { label: offlineUi.actionLabel, title: offlineUi.failed && offlineUi.badgeTitle ? offlineUi.badgeTitle : offlineUi.actionLabel, Icon: ArrowDownToLine, action: onToggleOffline, disabled: offlineUi.busy, busy: offlineUi.busy, danger: offlineUi.failed, slot: 'offline' },
     onMarkDuplicate && !onRestoreDuplicate && { label: 'Duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
     onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
     onReview && { label: 'Review', glyph: reviewIcon, action: onReview, slot: 'review' },
@@ -277,7 +278,7 @@ function SongCardMenu({
         </div>
         <div className="song-prototype-actions" inert={!menuOpen}>
           <div className="song-prototype-actions__row">{actionItems.filter(item => ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
-          <div className="song-prototype-actions__column" style={{ maxHeight: 'calc(100% - 52px)', width: 290, overflowY: 'auto', overflowX: 'hidden', pointerEvents: 'auto' }}>{actionItems.filter(item => !ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
+          <div className="song-prototype-actions__column">{actionItems.filter(item => !ROW_SLOTS.includes(item.slot)).map(renderAction)}</div>
         </div>
       </div>
       <button className="song-prototype-scrim" aria-label="Close actions" onClick={closeMenu} tabIndex={-1} />
@@ -408,11 +409,11 @@ export const SongCard = memo(function SongCard({
   const updateMenuPosition = useCallback(() => {
     if (!cardRef.current) return;
     const rect = cardRef.current.getBoundingClientRect();
-    const viewportScale = Math.min((window.innerWidth - 16) / 352, (window.innerHeight - 16) / 416, 1);
+    const viewportScale = Math.min((window.innerWidth - 16) / 352, (window.innerHeight - 16) / MENU_HEIGHT, 1);
     const cardScale = Math.min(rect.width / 300, rect.height / 336, 1);
     const scale = window.innerWidth <= 600 ? viewportScale : Math.min(cardScale, viewportScale);
     const stageWidth = 352 * scale;
-    const stageHeight = 416 * scale;
+    const stageHeight = MENU_HEIGHT * scale;
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - stageWidth - 8));
     const top = Math.max(8, Math.min(rect.top - 52 * scale, window.innerHeight - stageHeight - 8));
     setMenuPosition({ left, top, scale });

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
-import { SlidersHorizontal, Timer } from 'lucide-react';
+import { Settings, Timer } from 'lucide-react';
 import { REVERB_PRESETS } from '../services/reverbMath.js';
 
 export function PlaybackSettings({ player }) {
@@ -20,7 +20,7 @@ export function PlaybackSettings({ player }) {
     ref.current.querySelector('summary')?.focus();
   }}>
     <summary className={`icon-btn ${timer ? 'icon-btn--active' : ''}`} aria-label="Playback settings" title="Playback settings">
-      {timer ? <Timer size={17} /> : <SlidersHorizontal size={17} />}
+      {timer ? <Timer size={17} /> : <Settings size={18} />}
     </summary>
     <div className="playback-settings__panel">
       <h3>Playback</h3>

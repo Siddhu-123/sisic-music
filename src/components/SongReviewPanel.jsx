@@ -239,10 +239,12 @@ export function SongReviewPanel({
         )}
 
         <div className="song-review-panel__actions">
-          <button className="panel-action-btn" onClick={() => onApprove(song)} disabled={busy}>
-            <ThumbsUp size={16} />
-            <span>The current file is right</span>
-          </button>
+          {song.driveFileId && (
+            <button className="panel-action-btn" onClick={() => onApprove(song)} disabled={busy}>
+              <ThumbsUp size={16} />
+              <span>The current file is right</span>
+            </button>
+          )}
           <button className="panel-action-btn" onClick={() => onRetryStudio(song)} disabled={busy}>
             <RefreshCw size={16} />
             <span>{busy ? 'Sending…' : 'Search again'}</span>

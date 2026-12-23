@@ -1494,7 +1494,7 @@ function App() {
       } else if (result.blocked) {
         addToast(`"${song.track}" is blocked by deleted history.`);
       } else if (result.queued) {
-        addToast(`Queued "${song.track}" for the Mac worker`);
+        addToast(`Requested "${displayTrackTitle(song.track)}"`);
       } else {
         addToast(`"${song.track}" is already ${result.job?.status || 'queued'}`);
       }
@@ -2624,7 +2624,7 @@ function App() {
 
   const cardPlay = useEventCallback(handlePlaySong);
   const cardPrepare = useEventCallback(handlePrepare);
-  const cardQueue = useEventCallback(selected => { player.addToQueue(selected); addToast(`Added "${selected.track}" to queue`); });
+  const cardQueue = useEventCallback(selected => { player.addToQueue(selected); addToast(`Added "${displayTrackTitle(selected.track)}" to queue`); });
   const cardNext = useEventCallback(selected => { player.enqueueNext(selected); addToast(`Playing "${selected.track}" next`); });
   const cardPlaylist = useEventCallback(openPlaylistPicker);
   const cardRemoveFromPlaylist = useEventCallback(handleRemoveFromActivePlaylist);
@@ -2869,18 +2869,13 @@ function App() {
       )}
 
       <main className={`main-view ${view === VIEWS.CONSTELLATION ? 'main-view--constellation' : ''}`} onDragOver={event => event.preventDefault()} onDrop={handleDrop}>
-        {!isOnline && (
-          <div className="sync-banner sync-banner--offline" role="status">
-            <span>You are offline. Songs saved on this device still play.</span>
-          </div>
-        )}
         <StudioTopBar
           isAuthenticated={isAuthenticated}
           isSyncing={isSyncing}
           hasLocalData={allSongs.length > 0}
           readyCount={libraryStats.ready}
           searchQuery={searchQuery}
-          placeholder={view === VIEWS.EXPLORE ? 'Search inside Explore' : 'Search songs, artists, albums'}
+          placeholder={view === VIEWS.EXPLORE ? 'Search inside Explore' : 'Songs, artists, albums'}
           onSearchChange={value => {
             const searchesInPlace = view === VIEWS.EXPLORE || (view === VIEWS.LIBRARY && !selectedPlaylistKey && !route.filter);
             if (value.trim() && !searchesInPlace) navigate('/ready', { params: new URLSearchParams({ q: value }), replace: true });
@@ -2893,6 +2888,11 @@ function App() {
           onOpenStorage={() => setShowStoragePanel(true)}
           onReconnect={login}
         />
+        {!isOnline && (
+          <div className="sync-banner sync-banner--offline" role="status">
+            <span>You are offline. Songs saved on this device still play.</span>
+          </div>
+        )}
         {(isSyncing || (bannerError && (localDbError || driveLoadError || actionError || player.error || isTestSession || (!isUiPreview && !String(authError || '').startsWith('Drive connection paused'))))) && (
           <SyncBanner
             isSyncing={isSyncing}
@@ -3162,7 +3162,7 @@ function App() {
               <div className="page-head__tools">
                 <div className="search-box">
                   <Search size={18} className="search-box__icon" />
-                  <input type="search" placeholder="Find a duplicate" aria-label="Filter duplicate songs" value={duplicatesFilterQuery} onChange={event => setDuplicatesFilterQuery(event.target.value)} autoComplete="off" />
+                  <input type="search" placeholder="Find" aria-label="Filter duplicate songs" value={duplicatesFilterQuery} onChange={event => setDuplicatesFilterQuery(event.target.value)} autoComplete="off" />
                 </div>
                 {removableDuplicateSongs.length > 0 && filteredDuplicateSongs.length > 0 && (
                   <button
@@ -3209,7 +3209,8 @@ function App() {
                 isQueueOpen={showQueue}
                 onPlaySong={(song) => handlePlaySong(song, driveReadySongs)}
                 onPlayCluster={(clusterSongs) => clusterSongs.length && handlePlaySong(clusterSongs[0], clusterSongs)}
-                onAddToQueue={(song) => { player.addToQueue(song); addToast(`Added "${song.track}" to queue`); }}
+                onAddToQueue={(song) => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
+                onAddAllToQueue={list => { list.forEach(song => player.addToQueue(song)); addToast(`Added ${list.length} ${list.length === 1 ? 'song' : 'songs'} to queue`); }}
               />
             </Suspense>
           </AsyncBoundary>
@@ -3420,7 +3421,7 @@ function App() {
           onClose={() => setSongInfo(null)}
           onPlay={song => handlePlaySong(song, [song])}
           onPlayNext={song => { player.enqueueNext(song); addToast(`Playing "${song.track}" next`); }}
-          onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${song.track}" to queue`); }}
+          onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
           onAddToPlaylist={openPlaylistPicker}
           onReview={song => { setReviewSong(allSongsByKey.get(song.songKey) || song); }}
           onDelete={songInfo.driveFileId && !songInfo.isDeleted && !deletedSongKeySet.has(songInfo.songKey) ? handleDeleteReadySong : undefined}
@@ -3466,7 +3467,7 @@ function App() {
         onReview={song => setReviewSong(allSongsByKey.get(song.songKey) || song)}
         onPrepare={handlePrepare}
         onPlayNext={song => { player.enqueueNext(song); addToast(`Playing "${song.track}" next`); }}
-        onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${song.track}" to queue`); }}
+        onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
         onOpenEqualizer={() => setIsEqOpen(true)}
         onMoreLikeThis={song => setRecommendationTarget(song)}
         onSearchLibrary={query => {
@@ -3506,7 +3507,7 @@ function App() {
               librarySongs={exploreLibrarySongs}
               onRecommendationShown={handleRecommendationShown}
               onPlaySong={song => handlePlaySong(song, [song], { sourceType: 'mix', sourceId: getSongKey(recommendationTarget) })}
-              onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${song.track}" to queue`); }}
+              onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
             />
           </Suspense>
         </AsyncBoundary>

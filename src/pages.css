@@ -148,7 +148,7 @@
 
 /* --- Sign-in ------------------------------------------------------------------------------- */
 .login-screen { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; height: 100dvh; overflow: hidden auto; }
-.login-record { position: fixed; top: 50%; right: 50%; width: min(118vh, 74vw); transform: translate(4%, -50%); }
+.login-record { position: fixed; top: 50%; right: 50%; width: min(118vh, 74vw); transform: translate(-1%, -50%); }
 .login-record svg { display: block; animation: spin 24s linear infinite; }
 .login-card { grid-column: 2; display: grid; justify-items: start; gap: var(--s4); max-width: 520px; padding: var(--s6) var(--page-x) var(--s6) var(--s7); }
 .login-card h1 { font-size: clamp(2.25rem, 4vw, 3.25rem); font-weight: 900; line-height: 1.02; letter-spacing: -.04em; }
@@ -171,6 +171,10 @@
 @media (max-width: 768px) {
   .page-head { margin: var(--s1) 0 var(--s4); }
   .page-head h1 { font-size: 1.75rem; }
+  .explore-view > .page-head { align-items: center; }
+  .block__head--requests { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: var(--s2) var(--s4); }
+  .block__head--requests > div:first-child { display: contents; }
+  .block__head--requests p { grid-column: 1 / -1; order: 1; margin: 0; }
   .page-head__tools { width: 100%; }
   .page-head__tools .search-box { flex: 1; width: auto; }
   .main-view .search-box input[type="search"], .taste-card, .flow-row button, .segmented { background: var(--surface); }
@@ -209,6 +213,7 @@
   .task-row__actions { grid-column: 2; grid-row: auto; justify-content: flex-start; }
   .task-row__actions:empty { display: none; }
 
+  .import-status-row { grid-template-columns: 1fr; gap: 6px; }
   .login-screen { display: block; }
   .login-record { position: relative; top: auto; right: auto; width: 100%; height: 34dvh; transform: none; }
   .login-record svg { position: absolute; bottom: 0; left: 50%; width: 128vw; margin-left: -64vw; }

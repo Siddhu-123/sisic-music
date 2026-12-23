@@ -262,10 +262,10 @@ export function buildExploreMixes(songs = [], {
   const suggestions = ranked.filter(song => (Number(song.playCount) || 0) === 0 || !isStreamableSong(song));
 
   const mixes = [
-    { id: 'your-taste', title: 'Your taste', subtitle: 'Your strongest local matches', songs: ranked.slice(0, 12) },
+    { id: 'your-taste', title: 'Your taste', subtitle: 'Closest to what you play', songs: ranked.slice(0, 12) },
     topMood ? { id: `mood-${normalizeText(topMood)}`, title: `${topMood} mode`, subtitle: 'Built from the way you listen', songs: moodSongs.slice(0, 12) } : null,
     topGenre ? { id: `genre-${normalizeText(topGenre)}`, title: `${topGenre} shelf`, subtitle: 'A focused library mix', songs: genreSongs.slice(0, 12) } : null,
-    notReady.length ? { id: 'not-ready', title: 'Not ready yet', subtitle: 'Queue the Mac worker to prepare these songs', songs: notReady.slice(0, 12) } : null,
+    notReady.length ? { id: 'not-ready', title: 'Not ready yet', subtitle: 'Request these and your Mac will fetch them', songs: notReady.slice(0, 12) } : null,
   ].filter(mix => mix?.songs?.length);
 
   if (gemmaVectors instanceof Map && gemmaVectors.size) {

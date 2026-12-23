@@ -3,7 +3,6 @@ import React, { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { PlaybackController } from '../../src/services/PlaybackController.js';
 import { VinylAudioEngine } from '../../src/services/VinylAudioEngine.js';
-import '../../src/index.css';
 
 if (!import.meta.env.DEV) throw new Error('The fixture only runs in the development server.');
 
