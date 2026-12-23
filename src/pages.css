@@ -95,6 +95,9 @@
 .filters__group > div { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .explore-chip small { font-weight: 500; opacity: .75; font-variant-numeric: tabular-nums; }
 .filters__active { display: flex; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s4); }
+.chart-shelf__countries { display: flex; gap: var(--s2); margin-bottom: var(--s4); }
+.youtube-search { margin: var(--s5) auto 0; }
+.youtube-note { padding: var(--s5) 0; color: var(--muted); }
 .flow-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; margin-bottom: var(--s7); }
 .flow-row button { display: flex; align-items: center; gap: var(--s4); min-height: 76px; padding: var(--s3) 20px; border-radius: var(--r-md); background: var(--raised); text-align: left; }
 .flow-row button:hover:not(:disabled) { background: var(--raised-hover); }

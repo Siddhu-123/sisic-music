@@ -95,6 +95,7 @@ import {
 } from './services/gemmaVectors.js';
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
 import { loadCachedLyricsPack, syncLyricsPackFromDrive } from './services/syncedLyrics.js';
+import { readYouTubeLink } from './services/discover.js';
 import { askAssistant, runAction, soundPack } from './services/assistant.js';
 import { loadCachedCovers, syncCoversFromDrive } from './services/covers.js';
 import { loadCachedBestParts, syncBestPartsFromDrive } from './services/bestPart.js';
@@ -127,6 +128,7 @@ const ExploreView = lazyWithRetry(() => import('./components/ExploreView.jsx'), 
 const DeletePlaylistModal = lazyWithRetry(() => import('./components/DeletePlaylistModal.jsx'), 'DeletePlaylistModal');
 const GemmaServicePanel = lazyWithRetry(() => import('./components/GemmaServicePanel.jsx'), 'GemmaServicePanel');
 const QueuePanel = lazyWithRetry(() => import('./components/QueuePanel.jsx'), 'QueuePanel');
+const YouTubeResults = lazyWithRetry(() => import('./components/DiscoverShelves.jsx'), 'YouTubeResults');
 const AskPanel = lazyWithRetry(() => import('./components/AskPanel.jsx'), 'AskPanel');
 const ConstellationView = lazyWithRetry(() => import('./components/views/ConstellationView.jsx'), 'ConstellationView');
 const EqualizerModal = lazyWithRetry(() => import('./components/EqualizerModal.jsx'), 'EqualizerModal');
@@ -1439,7 +1441,7 @@ function App() {
         job: discarded?.job || null,
       };
     }
-    const result = await driveService.requestSongDownload(song, DRIVE_FOLDER_ID, '', {
+    const result = await driveService.requestSongDownload(song, DRIVE_FOLDER_ID, song.videoUrl || '', {
       ...options,
       allowLongDownload: Boolean(decision.allowLongDownload),
       durationSeconds: decision.durationSeconds || options.durationSeconds || null,
@@ -2712,8 +2714,17 @@ function App() {
       },
     };
   };
+  const isDeletedSong = useCallback(song => deletedSongKeySet.has(song.songKey), [deletedSongKeySet]);
+  const saveYouTubePlaylist = async (name, songs) => {
+    try {
+      const saved = await saveAskPlaylist(name, songs);
+      setSelectedPlaylistKey(saved.playlistKey);
+      addToast(saved.added ? `Saved “${saved.name}”` : `Already in “${saved.name}”`);
+    } catch (error) { addToast(errorMessage(error)); }
+  };
   const addAskReply = reply => setAskMessages(list => [...list, { id: crypto.randomUUID(), role: 'assistant', ...reply }]);
   const sendAsk = useEventCallback(async content => {
+    if (readYouTubeLink(content)) { navigate('/ready', { params: new URLSearchParams({ q: content }) }); return; }
     const history = [...askMessages, { id: crypto.randomUUID(), role: 'user', content }];
     setAskMessages(history);
     setAskBusy(true);
@@ -3110,6 +3121,9 @@ function App() {
                 renderSong={renderSongCard}
                 onRecommendationShown={handleRecommendationShown}
                 onPlayMix={(songs, options) => songs.length && handlePlaySong(songs[0], songs, options)}
+                topArtists={askTopArtists}
+                isHiddenSong={isDeletedSong}
+                onSavePlaylist={saveYouTubePlaylist}
               />
             </Suspense>
           </AsyncBoundary>
@@ -3120,6 +3134,10 @@ function App() {
           const showsRequests = !selectedPlaylist && Boolean(route.filter || trimmedLibraryQuery);
           const readyMatches = showsRequests ? filteredLibrarySongs.filter(song => Boolean(song.driveFileId)).length : 0;
           const catalogueMatches = showsRequests ? filteredLibrarySongs.length - readyMatches : 0;
+          const isYouTubeLink = !selectedPlaylist && !route.filter && Boolean(readYouTubeLink(trimmedLibraryQuery));
+          const youTubeResults = trimmedLibraryQuery && !selectedPlaylist && !route.filter && (
+            <Suspense fallback={null}><YouTubeResults query={trimmedLibraryQuery} library={driveReadySongs} renderSong={renderSongCard} onSavePlaylist={saveYouTubePlaylist} /></Suspense>
+          );
           const filterLabel = route.filter
             ? (route.filter.type === 'album' ? albumFilterLabel(route.filter) : route.filter.name)
             : '';
@@ -3135,9 +3153,9 @@ function App() {
                       ? filterLabel
                       : isMissingPlaylist
                         ? 'Playlist not found'
-                        : (selectedPlaylist?.name || (trimmedLibraryQuery ? `Results for “${trimmedLibraryQuery}”` : 'Library'))}
+                        : (selectedPlaylist?.name || (isYouTubeLink ? 'From YouTube' : trimmedLibraryQuery ? `Results for “${trimmedLibraryQuery}”` : 'Library'))}
                   </h1>
-                  {!isMissingPlaylist && filteredLibrarySongs.length > 0 && !libraryTab && (
+                  {!isMissingPlaylist && !isYouTubeLink && filteredLibrarySongs.length > 0 && !libraryTab && (
                     <p>
                       {!selectedPlaylist && !route.filter && !trimmedLibraryQuery
                         ? `${libraryStats.ready.toLocaleString()} ${libraryStats.ready === 1 ? 'song' : 'songs'} ready to play`
@@ -3167,7 +3185,7 @@ function App() {
                         <Trash2 size={18} />
                       </button>
                     )}
-                    {!libraryTab && filteredLibrarySongs.length > 0 && (
+                    {!libraryTab && !isYouTubeLink && filteredLibrarySongs.length > 0 && (
                       <button type="button" className="btn-primary" onClick={() => handlePlaySong(filteredLibrarySongs[0], filteredLibrarySongs)} aria-label="Play all">
                         <Play size={16} fill="currentColor" /> <span>Play all</span>
                       </button>
@@ -3176,7 +3194,7 @@ function App() {
                 )}
               </header>
 
-              {!selectedPlaylist && !route.filter && !isMissingPlaylist && libraryTabs}
+              {!selectedPlaylist && !route.filter && !isMissingPlaylist && !isYouTubeLink && libraryTabs}
 
               {libraryTab ? (
                 <>
@@ -3204,6 +3222,8 @@ function App() {
                     Open library
                   </button>
                 </div>
+              ) : isYouTubeLink ? (
+                youTubeResults
               ) : filteredLibrarySongs.length === 0 ? (
                 <div className="empty-state">
                   <Music2 size={40} />
@@ -3223,6 +3243,7 @@ function App() {
                           ? 'Hold a song tile and choose Add to playlist.'
                           : 'Songs appear here once they are in your Drive.')}
                   </p>
+                  {youTubeResults}
                 </div>
               ) : (
                 <>
@@ -3230,6 +3251,7 @@ function App() {
                     songs={filteredLibrarySongs}
                     renderSong={song => renderSongCard(song, null, { isSearch: Boolean(trimmedLibraryQuery), getSongList: getLibrarySongList })}
                   />
+                  {youTubeResults}
                 </>
               )}
             </>

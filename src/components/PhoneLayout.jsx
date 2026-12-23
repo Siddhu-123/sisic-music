@@ -28,7 +28,7 @@ const SHELF_CARD_MIN = 172;
  * A titled shelf of cards that never scrolls sideways: wide screens show one full row of whole
  * cards, phones the first `phoneLimit` in two columns, and "Show all" opens the rest in place.
  */
-export function CompactShelf({ title, subtitle, action, items, renderItem, phoneLimit = 4, minCard = SHELF_CARD_MIN, className = 'shelf-grid' }) {
+export function CompactShelf({ title, subtitle, action, items, renderItem, phoneLimit = 4, minCard = SHELF_CARD_MIN, className = 'shelf-grid', expandable = true, children }) {
   const compact = useCompactLayout();
   const [expanded, setExpanded] = useState(false);
   const [columns, setColumns] = useState(5);
@@ -44,7 +44,7 @@ export function CompactShelf({ title, subtitle, action, items, renderItem, phone
     return () => observer.disconnect();
   }, [minCard]);
   const limit = compact ? phoneLimit : columns;
-  const canExpand = items.length > limit;
+  const canExpand = expandable && items.length > limit;
   const shown = canExpand && !expanded ? items.slice(0, limit) : items;
   return (
     <section className="shelf">
@@ -59,6 +59,7 @@ export function CompactShelf({ title, subtitle, action, items, renderItem, phone
           </button>
         ))}
       </header>
+      {children}
       <div ref={gridRef} className={className} style={compact ? undefined : { '--shelf-columns': columns }}>{shown.map(renderItem)}</div>
     </section>
   );

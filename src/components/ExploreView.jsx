@@ -11,6 +11,8 @@ import {
   pageExploreSongs,
   rankedExploreSearch,
 } from '../services/exploreService.js';
+import { DiscoverShelves, YouTubeResults } from './DiscoverShelves.jsx';
+import { readYouTubeLink } from '../services/discover.js';
 import { buildLongMix } from '../services/mixEngine.js';
 import { startRadio } from '../services/infiniteRadio.js';
 import { computeDevilMix } from '../services/devilMixClient.js';
@@ -44,6 +46,9 @@ export function ExploreView({
   renderSong,
   onRecommendationShown,
   onPlayMix,
+  topArtists = EMPTY_LIST,
+  isHiddenSong,
+  onSavePlaylist,
 }) {
   const [genre, setGenre] = useState('');
   const [mood, setMood] = useState('');
@@ -227,6 +232,8 @@ export function ExploreView({
           </header>
           <div className="songs-grid">{activeMix.songs.map(song => renderSong(song, activeMix.songs, { sourceType: 'mix', sourceId: activeMix.id }))}</div>
         </section>
+      ) : readYouTubeLink(query) ? (
+        <YouTubeResults query={query} library={librarySongs} renderSong={renderSong} onSavePlaylist={onSavePlaylist} />
       ) : isFiltering ? (
         resultPage.items.length ? (
           <section className="shelf">
@@ -237,9 +244,10 @@ export function ExploreView({
                 Show more ({(resultPage.total - resultPage.shown).toLocaleString()} left)
               </button>
             )}
+            {query.trim() && <YouTubeResults query={query.trim()} library={librarySongs} renderSong={renderSong} onSavePlaylist={onSavePlaylist} />}
           </section>
         ) : (
-          <div className="empty-state"><Music2 size={40} /><h3>No matches</h3><p>Take off a genre or mood, or search for something else.</p></div>
+          <div className="empty-state"><Music2 size={40} /><h3>No matches</h3><p>Take off a genre or mood, or search for something else.</p>{query.trim() && <YouTubeResults query={query.trim()} library={librarySongs} renderSong={renderSong} onSavePlaylist={onSavePlaylist} />}</div>
         )
       ) : (
         <>
@@ -276,6 +284,7 @@ export function ExploreView({
                 const suggestions = taste.suggestions.slice(0, 8);
                 return <CompactShelf title="Suggested for you" items={suggestions} renderItem={song => renderSong(song, suggestions, { sourceType: 'mix', sourceId: 'suggested-for-you' })} />;
               })()}
+              <DiscoverShelves topArtists={topArtists} library={librarySongs} renderSong={renderSong} isHidden={isHiddenSong} />
               {genreShelves.map(shelf => (
                 <CompactShelf
                   key={shelf.label}

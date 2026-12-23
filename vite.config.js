@@ -13,6 +13,19 @@ function sisicDevCachePlugin() {
   return {
     name: 'sisic-dev-cache',
     configureServer(server) {
+      // The test page has no login or Cloudflare: answer /api/discover from the same source code the live site runs.
+      server.middlewares.use('/api/discover', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        try {
+          if (!isAllowedDevCacheRequest(req.headers)) throw new Error('forbidden');
+          const { discover } = await import('./functions/api/discover/_sources.js');
+          const url = new URL(req.url, 'http://localhost');
+          res.end(JSON.stringify(await discover(url.pathname.slice(1), url.searchParams)));
+        } catch (error) {
+          res.statusCode = 502;
+          res.end(JSON.stringify({ error: error.message }));
+        }
+      });
       server.middlewares.use('/@sisic-dev-cache/snapshot', (req, res) => {
         if (!isAllowedDevCacheRequest(req.headers)) {
           res.statusCode = 403;

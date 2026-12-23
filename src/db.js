@@ -270,6 +270,7 @@ function normalizeSongInput(input = {}) {
     releaseDate: song.releaseDate || '',
     dateCreated: song.dateCreated || '',
     coverArtUrl: song.coverArtUrl || '',
+    ...(song.videoUrl ? { videoUrl: song.videoUrl } : {}), // the exact YouTube video he picked, for its download request
     metadataStatus: song.metadataStatus || '',
     metadataSource: song.metadataSource || '',
     driveFileId: song.driveFileId || null,

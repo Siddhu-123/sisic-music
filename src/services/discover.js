@@ -1,0 +1,68 @@
+import { getSongKey, normalizeText } from '../songIdentity.js';
+
+export const CHART_COUNTRIES = [['in', 'India'], ['au', 'Australia'], ['us', 'USA'], ['gb', 'UK']];
+
+/** Reads a pasted YouTube or YouTube Music link: { type: 'playlist' | 'video', id }, or null for anything else. */
+export function readYouTubeLink(text) {
+  let url;
+  try { url = new URL(/^https?:\/\//i.test(String(text).trim()) ? String(text).trim() : `https://${String(text).trim()}`); } catch { return null; }
+  const host = url.hostname.toLowerCase().replace(/^(?:www|m|music)\./, '');
+  if (host !== 'youtube.com' && host !== 'youtu.be') return null;
+  const list = url.searchParams.get('list');
+  // "RD…" lists are endless mixes made for one viewer; only the song itself can be read.
+  if (list && !list.startsWith('RD')) return { type: 'playlist', id: list };
+  const id = host === 'youtu.be' ? url.pathname.slice(1) : url.searchParams.get('v') || url.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)/)?.[1];
+  return /^[\w-]{11}$/.test(id || '') ? { type: 'video', id } : null;
+}
+
+const asked = new Map();
+
+/** One question per list while the app is open; a failed one is asked again next time. */
+export function fetchDiscover(what, params = {}) {
+  const url = `/api/discover/${what}?${new URLSearchParams(params)}`;
+  if (!asked.has(url)) asked.set(url, load(url).catch(error => { asked.delete(url); throw error; }));
+  return asked.get(url);
+}
+
+async function load(url) {
+  const response = await fetch(url, { credentials: 'same-origin' });
+  if (!response.ok) throw new Error('This list could not be loaded.');
+  const result = await response.json();
+  return { ...result, songs: (result.songs || []).map(toSong) };
+}
+
+export function toSong({ track, artist, album, cover, seconds, releaseDate, videoId }) {
+  return {
+    songKey: getSongKey(artist, track), track, artist, album: album || '', coverArtUrl: cover || '', releaseDate: releaseDate || '',
+    ...(seconds ? { durationSeconds: seconds } : {}),
+    ...(videoId ? { videoUrl: `https://www.youtube.com/watch?v=${videoId}` } : {}),
+  };
+}
+
+// "Hukum" and "Hukum - Telugu", a remix or a live take are different songs, so those words stay part of the title.
+const VERSION = /\b(?:tamil|telugu|hindi|kannada|malayalam|punjabi|remix|lo-?fi|live|acoustic|unplugged|slowed|reverb|instrumental|karaoke|reprise|female|male|cover)\b/gi;
+const titleKey = song => {
+  const title = String(song.track || '');
+  const name = normalizeText(title.replace(/\s*[([].*$/, '').replace(/\s+[-–—]\s+.*$/, ''));
+  const versions = (title.slice(title.search(/[([]|\s[-–—]\s/) >>> 0).match(VERSION) || []).map(word => word.toLowerCase()).sort();
+  return name && [name, ...versions].join('|');
+};
+const people = song => new Set(normalizeText(song.artist).split(' ').filter(word => word.length > 2));
+const film = song => normalizeText(String(song.track || '').match(/\bfrom\s+["“]?([^"”)\]]+)/i)?.[1] || String(song.album || '').replace(/\s*[([].*$/, ''));
+
+/** Swaps in the library's own copy of a song when it has one, so it plays at once instead of being requested again. */
+export function matchLibrary(songs, library) {
+  const byTitle = new Map();
+  for (const song of library) {
+    const key = titleKey(song);
+    if (!key) continue;
+    if (!byTitle.has(key)) byTitle.set(key, []);
+    byTitle.get(key).push(song);
+  }
+  return songs.map(song => {
+    const names = people(song);
+    const from = film(song);
+    const same = (byTitle.get(titleKey(song)) || []).filter(own => own.songKey === song.songKey || [...people(own)].some(name => names.has(name)) || (from && film(own) === from));
+    return same.find(own => own.driveFileId) || same[0] || song;
+  });
+}
