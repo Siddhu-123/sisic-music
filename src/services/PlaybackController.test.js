@@ -17,7 +17,7 @@ class FakeAudio {
   }
   addEventListener(type, cb) { const listeners = this.listeners.get(type) || []; listeners.push(cb); this.listeners.set(type, listeners); }
   emit(type, detail = {}) { for (const cb of this.listeners.get(type) || []) cb({ type, ...detail }); }
-  async loadUrl(url) { this.src = url; this.duration = 100; this.currentTime = 0; this.emit('durationchange'); }
+  async loadUrl(url, { autoplay = false } = {}) { this.src = url; this.duration = 100; this.currentTime = 0; this.emit('durationchange'); if (autoplay) await this.play(); }
   getAttribute() { return this.src; }
   async play() { if (this.playGate) await this.playGate.promise; this.paused = false; this.emit('play'); }
   pause() { this.paused = true; this.emit('pause'); }
@@ -1356,6 +1356,92 @@ test('locked/backgrounded playback reuses the unlocked primary deck instead of p
   assert.equal(c.state.isPlaying, true);
   assert.equal(c.audio.src, 'b');
   assert.equal(c.state.error, '');
+});
+
+function hiddenPage(t, hidden = true) {
+  const previousDocument = globalThis.document;
+  globalThis.document = { hidden };
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+}
+function endSong(audio) {
+  audio.currentTime = 100;
+  audio.paused = true;
+  audio.emit('ended');
+}
+
+test('a locked phone starts the next song in the same tick the last one ends', async t => {
+  hiddenPage(t, false);
+  const lookup = deferred();
+  const { c } = fixture(t, { resolveSong: song => (song.songKey === 'a' ? song : lookup.promise) });
+  c.setQueueAndPlay([songs[0], songs[1]]);
+  await settle();
+  globalThis.document.hidden = true;
+  const primary = c.audio;
+  let cleared = 0;
+  const clear = primary.clear.bind(primary);
+  primary.clear = () => { cleared += 1; clear(); };
+
+  endSong(primary);
+  assert.equal(cleared, 0);
+  assert.equal(primary.src, 'b');
+  assert.equal(primary.paused, false);
+
+  await settle();
+  assert.equal(c.audio, primary);
+  assert.equal(c.state.currentSongKey, 'b');
+  assert.equal(c.state.isPlaying, true);
+  assert.equal(c.loading, false);
+});
+
+test('a locked phone keeps advancing song after song without a standby deck', async t => {
+  hiddenPage(t);
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs);
+  await settle();
+  assert.equal(c.standby ?? null, null);
+  for (const key of ['b', 'c', 'd']) {
+    endSong(c.audio);
+    assert.equal(c.audio.src, key);
+    assert.equal(c.audio.paused, false);
+    await settle();
+    assert.equal(c.state.currentSongKey, key);
+    assert.equal(c.state.isPlaying, true);
+  }
+});
+
+test('a stalled standby download does not hold back the next song on a locked phone', async t => {
+  hiddenPage(t, false);
+  const decks = [];
+  const { c } = fixture(t, { createAudio: () => {
+    const deck = new FakeAudio();
+    if (decks.push(deck) > 1) deck.loadUrl = () => new Promise(() => {});
+    return deck;
+  } });
+  c.setQueueAndPlay([songs[0], songs[1]]);
+  await settle();
+  globalThis.document.hidden = true;
+  endSong(c.audio);
+  await settle();
+  assert.equal(c.audio.src, 'b');
+  assert.equal(c.state.isPlaying, true);
+});
+
+test('repeat-all on a single song restarts it on a locked phone', async t => {
+  hiddenPage(t);
+  const { c } = fixture(t);
+  c.setQueueAndPlay([songs[0]]);
+  c.update({ repeatMode: 'all' });
+  await settle();
+  c.preloadNext();
+  await settle();
+  endSong(c.audio);
+  await settle();
+  assert.equal(c.audio.currentTime, 0);
+  assert.equal(c.audio.paused, false);
+  assert.equal(c.state.isPlaying, true);
 });
 
 test('if screen locks mid-transition and standby play throws NotAllowedError, playback falls back to the primary deck', async t => {

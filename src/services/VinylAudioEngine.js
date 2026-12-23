@@ -330,8 +330,21 @@ export class VinylAudioEngine {
     return this;
   }
 
-  loadUrl(url) {
-    return this._loadSource(url);
+  loadUrl(url, { autoplay = false } = {}) {
+    const loading = this._loadSource(url);
+    if (!autoplay) return loading;
+    // Ask for playback in the same tick, before metadata: a locked phone may suspend a silent page.
+    const source = this.sourceRequest;
+    const started = this.play();
+    const denied = new Promise((_, reject) => {
+      started.catch(error => { if (error?.name === 'NotAllowedError') reject(error); });
+    });
+    const finished = loading.then(() => started.catch(error => {
+      // Paused while loading: the song stays loaded and the controller decides what to do.
+      if (error?.name === 'AbortError' && source === this.sourceRequest) return;
+      throw error;
+    })).then(() => this);
+    return Promise.race([finished, denied]);
   }
 
   _nativePlaybackRate(rate) {

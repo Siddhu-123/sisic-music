@@ -140,6 +140,7 @@ export class PlaybackController {
     this.preloadAbort = null;
     this.preloaded = null;
     this.preloadPending = null;
+    this.nextSource = null; // resolved URL of the next song, so a locked phone can start it at once
     this.gapless = null;
     this.pendingGaplessUnmute = null;
     this.lastTimeupdateAt = null;
@@ -473,6 +474,7 @@ export class PlaybackController {
     this.preloadAbort?.abort();
     this.preloadAbort = null;
     this.preloadPending = null;
+    this.nextSource = null;
     this.preloaded = null;
     this.preloadSong = null;
     this.standby?.clear();
@@ -660,7 +662,10 @@ export class PlaybackController {
     if (!Number.isInteger(index) || !this.state.queue[index]) return false;
     this.startedBy = startedBy;
     this.voice?.cancel?.();
-    this.invalidateSelection({ keepAudio });
+    // A locked phone suspends the page once audio stops: keep the element and swap its source in this tick.
+    const handover = typeof document !== 'undefined' && document.hidden && this.enabled && autoplay && autoLoad && resetPosition
+      && sameSource(this.nextSource?.song, this.state.queue[index]) ? this.nextSource.url : '';
+    this.invalidateSelection({ keepAudio: keepAudio || Boolean(handover) });
     this.desiredPlaying = autoplay;
     this.smartNextKey = null;
     if (!this.djPlan || keyOf(this.djPlan.candidate) !== keyOf(this.state.queue[index])) this.djPlan = null;
@@ -675,7 +680,8 @@ export class PlaybackController {
     });
     this.maybeRefillInfiniteRadio();
     this.persist();
-    if (autoLoad) this.prepareSelection();
+    if (handover) this.loadAndPlay(currentSong, { autoplay, readyUrl: handover });
+    else if (autoLoad) this.prepareSelection();
     if (this.state.queue.length - index - 1 < 3) {
       this.fetchRecommendations(currentSong);
     }
@@ -704,9 +710,9 @@ export class PlaybackController {
       reference = inNow - err + lead;
     }
   };
-  loadAndPlay = async (song, { autoplay = true, startAt = 0, signal, crossfade = 0, mix = null } = {}) => {
+  loadAndPlay = async (song, { autoplay = true, startAt = 0, signal, crossfade = 0, mix = null, readyUrl = '' } = {}) => {
     if (!this.active || !song || signal?.aborted) return false;
-    if (sameSource(this.loadedSong, song) && this.audio?.getAttribute('src') && !this.audio.error && !this.loading) return true;
+    if (!readyUrl && sameSource(this.loadedSong, song) && this.audio?.getAttribute('src') && !this.audio.error && !this.loading) return true;
     this.cancelLoad();
     const request = this.sequence;
     const abort = new AbortController();
@@ -724,10 +730,17 @@ export class PlaybackController {
     this.update({ currentSong: cleanSong(song), currentSongKey: keyOf(song), error: '', isBuffering: true, progress: 0, duration: 0 });
     try {
       // Await the existing preload rather than start a second stream for the same song.
-      if (sameSource(this.preloadSong, song) && this.preloadPending) await this.preloadPending;
+      if (!readyUrl && sameSource(this.preloadSong, song) && this.preloadPending) await this.preloadPending;
       if (!latest()) return false;
       const hidden = isHidden();
-      if (sameSource(this.preloaded, song) && this.standby && !this.standby.error && !hidden) {
+      if (readyUrl) {
+        mix = null;
+        crossfade = 0;
+        this.cancelPreload();
+        this.applyLevel(incoming, song);
+        this.applySettings(incoming);
+        await incoming.loadUrl(readyUrl, { autoplay: true });
+      } else if (sameSource(this.preloaded, song) && this.standby && !this.standby.error && !hidden) {
         incoming = this.standby;
         this.pendingAudio = incoming;
         this.standby = null;
@@ -1024,10 +1037,10 @@ export class PlaybackController {
       this.releaseStandby();
       return;
     }
-    if (sameSource(song, this.preloadSong) && (this.preloadPending || this.preloaded)) return;
+    const urlOnly = !this.standby && typeof document !== 'undefined' && document.hidden;
+    if (sameSource(song, this.preloadSong) && (this.preloadPending || this.preloaded || (urlOnly && this.nextSource))) return;
     this.cancelPreload();
-    if (!this.standby && typeof document !== 'undefined' && document.hidden) return;
-    this.standby ||= this.makeAudio();
+    if (!urlOnly) this.standby ||= this.makeAudio();
     const standby = this.standby;
     const request = this.preloadSequence;
     const abort = new AbortController();
@@ -1037,6 +1050,8 @@ export class PlaybackController {
       try {
         const url = await this.resolveUrl(song, abort.signal);
         if (!this.active || request !== this.preloadSequence) return;
+        this.nextSource = { song, url };
+        if (!standby) return;
         await standby.loadUrl(url);
         this.applyLevel(standby, song);
         if (this.active && request === this.preloadSequence) this.preloaded = song;

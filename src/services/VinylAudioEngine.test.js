@@ -74,6 +74,27 @@ test('late native play promise cannot restart playback after pause', async t => 
   assert.equal(engine.isPlaying, false); assert.equal(engine.element.paused, true);
 });
 
+test('autoplay load asks for native playback before metadata arrives', async t => {
+  const engine = nativeFixture(t); const loading = engine.loadUrl('a', { autoplay: true });
+  assert.equal(engine.element.paused, false);
+  engine.element.ready(); await loading;
+  assert.equal(engine.isPlaying, true);
+});
+
+test('autoplay load reports a denied start at once', async t => {
+  const engine = nativeFixture(t);
+  engine.element.play = async () => { throw Object.assign(new Error('gesture required'), { name: 'NotAllowedError' }); };
+  await assert.rejects(engine.loadUrl('a', { autoplay: true }), { name: 'NotAllowedError' });
+});
+
+test('pausing during an autoplay load leaves the song loaded and paused', async t => {
+  const engine = nativeFixture(t);
+  let release; engine.element.gate = new Promise(resolve => { release = resolve; });
+  const loading = engine.loadUrl('a', { autoplay: true });
+  engine.pause(); release(); engine.element.ready(); await loading;
+  assert.equal(engine.src, 'a'); assert.equal(engine.isPlaying, false); assert.equal(engine.element.paused, true);
+});
+
 test('ordinary playback stays native and pause completes immediately while backgrounded', async t => {
   const engine = nativeFixture(t); const loading = engine.loadUrl('a'); engine.element.ready(); await loading;
   await engine.play(); assert.equal(engine.graph.audioContext, null);
