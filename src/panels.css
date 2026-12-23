@@ -25,7 +25,7 @@ body:has(.expanded-player) .queue-panel { z-index: 70; bottom: 0; }
 .queue-item--active { background: var(--raised); }
 .queue-item--active .queue-item__title { color: var(--accent-text); }
 .queue-item--drop-target { box-shadow: inset 0 2px 0 var(--accent); }
-.queue-item__art { flex: none; width: 44px; height: 44px; overflow: hidden; border-radius: 6px; object-fit: cover; }
+.queue-item__art { flex: none; width: 44px; height: 44px; overflow: hidden; border-radius: var(--r-xs); object-fit: cover; }
 .queue-item__info { display: grid; flex: 1; min-width: 0; }
 .queue-item__title, .queue-item__artist, .queue-why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-item__title { font-size: var(--fs-15); font-weight: 600; }
@@ -95,7 +95,7 @@ body:has(.expanded-player) .song-info-panel { bottom: 0; }
 .song-review-candidate__media { position: relative; align-self: start; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--r-sm); background: var(--raised); cursor: pointer; }
 .song-review-candidate__media :is(img, iframe) { display: block; width: 100%; height: 100%; border: 0; object-fit: cover; }
 .song-review-candidate__no-art { display: grid; place-items: center; height: 100%; color: var(--muted); }
-.song-review-candidate__badge { position: absolute; left: 6px; bottom: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 4px; background: rgba(8, 14, 11, .84); color: #fff; font-size: var(--fs-12); font-weight: 600; pointer-events: none; }
+.song-review-candidate__badge { position: absolute; left: 6px; bottom: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: var(--r-xs); background: rgba(8, 14, 11, .84); color: #fff; font-size: var(--fs-12); font-weight: 600; pointer-events: none; }
 .song-review-candidate__badge svg { display: none; }
 .song-review-candidate__badge--filtered { background: var(--accent); color: var(--accent-ink); }
 .song-review-candidate__body { min-width: 0; }
@@ -162,7 +162,7 @@ body:has(.expanded-player) .song-info-panel { bottom: 0; }
 .recommendations-list { flex: 1; min-height: 0; padding: 0 var(--s4); overflow-y: auto; overscroll-behavior: contain; }
 .recommendation-card { display: flex; align-items: center; gap: var(--s3); padding: 6px var(--s2); border-radius: var(--r-sm); }
 .recommendation-card:hover { background: var(--raised); }
-.recommendation-card__art { flex: none; width: 48px; height: 48px; overflow: hidden; border-radius: 6px; object-fit: cover; }
+.recommendation-card__art { flex: none; width: 48px; height: 48px; overflow: hidden; border-radius: var(--r-xs); object-fit: cover; }
 .recommendation-info { flex: 1; min-width: 0; }
 .recommendation-track, .recommendation-artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recommendation-track { font-weight: 600; }
@@ -240,7 +240,7 @@ h3 + .taste-note { margin-top: calc(-1 * var(--s2)); }
 .playlist-picker { width: min(460px, 100%); }
 .playlist-picker__form { display: flex; flex-direction: column; gap: var(--s3); min-height: 0; padding: 0 var(--s5) var(--s5); }
 .playlist-picker__song { display: flex; align-items: center; gap: var(--s3); }
-.playlist-picker__song-art { flex: none; width: 52px; height: 52px; overflow: hidden; border-radius: 6px; object-fit: cover; }
+.playlist-picker__song-art { flex: none; width: 52px; height: 52px; overflow: hidden; border-radius: var(--r-xs); object-fit: cover; }
 .playlist-picker__song > div { display: grid; min-width: 0; }
 .playlist-picker__song :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .playlist-picker__song span { color: var(--muted); font-size: var(--fs-13); }

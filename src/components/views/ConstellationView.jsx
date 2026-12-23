@@ -558,7 +558,11 @@ export function ConstellationView({
         element.style.opacity = position ? '1' : '0';
         if (position) element.style.transform = `translate(${position.x.toFixed(1)}px, ${position.y.toFixed(1)}px)`;
         const label = element.firstElementChild;
-        return position && label ? { x: position.x, y: position.y + 28, star: position.y, half: label.offsetWidth / 2 + 6 } : null;
+        // Keep the name inside the map when its star is near an edge.
+        const half = label ? label.offsetWidth / 2 + 6 : 0;
+        const shift = position && label ? Math.min(Math.max(position.x, half), Math.max(half, width - half)) - position.x : 0;
+        if (label) label.style.marginLeft = `${shift.toFixed(1)}px`;
+        return position && label ? { x: position.x + shift, y: position.y + 28, starX: position.x, star: position.y, half } : null;
       };
       const overlaps = (left, right) => Math.abs(left.x - right.x) < left.half + right.half && Math.abs(left.y - right.y) < 28;
       place(ringRef.current, focusedPoint);
@@ -569,7 +573,7 @@ export function ConstellationView({
 
       // Song names win over region names, and region names never touch each other.
       const taken = [pickedLabel, hidePlaying ? null : playingLabel].filter(Boolean)
-        .flatMap(label => [label, { x: label.x, y: label.star, half: 20 }]);
+        .flatMap(label => [label, { x: label.starX, y: label.star, half: 20 }]);
       let named = 0;
       const limit = width < 620 ? 4 : 8;
       regionLabels.forEach((region, index) => {
@@ -1363,7 +1367,12 @@ export function ConstellationView({
     // A finger has no hover, so the first tap shows the song and the second plays it.
     if (isCompact || (event.nativeEvent.pointerType && event.nativeEvent.pointerType !== 'mouse')) {
       setHoveredSong(null);
-      if (target && target.songKey === selectedKey) playSong(target);
+      // A second tap near the chosen star plays it, even where stars crowd together.
+      const box = event.currentTarget.getBoundingClientRect();
+      const chosen = selectedPoint && screenPosition(selectedPoint, box.width, box.height, zoomRef.current, rotationRef.current, camCurrentRef.current, panRef.current, povRef.current);
+      const again = chosen && Math.hypot(event.clientX - box.left - chosen.x, event.clientY - box.top - chosen.y) < 32;
+      if (again && selectedPoint !== currentPoint) playSong(selectedPoint);
+      else if (target && target.songKey === selectedKey) playSong(target);
       else setSelectedKey(target?.songKey || '');
       return;
     }
@@ -1411,8 +1420,8 @@ export function ConstellationView({
   );
   const dragControl = (
     <div className="segmented segmented--icons" role="group" aria-label="What dragging does">
-      <button type="button" aria-label="Drag to turn" title="Drag to turn" aria-pressed={dragMode === 'orbit' && !spacePanActive} onClick={() => setDragMode('orbit')}><Rotate3d size={16} /></button>
-      <button type="button" aria-label="Drag to move" title="Drag to move (or hold Space, Shift or the right button)" aria-pressed={dragMode === 'pan' || spacePanActive} onClick={() => setDragMode('pan')}><Hand size={16} /></button>
+      <button type="button" aria-label="Drag to turn" title="Drag to turn" aria-pressed={dragMode === 'orbit' && !spacePanActive} onClick={() => setDragMode('orbit')}><Rotate3d size={16} />{isCompact && 'Turn it'}</button>
+      <button type="button" aria-label="Drag to move" title="Drag to move (or hold Space, Shift or the right button)" aria-pressed={dragMode === 'pan' || spacePanActive} onClick={() => setDragMode('pan')}><Hand size={16} />{isCompact && 'Move it'}</button>
     </div>
   );
   const zoomControl = (

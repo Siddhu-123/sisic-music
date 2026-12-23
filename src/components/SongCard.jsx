@@ -353,7 +353,7 @@ export const SongCard = memo(function SongCard({
   const status = statusDetails(song);
   const statusText = [
     offlineUi.badgeText,
-    status.label,
+    status.label === 'Ready' ? '' : status.label,
     song.syncStatus && song.syncStatus !== 'done' ? `Sync ${song.syncStatus}` : '',
     song.embeddingStatus && song.embeddingStatus !== 'done' ? `Embedding ${song.embeddingStatus}` : '',
   ].filter(Boolean).join(' · ');

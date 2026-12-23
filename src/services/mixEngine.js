@@ -8,7 +8,7 @@ import { getSongGenres, getSongMoods } from './exploreService.js';
 const keyOf = song => song?.songKey || song?.id || '';
 const rowOf = (ctx, key) => ctx?.gemmaVectors?.get?.(key) || ctx?.vectors?.get?.(key) || null;
 // Library records store durationSeconds; older/imported rows may only have duration.
-const songSeconds = song => Number(song?.durationSeconds ?? song?.duration) || 0;
+const songSeconds = song => Number(song?.durationSeconds || song?.duration || song?.sourceDuration) || 0; // Drive rows carry only sourceDuration
 const unitCache = new WeakMap(); // stored rows are reused across mixes; normalise each vector once
 const unit = vector => {
   if (vector && typeof vector === 'object' && unitCache.has(vector)) return unitCache.get(vector);

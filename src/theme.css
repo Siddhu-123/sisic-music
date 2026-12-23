@@ -102,9 +102,10 @@
   --s6: 32px;
   --s7: 48px;
 
+  --r-xs: 6px;
   --r-sm: 8px;
   --r-md: 12px;
-  --r-lg: 18px;
+  --r-lg: 16px;
   --r-pill: 999px;
   --control: 40px;
   --page-x: clamp(16px, 2.6vw, 40px);
@@ -289,14 +290,20 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .phone-sheet__body { padding: 0 var(--s5) var(--s5); overflow-y: auto; overscroll-behavior: contain; }
 
 @media (max-width: 768px) {
-  :root { --control: 44px; }
+  /* Phone type steps: 12, 14, 16, 18, 20, 24, 28. */
+  :root { --control: 44px; --fs-13: .875rem; --fs-15: 1rem; --fs-17: 1.125rem; --fs-32: 1.75rem; }
   .modal-backdrop, .modal-overlay { align-items: flex-end; padding: 0; }
   .modal-content, .storage-panel, .playlist-picker, .song-review-panel, .navigation-actions {
     width: 100%; max-height: calc(100dvh - 40px - env(safe-area-inset-top, 0px));
     border-radius: var(--r-lg) var(--r-lg) 0 0;
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
-  .explore-chip, .download-status-tab, .preset-button { min-height: 40px; }
+  .explore-chip, .download-status-tab, .preset-button { min-height: 44px; }
+  /* On a phone a tap anywhere on a tile plays it; the hold menu opens the artist or album. */
+  .tile-face .song-metadata-link { pointer-events: none; }
+  /* A finger-sized target around each artist and album link, without moving the text. */
+  .song-metadata-link { position: relative; }
+  .song-metadata-link::after { content: ""; position: absolute; inset: -12px -4px; }
   /* 16px stops iOS Safari zooming in when a field is focused. */
   input[type="text"], input[type="search"], input[type="url"], input[type="password"], input[type="number"], input:not([type]), select, textarea { font-size: 16px; }
 }
@@ -347,7 +354,7 @@ select {
   height: calc(3.4 * var(--rem));
   background: #232323;
   border: calc(0.06 * var(--rem)) solid #000;
-  border-radius: 9999px;
+  border-radius: var(--r-pill);
   display: flex;
   align-items: center;
   overflow: hidden;
@@ -379,7 +386,7 @@ select {
   box-shadow:
     calc(-0.7 * var(--rem)) 0 0 #ffffff30,
     calc(-1.4 * var(--rem)) 0 0 #ffffff15;
-  border-radius: 9999px;
+  border-radius: var(--r-pill);
   transform: translateX(calc(2 * var(--rem)));
   transition: all 1s ease;
 }
@@ -390,7 +397,7 @@ select {
   height: calc(3.1 * var(--rem));
   background: #c1c1c1;
   box-shadow: inset calc(0.12 * var(--rem)) calc(0.12 * var(--rem)) calc(0.06 * var(--rem)) #ffffffbb;
-  border-radius: 9999px;
+  border-radius: var(--r-pill);
   transform: translateX(calc(2.6 * var(--rem)));
   transition: all 1s ease;
 }
@@ -399,7 +406,7 @@ select {
 .themeicon .c2,
 .themeicon .c3 {
   position: absolute;
-  border-radius: 9999px;
+  border-radius: var(--r-pill);
 }
 
 .themeicon .c1 {
@@ -432,7 +439,7 @@ select {
   height: calc(3.4 * var(--rem));
   border: calc(0.06 * var(--rem)) solid #000;
   background: #1f98dc;
-  border-radius: 9999px;
+  border-radius: var(--r-pill);
   display: flex;
   align-items: center;
   overflow: hidden;
@@ -464,7 +471,7 @@ select {
   box-shadow:
     calc(0.7 * var(--rem)) 0 0 #ffffff30,
     calc(1.4 * var(--rem)) 0 0 #ffffff15;
-  border-radius: 9999px;
+  border-radius: var(--r-pill);
   transform: translateX(calc(-0.2 * var(--rem)));
   transition: all 1s ease;
 }
@@ -475,7 +482,7 @@ select {
   height: calc(3.1 * var(--rem));
   background: #fed500;
   box-shadow: inset calc(0.12 * var(--rem)) calc(0.12 * var(--rem)) calc(0.06 * var(--rem)) #ffffffbb;
-  border-radius: 9999px;
+  border-radius: var(--r-pill);
   transform: translateX(2px);
   transition: all 1s ease;
 }
@@ -484,7 +491,7 @@ select {
 .themeicon1 .c2,
 .themeicon1 .c3 {
   position: absolute;
-  border-radius: 9999px;
+  border-radius: var(--r-pill);
   background: transparent;
   box-shadow: inset calc(0.06 * var(--rem)) calc(0.12 * var(--rem)) calc(0.12 * var(--rem)) transparent;
 }

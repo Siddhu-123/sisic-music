@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import { driveService } from '../../src/services/GoogleDriveService.js';
 import { db, bulkSeedSnapshotToDb, getPlaylistSnapshotForDrive, syncDownloadJobsToDb } from '../../src/db.js';
 import { importGemmaVectors } from '../../src/services/gemmaVectors.js';
+import { setCoversPack } from '../../src/services/covers.js';
 import { setLyricsPack } from '../../src/services/syncedLyrics.js';
 import { asSongRecord } from '../../src/songIdentity.js';
 
@@ -21,7 +22,7 @@ localStorage.setItem('sisic_theme', theme);
 document.documentElement.setAttribute('data-theme', theme);
 
 // Public artwork lookups are the only requests that may leave this machine.
-const ART_HOSTS = /(^|\.)(itunes\.apple\.com|mzstatic\.com)$/;
+const ART_HOSTS = /(^|\.)(itunes\.apple\.com|mzstatic\.com|dzcdn\.net)$/;
 const localFetch = window.fetch.bind(window);
 window.fetch = (input, options) => {
   const url = new URL(typeof input === 'string' ? input : (input.url || String(input)), location.href);
@@ -81,6 +82,8 @@ const duplicates = ready.slice(40, 47).map(song => ({ songKey: song.songKey, dri
 setLyricsPack({ songs: Object.fromEntries(ready.map((song, index) => [song.driveFileId, index % 5 === 4 ? { miss: true } : {
   synced: Array.from({ length: 34 }, (_, line) => [4000 + line * 5200, ['Sample line for layout checks', 'The words of the song go here', 'A longer sample line that has to wrap on a narrow phone screen', 'Short line', '', 'Another sample line'][line % 6]]),
 }])) });
+
+if (snapshot.covers) setCoversPack({ songs: snapshot.covers });
 
 const signedIn = state !== 'signin';
 Object.assign(driveService, {

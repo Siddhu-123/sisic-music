@@ -282,7 +282,7 @@ export function buildExploreMixes(songs = [], {
   }
 
   return {
-    mixes,
+    mixes: mixes.filter(mix => mix.songs.length),
     suggestions: (suggestions.length ? suggestions : ranked).slice(0, 12),
     topMood,
     topGenre,

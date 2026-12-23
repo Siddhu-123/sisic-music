@@ -32,7 +32,13 @@ function sisicDevCachePlugin() {
           const vectorsDoc = readJson('fusion-v4/vectors-v4.json') || readJson('embeddinggemma2/vectors-v3.json');
           const mergedHistoryDoc = readJson('sisic-merged-history.json');
 
+          const coversPath = path.resolve(__dirname, '../analysis/covers/covers.jsonl');
+          const covers = fs.existsSync(coversPath)
+            ? Object.fromEntries(fs.readFileSync(coversPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.cover).map(row => [row.id, row.cover]))
+            : null;
+
           const payload = {
+            covers,
             available: Boolean(songsDoc?.songs?.length),
             songs: Array.isArray(songsDoc?.songs) ? songsDoc.songs : [],
             playlists: Array.isArray(playlistsDoc?.playlists) ? playlistsDoc.playlists : [],

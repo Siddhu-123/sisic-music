@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { usePackCover } from '../services/covers.js';
 import { sleeveFor } from '../services/sleeves.js';
 
 export function resizeArtworkUrl(url = '', size = 300) {
@@ -7,6 +8,7 @@ export function resizeArtworkUrl(url = '', size = 300) {
   if (/\/\d+x\d+bb\./i.test(url)) {
     return url.replace(/\/\d+x\d+bb\./i, `/${safeSize}x${safeSize}bb.`);
   }
+  if (url.includes('.dzcdn.net/')) return url.replace(/\/\d+x\d+-/, `/${safeSize}x${safeSize}-`);
   if (url.includes('googleusercontent.com') || url.includes('drive.google.com')) {
     if (/=s\d+/i.test(url)) {
       return url.replace(/=s\d+/i, `=s${safeSize}`);
@@ -27,11 +29,12 @@ export function resizeArtworkUrl(url = '', size = 300) {
 export function useSongArtworkUrl(song, { size = 300 } = {}) {
   const [fetchedArt, setFetchedArt] = useState(null);
   const [failedUrl, setFailedUrl] = useState('');
+  const packCover = usePackCover(song);
   const songKey = `${song?.songKey || song?.id || ''}:${song?.coverArtUrl || ''}`;
 
   useEffect(() => {
     let active = true;
-    if (!song) return undefined;
+    if (!song || packCover) return undefined;
     import('../services/artworkService.js')
       .then(({ getSongArtwork }) => getSongArtwork(song))
       .then(res => {
@@ -41,10 +44,10 @@ export function useSongArtworkUrl(song, { size = 300 } = {}) {
       })
       .catch(() => {});
     return () => { active = false; };
-  }, [song, songKey]);
+  }, [packCover, song, songKey]);
 
   const ownArt = String(song?.coverArtUrl || '').startsWith('data:image/svg+xml') ? '' : song?.coverArtUrl;
-  const candidateUrl = resizeArtworkUrl((fetchedArt?.key === songKey ? fetchedArt.url : '') || ownArt, size);
+  const candidateUrl = resizeArtworkUrl(packCover || (fetchedArt?.key === songKey ? fetchedArt.url : '') || ownArt, size);
   const activeUrl = candidateUrl && failedUrl !== candidateUrl ? candidateUrl : '';
   const src = activeUrl || sleeveFor(song).url;
   const isDefaultCover = !activeUrl;

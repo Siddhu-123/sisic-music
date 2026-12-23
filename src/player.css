@@ -163,7 +163,7 @@
   .turntable__pitch-label { color: var(--muted); font-size: var(--fs-13); font-weight: 500; }
   .turntable__pitch-control input[type="range"] { writing-mode: horizontal-tb; flex: 1; width: 0; height: 44px; background: linear-gradient(var(--line-strong), var(--line-strong)) center / 100% 4px no-repeat; }
   .turntable__pitch-control input[type="range"]::-webkit-slider-runnable-track { height: 4px; }
-  .turntable__pitch-control input[type="range"]::-webkit-slider-thumb { width: 14px; height: 24px; margin: -10px 0 0; border-radius: 4px; background: var(--text); }
+  .turntable__pitch-control input[type="range"]::-webkit-slider-thumb { width: 14px; height: 24px; margin: -10px 0 0; border-radius: var(--r-xs); background: var(--text); }
   .turntable__pitch-control button { min-width: 44px; min-height: 44px; border-radius: var(--r-pill); color: var(--muted); font-size: var(--fs-13); }
   .turntable__readout { margin-top: 14px; }
 }

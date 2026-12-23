@@ -36,13 +36,13 @@ export function PlaybackSettings({ player }) {
         <span><strong>Adaptive DJ</strong><small>Picks the next song to fit this one and your skips.</small></span>
         <input id={`${id}-dj-mode`} aria-label="Adaptive DJ mode" type="checkbox" checked={player.djModeEnabled} onChange={event => player.setDjModeEnabled(event.target.checked)} />
       </label>
+      {player.djModeEnabled && <p>{player.djPlan
+        ? `Up next: ${player.djPlan.candidateTitle || 'DJ recommendation'}${player.djPlan.fallback ? '' : ' (smooth match)'}`
+        : player.djPrediction?.samples >= 4 ? 'Listening for the right moment.' : 'Learning from your listening history.'}</p>}
       <label className="playback-settings__toggle" htmlFor={`${id}-dj-voice`}>
         <span><strong>DJ voice</strong><small>Speaks between songs.</small></span>
         <input id={`${id}-dj-voice`} aria-label="DJ voice" type="checkbox" checked={player.djVoiceEnabled} onChange={event => player.setDjVoiceEnabled(event.target.checked)} />
       </label>
-      {player.djModeEnabled && <p>{player.djPlan
-        ? `Up next: ${player.djPlan.candidateTitle || 'DJ recommendation'}${player.djPlan.fallback ? '' : ' (smooth match)'}`
-        : player.djPrediction?.samples >= 4 ? 'Listening for the right moment.' : 'Learning from your listening history.'}</p>}
       <label htmlFor={`${id}-reverb-preset`}>Reverb <span>{REVERB_PRESETS[player.reverbPreset]?.label || 'Off'}</span></label>
       <select id={`${id}-reverb-preset`} aria-label="Reverb" value={player.reverbPreset || 'off'} onChange={e => player.setReverbPreset(e.target.value)}>
         {Object.entries(REVERB_PRESETS).map(([key, preset]) => <option key={key} value={key}>{preset.label}</option>)}

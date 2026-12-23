@@ -14,7 +14,7 @@
 
 .galaxy-labels { position: absolute; inset: 0; pointer-events: none; }
 .galaxy-labels > span {
-  position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 4px; background: rgba(9, 16, 13, .78);
+  position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: var(--r-xs); background: rgba(9, 16, 13, .78);
   font-size: var(--fs-13); font-weight: 600; white-space: nowrap; opacity: 0; will-change: transform;
 }
 .galaxy i { flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
@@ -23,7 +23,7 @@
 .galaxy-mark::before { content: ""; position: absolute; width: 22px; height: 22px; margin: -11px; border: 2px solid var(--accent-text); border-radius: 50%; }
 .galaxy-mark--picked::before, .galaxy-mark--focus::before { border-color: #fff; }
 .galaxy-mark--playing.is-playing::after { content: ""; position: absolute; width: 22px; height: 22px; margin: -11px; border: 2px solid var(--accent-text); border-radius: 50%; animation: galaxy-pulse 2.4s ease-out infinite; }
-.galaxy-mark b { position: absolute; left: 0; top: 16px; max-width: 200px; padding: 3px 8px; overflow: hidden; border-radius: 4px; background: var(--accent); color: var(--accent-ink); font-size: var(--fs-13); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; transform: translateX(-50%); }
+.galaxy-mark b { position: absolute; left: 0; top: 16px; max-width: 200px; padding: 3px 8px; overflow: hidden; border-radius: var(--r-xs); background: var(--accent); color: var(--accent-ink); font-size: var(--fs-13); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; transform: translateX(-50%); }
 .galaxy-mark.is-unnamed b { visibility: hidden; }
 .galaxy-mark--picked { z-index: 1; }
 .galaxy-mark--picked b { background: #fff; color: #13221a; }
@@ -121,21 +121,31 @@
   .galaxy-map { flex: 1; min-height: 0; }
   .galaxy-top { align-items: center; padding: calc(var(--s3) + env(safe-area-inset-top, 0px)) var(--s4) 0; }
   .galaxy-title h1 { font-size: var(--fs-24); }
+  /* Stars slide under the header once you zoom in, so the controls get solid ground. */
+  .galaxy-top { padding-bottom: var(--s3); background: #09100d; }
   .has-filter .galaxy-title { display: none; }
   .galaxy-filter { margin-right: auto; }
-  .galaxy-filter button { width: 40px; height: 40px; }
+  .galaxy-filter button { width: 44px; height: 44px; }
   .galaxy-mark b { max-width: 160px; }
   .galaxy-card { display: flex; align-items: center; flex: none; gap: 2px; min-height: 68px; padding: 8px var(--s3) 8px var(--s4); border-bottom: 1px solid var(--line); background: var(--surface); }
   .galaxy-card > p { color: var(--muted); font-size: var(--fs-14); }
   .galaxy-card__song { display: flex; align-items: center; gap: var(--s3); flex: 1; min-width: 0; min-height: 52px; text-align: left; }
   .galaxy-card__song > svg { flex: none; margin-right: 6px; color: var(--muted); }
-  .galaxy-card__art { flex: none; width: 48px; height: 48px; overflow: hidden; border-radius: 6px; object-fit: cover; }
+  .galaxy-card__art { flex: none; width: 48px; height: 48px; overflow: hidden; border-radius: var(--r-xs); object-fit: cover; }
   .galaxy-card__covers { display: flex; flex: none; }
   .galaxy-card__covers > * + * { margin-left: -30px; box-shadow: 0 0 0 2px var(--surface); }
   .galaxy-card__play { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
   .phone-sheet .galaxy-song + .galaxy-next { margin-top: var(--s5); }
   .galaxy-sheet-title { margin-top: var(--s5); }
   .phone-sheet .segmented { background: var(--raised); }
-  .galaxy-settings .segmented button { min-height: 40px; }
+  .galaxy-settings .segmented button { display: flex; align-items: center; justify-content: center; gap: var(--s2); min-height: 44px; }
+}
+/* A phone held sideways: one thin row of controls over the map. */
+@media (min-width: 769px) and (max-height: 520px) {
+  .main-view--constellation > .topbar { display: none; }
+  .galaxy-title { display: none; }
+  .galaxy-top { flex-wrap: nowrap; justify-content: flex-end; padding: var(--s2) var(--s3) 0; }
+  .galaxy-bottom { left: var(--s3); bottom: var(--s2); }
+  .galaxy-bottom .segmented--icons, .galaxy-bottom > .galaxy-btn { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .galaxy-mark--playing.is-playing::after { animation: none; opacity: 0; } }

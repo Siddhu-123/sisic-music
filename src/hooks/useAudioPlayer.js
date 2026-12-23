@@ -1,3 +1,4 @@
+import { usePackCover } from '../services/covers.js';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { declarePlaybackAudioSession } from '../services/iosAudio.js';
 import { PlaybackController, QUEUE_STORAGE_KEY } from '../services/PlaybackController.js';
@@ -68,7 +69,8 @@ export function useAudioPlayer() {
   const songTitle = state.currentSong?.track || '';
   const songArtist = state.currentSong?.artist || '';
   const songAlbum = state.currentSong?.album || '';
-  const songCover = state.currentSong?.coverArtUrl || '';
+  const packCover = usePackCover(state.currentSong);
+  const songCover = packCover || state.currentSong?.coverArtUrl || '';
 
   useEffect(() => {
     const session = navigator.mediaSession;

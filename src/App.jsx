@@ -95,6 +95,7 @@ import {
 } from './services/gemmaVectors.js';
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
 import { loadCachedLyricsPack, syncLyricsPackFromDrive } from './services/syncedLyrics.js';
+import { loadCachedCovers, syncCoversFromDrive } from './services/covers.js';
 import { loadCachedBestParts, syncBestPartsFromDrive } from './services/bestPart.js';
 import { useAdaptiveDjMode } from './hooks/useAdaptiveDjMode.js';
 import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS, blockedForAppPick, buildListeningMemory } from './services/listeningMemory.js';
@@ -1384,8 +1385,8 @@ function App() {
     };
   }, [driveIndexesLoaded, isAuthenticated, libraryLoaded, reloadGemmaVectors]);
 
-  // Lyrics and best-part packs: shown from the local copy at once, refreshed from Drive only when a file changed.
-  useEffect(() => { loadCachedLyricsPack().catch(() => {}); loadCachedBestParts().catch(() => {}); }, []);
+  // Lyrics, best-part and cover packs: shown from the local copy at once, refreshed from Drive only when a file changed.
+  useEffect(() => { loadCachedLyricsPack().catch(() => {}); loadCachedBestParts().catch(() => {}); loadCachedCovers().catch(() => {}); }, []);
   useEffect(() => {
     if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveIndexesLoaded) return undefined;
     const sync = () => {
@@ -1394,6 +1395,8 @@ function App() {
         .catch(error => console.warn('Drive lyrics sync failed:', error));
       syncBestPartsFromDrive({ driveService, folderId: DRIVE_FOLDER_ID })
         .catch(error => console.warn('Drive best-part sync failed:', error));
+      syncCoversFromDrive({ driveService, folderId: DRIVE_FOLDER_ID })
+        .catch(error => console.warn('Drive cover sync failed:', error));
     };
     const cancel = scheduleIdleWork(sync, 4000);
     const interval = window.setInterval(sync, 30 * 60 * 1000);
@@ -2693,7 +2696,11 @@ function App() {
   const isCurrentNav = item => (item.id === VIEWS.LIBRARY && view === VIEWS.DUPLICATES)
     || (view === item.id && !selectedPlaylistKey && !route.filter);
   const activeDownloads = workerTasks.filter(task => ['queued', 'downloading'].includes(task.workerJob?.status)).length;
-  const signOut = () => { player.stop(); logout(); };
+  const signOut = async () => {
+    if (!await confirmAction('Sign out of Google Drive on this device? Music stops. Your library stays in Drive.')) return;
+    player.stop();
+    logout();
+  };
   const canSignOut = isAuthenticated || hasAuthorizedSession;
   const signOutButton = canSignOut && (
     <button type="button" className="icon-btn" onClick={signOut} disabled={isAuthorizing} title="Sign out of Google Drive" aria-label="Sign out of Google Drive">
@@ -3034,15 +3041,16 @@ function App() {
 
         {view === VIEWS.LIBRARY && (() => {
           const isMissingPlaylist = Boolean(selectedPlaylistKey && !selectedPlaylist && !route.filter);
-          const readyMatches = !selectedPlaylist && !route.filter && trimmedLibraryQuery ? filteredLibrarySongs.filter(song => Boolean(song.driveFileId)).length : 0;
-          const catalogueMatches = !selectedPlaylist && !route.filter && trimmedLibraryQuery ? filteredLibrarySongs.length - readyMatches : 0;
+          const showsRequests = !selectedPlaylist && Boolean(route.filter || trimmedLibraryQuery);
+          const readyMatches = showsRequests ? filteredLibrarySongs.filter(song => Boolean(song.driveFileId)).length : 0;
+          const catalogueMatches = showsRequests ? filteredLibrarySongs.length - readyMatches : 0;
           const filterLabel = route.filter
             ? (route.filter.type === 'album' ? albumFilterLabel(route.filter) : route.filter.name)
             : '';
 
           return (
             <>
-              <header className="page-head">
+              <header className={!selectedPlaylist && !route.filter ? 'page-head page-head--play' : 'page-head'}>
                 <div>
                   {selectedPlaylist && <span className="page-head__kind">Playlist</span>}
                   {route.filter && <span className="page-head__kind">{{ album: 'Album', artist: 'Artist', genre: 'Genre' }[route.filter.type]}</span>}
@@ -3058,7 +3066,7 @@ function App() {
                       {!selectedPlaylist && !route.filter && !trimmedLibraryQuery
                         ? `${libraryStats.ready.toLocaleString()} ${libraryStats.ready === 1 ? 'song' : 'songs'} ready to play`
                         : `${filteredLibrarySongs.length.toLocaleString()} ${filteredLibrarySongs.length === 1 ? 'song' : 'songs'}`}
-                      {!selectedPlaylist && !route.filter && trimmedLibraryQuery && `: ${readyMatches.toLocaleString()} ready, ${catalogueMatches.toLocaleString()} to request`}
+                      {showsRequests && (trimmedLibraryQuery || catalogueMatches > 0) && `: ${readyMatches.toLocaleString()} ready, ${catalogueMatches.toLocaleString()} to request`}
                     </p>
                   )}
                   {libraryTab && <p>{`${libraryGroups.length.toLocaleString()} ${libraryTab}`}</p>}
@@ -3084,8 +3092,8 @@ function App() {
                       </button>
                     )}
                     {!libraryTab && filteredLibrarySongs.length > 0 && (
-                      <button type="button" className="btn-primary" onClick={() => handlePlaySong(filteredLibrarySongs[0], filteredLibrarySongs)}>
-                        <Play size={16} fill="currentColor" /> Play all
+                      <button type="button" className="btn-primary" onClick={() => handlePlaySong(filteredLibrarySongs[0], filteredLibrarySongs)} aria-label="Play all">
+                        <Play size={16} fill="currentColor" /> <span>Play all</span>
                       </button>
                     )}
                   </div>

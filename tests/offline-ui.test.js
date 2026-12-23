@@ -258,7 +258,7 @@ test('SongCard and SongInfoPanel revalidate already-saved state when another tab
     assert.match(textOf(updatedPanelBtn), /Save offline/);
     const updatedTileFace = findElements(card.getTree(), el => typeof el.type === 'function' && el.type.name === 'TileFace')[0];
     assert.doesNotMatch(updatedTileFace.props.statusText, /Available offline/);
-    assert.equal(updatedTileFace.props.statusText, 'Ready');
+    assert.equal(updatedTileFace.props.statusText, ''); // a song that is simply ready says nothing
 
     card.unmount();
     panel.unmount();
