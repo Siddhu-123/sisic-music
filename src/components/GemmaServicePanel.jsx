@@ -44,18 +44,17 @@ export function GemmaServicePanel({ librarySongs = [], onSynced, status: externa
   };
 
   return <section className="gemma-service-panel" aria-label="EmbeddingGemma service sync">
-    <strong>EmbeddingGemma service</strong>
     <label className="gemma-service-panel__field">
-      Service base URL
+      Service address
       <input type="url" autoComplete="url" value={config.baseUrl} onChange={event => setConfig(current => ({ ...current, baseUrl: event.target.value }))} />
     </label>
     <label className="gemma-service-panel__field">
-      Bearer token
+      Access token
       <input type="password" autoComplete="off" value={config.token} onChange={event => setConfig(current => ({ ...current, token: event.target.value }))} />
     </label>
-    <div className="panel-actions">
+    <div className="button-row">
       <button type="button" className="panel-action-btn" onClick={save}>Save</button>
-      <button type="button" className="panel-action-btn panel-action-btn--primary" onClick={sync} disabled={busy}>{busy ? 'Syncing…' : 'Sync vectors now'}</button>
+      <button type="button" className="panel-action-btn panel-action-btn--primary" onClick={sync} disabled={busy}>{busy ? 'Syncing…' : 'Sync now'}</button>
       <button type="button" className="panel-action-btn" onClick={clearToken}>Clear token</button>
     </div>
     <p className="gemma-service-panel__status" role="status" aria-live="polite">{gemmaServiceStatusText(status)}</p>

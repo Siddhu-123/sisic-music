@@ -1,9 +1,10 @@
 import { displayTrackTitle } from '../services/titleClean.js';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles, Play, Plus, X, ListPlus } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Play, Plus, X, ListPlus } from 'lucide-react';
 import { findSimilarSongs } from '../services/tasteEmbeddingService.js';
 import { getSongKey } from '../songIdentity.js';
 import { loadPreferredSongVectors, gemmaNeighbors } from '../services/gemmaVectors.js';
+import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 
 export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs = [], onPlaySong, onAddToQueue, onRecommendationShown }) {
@@ -58,17 +59,14 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <div className="modal-title-row">
-            <Sparkles className="modal-icon" size={20} />
             <div>
               <h2 id="recommendations-title" className="modal-title">More Like This</h2>
               <p className="modal-subtitle">
-                Songs similar to &ldquo;{displayTrackTitle(targetSong.track)}&rdquo; by {targetSong.artist}
+                {targetSong.track ? <>Closest to {displayTrackTitle(targetSong.track)}{targetSong.artist ? ` by ${targetSong.artist}` : ''}</> : 'Closest to the song you chose'}
               </p>
             </div>
-          </div>
-          <button type="button" className="neumorphic-button neumorphic-button--icon" onClick={onClose} aria-label="Close recommendations">
-            <X size={18} />
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close recommendations">
+            <X size={20} />
           </button>
         </div>
 
@@ -84,19 +82,20 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
               const score = Number(song.similarityScore);
               const similarLabel = song.similarityScore == null || !Number.isFinite(score)
                 ? '—'
-                : `${Math.round(Math.max(0, Math.min(1, score)) * 100)}% similar`;
+                : `${Math.round(Math.max(0, Math.min(1, score)) * 100)}%`;
               return (
                 <div key={song.songKey} className="recommendation-card">
+                  <AsyncArtworkImage song={song} size={96} sizes="48px" alt="" className="recommendation-card__art" />
                   <div className="recommendation-info">
                     <div className="recommendation-track">{displayTrackTitle(song.track)}</div>
                     <div className="recommendation-artist">{song.artist}</div>
                   </div>
                   <div className="recommendation-meta">
-                    <span className="similarity-badge" title="Cosine similarity to the selected song, scaled to 0–100%. Not a calibrated match rate.">{similarLabel}</span>
+                    <span className="similarity-badge" title="How close the two songs sound, from 0 to 100">{similarLabel}{similarLabel !== '—' && <span> similar</span>}</span>
                     <div className="recommendation-actions">
                       <button
                         type="button"
-                        className="neumorphic-button neumorphic-button--icon"
+                        className="icon-btn"
                         onClick={() => { onAddToQueue(song); }}
                         aria-label={`Add ${displayTrackTitle(song.track)} to queue`}
                         title="Add to queue"
@@ -105,7 +104,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
                       </button>
                       <button
                         type="button"
-                        className="neumorphic-button neumorphic-button--icon neumorphic-button--primary"
+                        className="icon-btn recommendation-card__play"
                         onClick={() => { onPlaySong(song); onClose(); }}
                         aria-label={`Play ${displayTrackTitle(song.track)}`}
                         title="Play song"
@@ -123,16 +122,15 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
         <div className="modal-footer">
           <button
             type="button"
-            className="neumorphic-button"
+            className="panel-action-btn"
             onClick={() => {
               recommendations.forEach(s => onAddToQueue(s));
               onClose();
             }}
           >
-            <ListPlus size={16} style={{ marginRight: '6px' }} />
-            Add All to Queue
+            <ListPlus size={16} /> Add all to queue
           </button>
-          <button type="button" className="neumorphic-button neumorphic-button--primary" onClick={onClose}>
+          <button type="button" className="btn-primary" onClick={onClose}>
             Done
           </button>
         </div>

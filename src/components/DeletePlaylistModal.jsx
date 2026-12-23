@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Trash2, AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 
 export function DeletePlaylistModal({
@@ -32,13 +32,7 @@ export function DeletePlaylistModal({
         onClick={e => e.stopPropagation()}
       >
         <div className="modal-header">
-          <div className="modal-title-row">
-            <Trash2 className="modal-icon delete-playlist-icon" size={20} />
-            <div>
-              <h2 id="delete-playlist-title" className="modal-title">Delete Playlist</h2>
-              <p className="modal-subtitle">Permanent removal from playlists</p>
-            </div>
-          </div>
+          <h2 id="delete-playlist-title" className="modal-title">Delete {playlist.name}?</h2>
           <button
             type="button"
             className="icon-btn"
@@ -46,17 +40,12 @@ export function DeletePlaylistModal({
             disabled={isDeleting}
             aria-label="Close dialog"
           >
-            <X size={18} />
+            <X size={20} />
           </button>
         </div>
 
         <div className="delete-playlist-body">
-          <p id="delete-playlist-desc" className="delete-playlist-desc">
-            Are you sure you want to delete <strong>&ldquo;{playlist.name}&rdquo;</strong>?
-          </p>
-          <p className="delete-playlist-subtext">
-            Songs in this playlist will remain in your library.
-          </p>
+          <p id="delete-playlist-desc">The playlist goes for good. Its songs stay in your library.</p>
           {error && (
             <div className="delete-playlist-error" role="alert">
               <AlertTriangle size={16} />
@@ -69,7 +58,7 @@ export function DeletePlaylistModal({
           <button
             ref={cancelBtnRef}
             type="button"
-            className="panel-action-btn delete-playlist-cancel-btn"
+            className="panel-action-btn"
             data-dialog-autofocus
             onClick={onClose}
             disabled={isDeleting}
@@ -79,11 +68,11 @@ export function DeletePlaylistModal({
           </button>
           <button
             type="button"
-            className="btn-danger delete-playlist-confirm-btn"
+            className="btn-danger"
             onClick={() => onConfirm(playlist)}
             disabled={isDeleting}
           >
-            {isDeleting ? 'Deleting…' : 'Delete Playlist'}
+            {isDeleting ? 'Deleting…' : 'Delete playlist'}
           </button>
         </div>
       </div>

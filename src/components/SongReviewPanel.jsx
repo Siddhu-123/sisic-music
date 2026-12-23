@@ -1,6 +1,6 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { useState } from 'react';
-import { CheckCircle2, Clock3, ExternalLink, Link2, Play, RefreshCw, ShieldAlert, Square, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Clock3, ExternalLink, Play, RefreshCw, ShieldAlert, Square, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { formatDurationSeconds, getKnownDurationSeconds, MAX_DOWNLOAD_DURATION_SECONDS } from '../services/downloadPolicy.js';
 import { toSafeHttpUrl } from '../services/outboundLinks.js';
@@ -59,13 +59,19 @@ function candidateDuration(value) {
 
 function candidateReason(candidate) {
   if (candidate.durationLimitExceeded) {
-    return `This source is ${candidateDuration(candidate.duration)} long and exceeds the ${formatDurationSeconds(MAX_DOWNLOAD_DURATION_SECONDS)} limit. Select it only if you approve downloading it.`;
+    return `This source is ${candidateDuration(candidate.duration)} long, over the ${formatDurationSeconds(MAX_DOWNLOAD_DURATION_SECONDS)} limit. Picking it approves the download.`;
   }
   if (candidate.selectionStatus === 'safety-filtered') {
-    return 'The automatic safety filter flagged this result. Inspect it before selecting.';
+    return 'This looked wrong to the automatic check. Play it before you pick it.';
   }
-  return candidate.reason || 'Possible match from YouTube search.';
+  return candidate.reason || 'Found by searching YouTube.';
 }
+
+const JOB_LABELS = {
+  queued: 'Waiting for the Mac app', downloading: 'Downloading', done: 'Ready to play', error: 'Failed', failed: 'Failed',
+  'needs-review': 'Needs a source', cancelled: 'Cancelled',
+};
+const QUALITY_LABELS = { approved: 'Approved', rejected: 'Rejected', 'needs-review': 'Not checked yet' };
 
 export function SongReviewPanel({
   song,
@@ -107,27 +113,22 @@ export function SongReviewPanel({
       <section ref={dialogRef} className="song-review-panel" role="dialog" aria-modal="true" aria-labelledby="song-review-title" tabIndex={-1}>
         <div className="panel-header">
           <div>
-            <h2 id="song-review-title">Song specification</h2>
-            <p className="song-review-panel__subtitle">Review the source and replace a noisy or incorrect recording.</p>
+            <h2 id="song-review-title">{displayTrackTitle(song.track) || 'Choose a source'}</h2>
+            <p className="song-review-panel__subtitle">{song.artist}{song.album ? ` · ${song.album}` : ''}</p>
           </div>
-          <button type="button" data-dialog-autofocus className="icon-btn" onClick={() => { if (!busy) onClose(); }} disabled={busy} aria-label="Close song specification"><X size={20} /></button>
+          <button type="button" data-dialog-autofocus className="icon-btn" onClick={() => { if (!busy) onClose(); }} disabled={busy} aria-label="Close source review"><X size={20} /></button>
         </div>
 
-        <div className="song-review-panel__song">
-          <strong>{displayTrackTitle(song.track)}</strong>
-          <span>{song.artist}{song.album ? ` · ${song.album}` : ''}</span>
-        </div>
-
-        <dl className="song-review-panel__details">
-          <div><dt>Quality review</dt><dd>{song.qualityStatus || 'Not reviewed'}</dd></div>
-          <div><dt>Worker status</dt><dd>{job?.status || (song.driveFileId ? 'done' : 'not queued')}</dd></div>
-          <div><dt>Drive file</dt><dd>{song.filename || song.driveFileId || 'Not uploaded'}</dd></div>
-          {song.sourceTitle && <div><dt>Selected title</dt><dd>{song.sourceTitle}</dd></div>}
+        <dl className="facts">
+          <div><dt>Status</dt><dd>{JOB_LABELS[job?.status] || (song.driveFileId ? 'Ready to play' : 'Not requested')}</dd></div>
+          {song.qualityStatus && <div><dt>Your check</dt><dd>{QUALITY_LABELS[song.qualityStatus] || song.qualityStatus}</dd></div>}
+          <div><dt>Drive file</dt><dd>{song.filename || song.driveFileId || 'None yet'}</dd></div>
+          {song.sourceTitle && <div><dt>Taken from</dt><dd>{song.sourceTitle}</dd></div>}
           {song.sourceUploader && <div><dt>Uploader</dt><dd>{song.sourceUploader}</dd></div>}
-          {song.sourceSelectionMode && <div><dt>Selection mode</dt><dd>{song.sourceSelectionMode}</dd></div>}
-          {songDuration && <div><dt>Duration</dt><dd>{formatDurationSeconds(songDuration)}{songDuration > MAX_DOWNLOAD_DURATION_SECONDS ? ' · over limit' : ''}</dd></div>}
+          {song.sourceSelectionMode && <div><dt>Chosen by</dt><dd>{/manual|user/i.test(song.sourceSelectionMode) ? 'You' : 'Automatic match'}</dd></div>}
+          {songDuration && <div><dt>Length</dt><dd>{formatDurationSeconds(songDuration)}{songDuration > MAX_DOWNLOAD_DURATION_SECONDS ? ' (over 8 minutes)' : ''}</dd></div>}
           {sourceUrl && (
-            <div><dt>Source URL</dt><dd><a href={sourceUrl} target="_blank" rel="noreferrer">Open source</a></dd></div>
+            <div><dt>Source</dt><dd><a href={sourceUrl} target="_blank" rel="noreferrer">Open it</a></dd></div>
           )}
         </dl>
 
@@ -137,10 +138,9 @@ export function SongReviewPanel({
           <section className="song-review-candidates" aria-labelledby="song-review-candidates-title">
             <div className="song-review-candidates__header">
               <div>
-                <h3 id="song-review-candidates-title">Worker could not decide</h3>
-                <p>Choose the result that is actually the song. Tap Preview to watch its first 20 seconds, or open on YouTube. Your choices improve future ranking.</p>
+                <h3 id="song-review-candidates-title">Which one is the song?</h3>
+                <p>Play the first 20 seconds of each, then pick. Your picks make later matches better.</p>
               </div>
-              <span>{visibleCandidates.length} to review</span>
             </div>
 
             {visibleCandidates.length === 0 ? (
@@ -188,7 +188,7 @@ export function SongReviewPanel({
                         )}
                         <span className={`song-review-candidate__badge ${isFiltered || isDurationFiltered ? 'song-review-candidate__badge--filtered' : ''}`}>
                           {isDurationFiltered ? <Clock3 size={13} /> : isFiltered ? <ShieldAlert size={13} /> : <CheckCircle2 size={13} />}
-                          {isDurationFiltered ? 'Over 8-minute limit' : isFiltered ? 'Safety filtered' : 'Possible match'}
+                          {isDurationFiltered ? 'Over 8 minutes' : isFiltered ? 'Check this one' : 'Possible match'}
                         </span>
                       </div>
                       <div className="song-review-candidate__body">
@@ -241,24 +241,23 @@ export function SongReviewPanel({
         <div className="song-review-panel__actions">
           <button className="panel-action-btn" onClick={() => onApprove(song)} disabled={busy}>
             <ThumbsUp size={16} />
-            <span>This is the correct studio song</span>
+            <span>The current file is right</span>
           </button>
           <button className="panel-action-btn" onClick={() => onRetryStudio(song)} disabled={busy}>
             <RefreshCw size={16} />
-            <span>{busy ? 'Queueing...' : 'Search again for another source'}</span>
+            <span>{busy ? 'Sending…' : 'Search again'}</span>
           </button>
           {canTrashRequest && (
             <button className="panel-action-btn" onClick={() => onTrashRequest(song)} disabled={busy}>
               <Trash2 size={16} />
-              <span>Trash download request</span>
+              <span>Remove this request</span>
             </button>
           )}
         </div>
 
         <div className="song-review-panel__link-form">
-          <label htmlFor="replacement-youtube-url">Use a specific YouTube link</label>
+          <label htmlFor="replacement-youtube-url">Or paste a YouTube link</label>
           <div className="song-review-panel__link-row song-review-panel__youtube">
-            <Link2 size={16} />
             <input
               id="replacement-youtube-url"
               type="url"
@@ -268,10 +267,10 @@ export function SongReviewPanel({
               disabled={busy}
             />
             <button type="button" className="btn-primary" onClick={() => onUseYoutubeLink(song, youtubeUrl)} disabled={busy || !isYouTubeUrl(youtubeUrl.trim())}>
-              {busy ? 'Replacing…' : 'Replace'}
+              {busy ? 'Replacing…' : 'Use link'}
             </button>
           </div>
-          <small>The worker will extract audio from this link, upload the replacement, then remove the old Drive file.</small>
+          <small>The Mac app downloads it, uploads it to Drive, then removes the old file.</small>
         </div>
       </section>
     </div>

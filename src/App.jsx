@@ -32,6 +32,7 @@ import { expandPlaybackSummaries } from './services/playbackRetention.js';
 import { useAudioPlayer } from './hooks/useAudioPlayer.js';
 import { useAuth, DRIVE_FOLDER_ID } from './hooks/useAuth.js';
 import { seedTestLibraryIfEmpty } from './services/testLibrarySeed.js';
+import { displayTrackTitle } from './services/titleClean.js';
 import { AsyncArtworkImage, DownloadStatusPanel, ImportStatusPanel, MacWorkerTasksPanel, PlayerBar, SongCard, SongInfoPanel, SongReviewPanel, LoginScreen, SyncBanner } from './components/Components.jsx';
 import { PlaylistTile } from './components/PlaylistTile.jsx';
 import { groupAlbums, groupArtists, songMatchesFilter, albumFilterLabel } from './services/libraryGroups.js';
@@ -3248,7 +3249,7 @@ function App() {
                 <h3>Largest songs</h3>
                 {largestReadySongs.map(song => (
                   <button key={song.songKey} type="button" className="storage-list__row" onClick={() => setSongInfo(song)}>
-                    <span>{song.track}<small>{song.artist}</small></span>
+                    <span className="track-row__name"><strong>{displayTrackTitle(song.track)}</strong><small>{song.artist}</small></span>
                     <em>{formatBytes(song.size)}</em>
                   </button>
                 ))}
@@ -3294,7 +3295,7 @@ function App() {
               {playlistPicker.song && <><div className="playlist-picker__song">
                 <AsyncArtworkImage song={playlistPicker.song} className="playlist-picker__song-art" size={100} sizes="52px" />
                 <div>
-                  <strong>{playlistPicker.song.track}</strong>
+                  <strong>{displayTrackTitle(playlistPicker.song.track)}</strong>
                   <span>{playlistPicker.song.artist}</span>
                 </div>
               </div>

@@ -1,8 +1,9 @@
 import { displayTrackTitle } from '../services/titleClean.js';
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { queueItemKey } from '../queueManager.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
-import { X, Shuffle, Repeat, Clock3, AlertTriangle, Cloud, Trash2, ChevronUp, ChevronDown, GripVertical, Search, Music2 } from 'lucide-react';
+import { X, Shuffle, Repeat, ChevronUp, ChevronDown, GripVertical, Search } from 'lucide-react';
+import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { pickedByLabel } from '../services/memoryView.js';
 import { isAppPick } from '../services/listeningMemory.js';
@@ -12,10 +13,11 @@ const REPEAT_LABELS = { off: 'Repeat off', one: 'Repeat one', all: 'Repeat all' 
 
 function queueStatus(song, jobBySongKey) {
   const job = jobBySongKey?.get(song.songKey) || song.downloadJob;
-  if (song.driveFileId) return { label: 'Ready', icon: Cloud, className: 'queue-pill--ready' };
-  if (job?.status === 'error' || job?.status === 'failed') return { label: 'Failed', icon: AlertTriangle, className: 'queue-pill--error' };
-  if (job?.status === 'downloading') return { label: 'Downloading', icon: Clock3, className: 'queue-pill--working' };
-  if (job?.status === 'queued') return { label: 'Queued', icon: Clock3, className: 'queue-pill--queued' };
+  // Playable is the normal case, so only the exceptions get a label.
+  if (song.driveFileId) return null;
+  if (job?.status === 'error' || job?.status === 'failed') return { label: 'Failed', className: 'queue-pill--error' };
+  if (job?.status === 'downloading') return { label: 'Downloading', className: 'queue-pill--working' };
+  if (job?.status === 'queued') return { label: 'Queued', className: 'queue-pill--queued' };
   return null;
 }
 
@@ -70,10 +72,9 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
   const positions = useRef(new Map());
   const upcomingStartIndex = player.currentSong ? queueIndex + 1 : Math.max(0, queueIndex);
   const searchableUpcoming = useMemo(
-    () => selectUpcomingQueueItems({ queue, queueIndex, currentSong: player.currentSong }).map(({ song, position }, idx) => ({
+    () => selectUpcomingQueueItems({ queue, queueIndex, currentSong: player.currentSong }).map(({ song, position }) => ({
       song,
       position,
-      upcomingNumber: idx + 1,
       searchText: `${song.track || ''} ${song.artist || ''} ${song.album || ''}`.toLocaleLowerCase(),
     })),
     [queue, queueIndex, player.currentSong],
@@ -123,8 +124,9 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
   const renderProvenance = song => {
     const picker = song._pickedBy || 'context';
     const label = pickedByLabel(picker);
-    if (!label) return null;
-    const why = isAppPick(picker) && song.reasons?.length ? song.reasons.slice(0, 2).join(' · ') : null;
+    // Rows from the list you started need no explanation; only the app's own picks do.
+    if (!label || !isAppPick(picker)) return null;
+    const why = song.reasons?.length ? song.reasons.slice(0, 2).join(' · ') : null;
     return (
       <span className="queue-why">
         <span className={`pick-chip pick-chip--${picker}`} title={`Picked by: ${label}`}>{label}</span>
@@ -136,10 +138,9 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
   const renderStatus = (song) => {
     const status = queueStatus(song, jobBySongKey);
     if (!status) return null;
-    const Icon = status.icon;
     return (
       <span className={`queue-pill ${status.className}`}>
-        <Icon size={11} /> {status.label}
+        {status.label}
         {(status.className === 'queue-pill--error' || status.className === 'queue-pill--queued') && onRetry && (
           <button className="queue-pill__retry" onClick={() => onRetry(song)} aria-label={`Retry ${displayTrackTitle(song.track)}`}>
             Retry
@@ -160,38 +161,39 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
     >
       <div className="queue-panel__header">
         <h2 id="queue-panel-title">Queue</h2>
+        <button data-dialog-autofocus className="icon-btn" onClick={onClose} aria-label="Close queue"><X size={20} /></button>
+      </div>
         <div className="queue-panel__actions">
           <button
-            className={`icon-btn queue-shuffle-btn ${shuffleMode !== 'off' ? 'queue-shuffle-btn--active' : ''}`}
+            className={`explore-chip${shuffleMode !== 'off' ? ' is-active' : ''}`}
+            aria-pressed={shuffleMode !== 'off'}
             onClick={toggleShuffle}
             title={`Shuffle: ${SHUFFLE_LABELS[shuffleMode]}`}
             aria-label={`Shuffle: ${SHUFFLE_LABELS[shuffleMode]}`}
           >
             <Shuffle size={16} />
-            <span className="queue-shuffle-label">{SHUFFLE_LABELS[shuffleMode]}</span>
+            {shuffleMode === 'smart' ? 'Smart shuffle' : 'Shuffle'}
           </button>
           <button
-            className={`icon-btn queue-shuffle-btn ${repeatMode !== 'off' ? 'queue-shuffle-btn--active' : ''}`}
+            className={`explore-chip${repeatMode !== 'off' ? ' is-active' : ''}`}
+            aria-pressed={repeatMode !== 'off'}
             onClick={toggleRepeat}
             title={REPEAT_LABELS[repeatMode]}
             aria-label={REPEAT_LABELS[repeatMode]}
           >
             <Repeat size={16} />
-            <span className="queue-shuffle-label">{repeatMode === 'one' ? 'One' : repeatMode === 'all' ? 'All' : 'Off'}</span>
+            {repeatMode === 'one' ? 'Repeat one' : repeatMode === 'all' ? 'Repeat all' : 'Repeat'}
           </button>
-          <button className="icon-btn" onClick={handleClearQueue} disabled={queue.length === 0} aria-label="Clear queue" title="Clear queue">
-            <Trash2 size={16} />
-          </button>
-          <button data-dialog-autofocus className="icon-btn" onClick={onClose} aria-label="Close queue">
-            <X size={18} />
+          <span className="queue-panel__spacer" />
+          <button className="text-btn" onClick={handleClearQueue} disabled={queue.length === 0} aria-label="Clear queue">
+            Clear
           </button>
         </div>
-      </div>
 
-      <label className="queue-search"><Search size={16} /><input aria-label="Filter queue" placeholder="Filter queue" value={query} onChange={e => { setQuery(e.target.value); setLimit(50); }} /></label>
+      <label className="queue-search search-box"><Search size={16} className="search-box__icon" /><input type="search" aria-label="Filter queue" placeholder="Find in queue" value={query} onChange={e => { setQuery(e.target.value); setLimit(50); }} /></label>
       {player.currentSong && (
         <div className="queue-section">
-          <div className="queue-section__label">Now Playing</div>
+          <div className="queue-section__label">Playing</div>
           <div
             className="queue-item queue-item--active queue-item--clickable"
             role="button"
@@ -210,6 +212,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
             title="Pause or resume"
           >
             <div className={`queue-item__bars ${player.isPlaying ? '' : 'queue-item__bars--paused'}`}><span /><span /><span /></div>
+            <AsyncArtworkImage song={player.currentSong} size={96} sizes="44px" alt="" className="queue-item__art" />
             <div className="queue-item__info">
               <span className="queue-item__title">{displayTrackTitle(player.currentSong.track)}</span>
               <span className="queue-item__artist">{player.currentSong.artist}</span>
@@ -222,16 +225,15 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
 
       <div className="queue-section">
         <div className="queue-section__label">
-          Next Up {searchableUpcoming.length > 0 && `(${searchableUpcoming.length})`}
+          Next {searchableUpcoming.length > 0 && <small>{searchableUpcoming.length.toLocaleString()} songs</small>}
         </div>
         {upcoming.length === 0 ? (
           <div className="empty-state queue-empty" role="status">
-            <Music2 size={24} />
-            <h3>{query ? 'No matching tracks' : 'No upcoming tracks'}</h3>
+            <h3>{query ? 'No songs match' : 'Nothing queued'}</h3>
           </div>
         ) : (
           <div className="queue-list" ref={listRef}>
-            {upcoming.map(({ song, position: queuePosition, upcomingNumber }) => {
+            {upcoming.map(({ song, position: queuePosition }) => {
               return (
               <div
                 key={queueItemKey(song)}
@@ -260,7 +262,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
                     event.currentTarget.setPointerCapture(event.pointerId);
                   }} onPointerMove={moveDrag} onPointerUp={finishDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
                 ><GripVertical size={16} /></button>
-                <span className="queue-item__num">{upcomingNumber}</span>
+                <AsyncArtworkImage song={song} size={96} sizes="44px" alt="" className="queue-item__art" />
                 <div className="queue-item__info">
                   <span className="queue-item__title">{displayTrackTitle(song.track)}</span>
                   <span className="queue-item__artist">{song.artist}</span>
@@ -281,7 +283,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
               </div>
               );
             })}
-            {filtered.length > limit && <button className="btn-primary" onClick={() => setLimit(value => value + 50)}>Show more ({filtered.length - limit})</button>}
+            {filtered.length > limit && <button className="load-more-btn" onClick={() => setLimit(value => value + 50)}>Show more ({filtered.length - limit})</button>}
           </div>
         )}
       </div>

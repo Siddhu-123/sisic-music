@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Sliders, X, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { X, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { audioGraph, EQ_FREQUENCIES, EQ_PRESETS } from '../services/audioGraph.js';
 import {
   EQ_CURVE_FREQUENCIES,
@@ -126,11 +126,10 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
       >
         <div className="modal-header">
           <div className="modal-title-row">
-            <Sliders className="modal-icon" size={20} />
-            <h2 id="equalizer-title" className="modal-title">Audio Equalizer</h2>
+            <h2 id="equalizer-title" className="modal-title">Equalizer</h2>
           </div>
-          <button type="button" className="neumorphic-button neumorphic-button--icon" onClick={onClose} aria-label="Close Equalizer">
-            <X size={18} />
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close Equalizer">
+            <X size={20} />
           </button>
         </div>
 
@@ -147,10 +146,10 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
           </button>
           <p className="eq-headroom" role="status">
             {!eqEnabled
-              ? 'Bypassed: audio passes through unchanged. Your settings are kept.'
+              ? 'Off. Your settings are kept.'
               : cutDb < 0
-                ? <>Headroom <strong>{cutDb.toFixed(1)} dB</strong>. Turned down automatically so boosts can&apos;t clip.</>
-                : 'No boost, so no headroom is needed.'}
+                ? <>Turned down <strong>{Math.abs(cutDb).toFixed(1)} dB</strong> so the boosts don&apos;t distort.</>
+                : 'Nothing is boosted.'}
           </p>
         </div>
 
@@ -203,8 +202,8 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
                 aria-label="Preset name"
                 autoFocus
               />
-              <button type="submit" className="neumorphic-button neumorphic-button--primary">Save</button>
-              <button type="button" className="neumorphic-button" onClick={() => { setSaving(false); setMessage(''); }}>Cancel</button>
+              <button type="submit" className="btn-primary">Save</button>
+              <button type="button" className="panel-action-btn" onClick={() => { setSaving(false); setMessage(''); }}>Cancel</button>
             </form>
           )}
           {message && <p className="eq-message" role="status">{message}</p>}
@@ -224,7 +223,7 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
                     step={EQ_GAIN_STEP}
                     value={gain}
                     onChange={(e) => onSetGain(index, Number(e.target.value))}
-                    className="eq-slider vertical"
+                    className="eq-slider"
                     aria-label={`${longFrequency(freq)} band gain`}
                     aria-orientation="vertical"
                     aria-valuetext={`${formatGain(gain)} decibels`}
@@ -239,15 +238,14 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
         <div className="modal-footer">
           <button
             type="button"
-            className="neumorphic-button"
+            className="panel-action-btn"
             onClick={() => onSetPreset('flat')}
           >
-            <RotateCcw size={15} style={{ marginRight: '6px' }} />
-            Reset to Flat
+            <RotateCcw size={16} /> Reset
           </button>
           <button
             type="button"
-            className="neumorphic-button neumorphic-button--primary"
+            className="btn-primary"
             onClick={onClose}
           >
             Done
