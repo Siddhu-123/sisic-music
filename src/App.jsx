@@ -2904,7 +2904,7 @@ function App() {
             actionDisabled={isAuthorizing}
           />
         )}
-        <ImportStatusPanel jobs={importJobs} embeddingJobs={embeddingJobs} />
+        {view !== VIEWS.CONSTELLATION && <ImportStatusPanel jobs={importJobs} embeddingJobs={embeddingJobs} showFailed={view === VIEWS.DOWNLOADS} />}
 
 
         {view === VIEWS.HOME && (

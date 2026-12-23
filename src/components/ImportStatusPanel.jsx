@@ -12,20 +12,23 @@ const IMPORT_STATUS_LABELS = {
 // Song keys read "artist::track"; show them as a person would write them.
 const songNameFromKey = key => String(key || 'Song').split(/::|\|/).reverse().join(' by ');
 
-export function ImportStatusPanel({ jobs = [], embeddingJobs = [] }) {
-  const activeJobs = jobs.filter(job => !['complete', 'duplicate'].includes(job.status));
-  const activeEmbeddings = embeddingJobs.filter(job => ['queued', 'processing', 'failed'].includes(job.status));
+// Failed imports have nothing left to do, so they are listed on Downloads only.
+export function ImportStatusPanel({ jobs = [], embeddingJobs = [], showFailed = false }) {
+  const isShown = job => showFailed || job.status !== 'failed';
+  const activeJobs = jobs.filter(job => !['complete', 'duplicate'].includes(job.status) && isShown(job));
+  const activeEmbeddings = embeddingJobs.filter(job => ['queued', 'processing', 'failed'].includes(job.status) && isShown(job));
   const visibleJobs = activeJobs.slice(0, 5);
   const visibleEmbeddings = activeEmbeddings.slice(0, 3);
   const extraJobs = Math.max(0, activeJobs.length - visibleJobs.length);
   const extraEmbeddings = Math.max(0, activeEmbeddings.length - visibleEmbeddings.length);
-  const totalActive = activeJobs.length + activeEmbeddings.length;
+  const failed = [...activeJobs, ...activeEmbeddings].filter(job => job.status === 'failed').length;
+  const left = activeJobs.length + activeEmbeddings.length - failed;
   if (!visibleJobs.length && !visibleEmbeddings.length) return null;
   return (
     <section className="import-status-panel" aria-label="Imports">
       <div className="import-status-panel__header">
         <strong>Adding your music</strong>
-        <span>{totalActive.toLocaleString()} left</span>
+        <span>{[left && `${left.toLocaleString()} left`, failed && `${failed.toLocaleString()} failed`].filter(Boolean).join(', ')}</span>
       </div>
       <div className="import-status-panel__list">
         {visibleJobs.map(job => {
