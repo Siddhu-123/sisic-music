@@ -171,6 +171,7 @@ summary::-webkit-details-marker { display: none; }
 .song-metadata-link:hover { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
+.is-spinning { animation: spin 1s linear infinite; }
 @keyframes bar-bounce { 0%, 100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }
 @keyframes sheet-in { from { transform: translateY(24px); opacity: 0; } }
 @keyframes fade-in { from { opacity: 0; } }
@@ -326,6 +327,7 @@ select {
 }
 .empty-state { display: grid; justify-items: center; gap: var(--s2); max-width: 420px; margin: clamp(40px, 12vh, 120px) auto; text-align: center; color: var(--muted); }
 .empty-state.is-short { margin-block: var(--s7) var(--s5); }
+.empty-state > * { max-width: 100%; overflow-wrap: anywhere; }
 .empty-state + .youtube-search { display: flex; margin: 0 auto; }
 .empty-state + .youtube-note { text-align: center; }
 /* Once YouTube has answered, the results matter more than what the library lacks. */
@@ -350,6 +352,8 @@ select {
 @media (max-width: 960px) {
   body:has(.expanded-player) .toast-container { top: calc(env(safe-area-inset-top, 0px) + 64px); bottom: auto; }
 }
+/* A dialog's buttons sit at its foot; the message must not cover them. */
+body:has(.modal-backdrop:not(.modal-backdrop--side), .modal-overlay) .toast-container { top: calc(env(safe-area-inset-top, 0px) + 16px); bottom: auto; }
 .toast__message { overflow-wrap: anywhere; }
 .toast__action { min-height: 32px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 

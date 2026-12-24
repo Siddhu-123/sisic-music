@@ -10,8 +10,10 @@ export function PlaybackSettings({ player }) {
   const ref = useRef(null);
   useEffect(() => {
     const close = event => { if (ref.current?.open && !ref.current.contains(event.target)) ref.current.open = false; };
+    const leave = () => { if (ref.current?.open) ref.current.open = false; };
     document.addEventListener('pointerdown', close);
-    return () => document.removeEventListener('pointerdown', close);
+    window.addEventListener('hashchange', leave);
+    return () => { document.removeEventListener('pointerdown', close); window.removeEventListener('hashchange', leave); };
   }, []);
   return <details ref={ref} className="playback-settings" onKeyDown={event => {
     if (event.key !== 'Escape' || !ref.current?.open) return;

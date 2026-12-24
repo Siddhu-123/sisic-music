@@ -60,7 +60,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
       >
         <div className="modal-header">
             <div>
-              <h2 id="recommendations-title" className="modal-title">More Like This</h2>
+              <h2 id="recommendations-title" className="modal-title">Similar songs</h2>
               <p className="modal-subtitle">
                 {targetSong.track ? <>Closest to {displayTrackTitle(targetSong.track)}{targetSong.artist ? ` by ${targetSong.artist}` : ''}</> : 'Closest to the song you chose'}
               </p>
@@ -74,7 +74,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
           {recommendations.length === 0 ? (
             lookingUp
               ? <div className="empty-state" role="status">Finding similar songs…</div>
-              : <div className="empty-state">No recommendations found in your library yet.</div>
+              : <div className="empty-state">Nothing close to this one in your library yet.</div>
           ) : (
             recommendations.map((song) => {
               // Cosine similarity mapped directly; (s + 1) / 2 showed unrelated songs as a 50%+ match.

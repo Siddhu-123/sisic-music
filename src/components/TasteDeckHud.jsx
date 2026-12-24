@@ -153,14 +153,13 @@ function buildRealTrajectory(playbackEvents = [], songByKey = new Map()) {
   };
 }
 
-function calibratedMatchPct(song, profileVector, clusterVector, gemmaVectors) {
+/** How close a song is to the nearest of the listener's tastes; someone who loves two styles has two. */
+function calibratedMatchPct(song, tasteVectors, gemmaVectors) {
   const entry = gemmaVectors?.get?.(song?.songKey);
   const vec = entry?.vector || song?.vector;
   if (!vec) return null;
-  const target = clusterVector || profileVector;
-  const cos = target ? songCosine(vec, target) : null;
-  if (cos == null) return null;
-  return calibrateMatchCosine(cos, entry?.embeddingModel);
+  const cosines = tasteVectors.map(target => songCosine(vec, target)).filter(cos => cos != null);
+  return cosines.length ? calibrateMatchCosine(Math.max(...cosines), entry?.embeddingModel) : null;
 }
 
 function TrackList({ title, songs, getMatchPercent, onPlaySong, matchLabel }) {
@@ -182,8 +181,8 @@ function TrackList({ title, songs, getMatchPercent, onPlaySong, matchLabel }) {
             <strong>{displayTrackTitle(song.track)}</strong>
             <small>{song.artist}</small>
           </span>
-          {showBpm && <span className="track-row__num">{bpm ?? '–'}</span>}
-          {showMatch && <span className="track-row__num">{match !== null ? `${match}%` : '–'}</span>}
+          {showBpm && <span className="track-row__num">{bpm ?? ''}</span>}
+          {showMatch && <span className="track-row__num">{match !== null ? `${match}%` : ''}</span>}
         </button>
       ))}
     </section>
@@ -378,8 +377,7 @@ export function TasteDeckHud({
       interests,
       activeVectors,
       hasSignal: profile.hasSignal,
-      profileVector: profile.vector || interests[0]?.vector || null,
-      primaryClusterVec: interests[0]?.vector || profile.vector || null,
+      tasteVectors: [...interests.map(interest => interest.vector), profile.vector].filter(Boolean),
       focusMixes: focusMixes.slice(0, 4),
       focusRanked,
       trajectory: buildRealTrajectory(playbackEvents, songByKey),
@@ -392,7 +390,7 @@ export function TasteDeckHud({
 
   const getMatchPercent = song => (
     telemetry.hasSignal
-      ? calibratedMatchPct(song, telemetry.profileVector, telemetry.primaryClusterVec, telemetry.activeVectors)
+      ? calibratedMatchPct(song, telemetry.tasteVectors, telemetry.activeVectors)
       : null
   );
 

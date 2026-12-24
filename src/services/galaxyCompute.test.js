@@ -5,7 +5,6 @@ import {
   computeGalaxyWorkerRaw,
   createGalaxyWorkerHandler,
   hydrateGalaxyFromWorker,
-  labelCluster,
   packSongsForWorker,
   packVectorsForWorker,
 } from './galaxyCompute.js';
@@ -152,27 +151,8 @@ test('worker returns SYNC_REQUIRED when state is missing and computes subsets cl
   assert.deepEqual(hydrateGalaxyFromWorker(subsetSongs, res.reply), buildGalaxy(subsetSongs));
 });
 
-test('computeGalaxyWorkerRaw preserves cluster labels and handles empty inputs', () => {
+test('computeGalaxyWorkerRaw handles empty inputs', () => {
   const empty = computeGalaxyWorkerRaw([]);
   assert.equal(empty.indices.length, 0);
   assert.equal(empty.clustersMeta.length, 0);
-
-  const songs = [
-    { songKey: 'a1', track: 'One', artist: 'Artist X', genre: 'Jazz' },
-    { songKey: 'a2', track: 'Two', artist: 'Artist X', genre: 'Jazz' },
-  ];
-  assert.equal(labelCluster(songs), 'Jazz · Artist X');
-  const rockSongs = [
-    { songKey: 'r1', track: 'One', artist: 'Artist X', genre: 'Rock' },
-    { songKey: 'r2', track: 'Two', artist: 'Artist X', genre: 'Rock' },
-  ];
-  assert.equal(labelCluster(rockSongs), 'Rock · Artist X');
-});
-
-test('labelCluster never names a cluster after the Unknown Artist placeholder', () => {
-  const songs = [
-    { songKey: 'u1', track: 'One', artist: 'Unknown Artist', genre: 'Romantic' },
-    { songKey: 'u2', track: 'Two', artist: 'Unknown Artist', genre: 'Romantic' },
-  ];
-  assert.equal(labelCluster(songs), 'Romantic');
 });

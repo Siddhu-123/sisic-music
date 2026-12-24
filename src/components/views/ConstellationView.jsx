@@ -14,7 +14,7 @@ import {
   setCachedGalaxy,
 } from '../../services/galaxyService.js';
 import { songLinkProps } from '../songActions.js';
-import { getSongGenres, getSongMoods } from '../../services/exploreService.js';
+import { FEEL_WORDS, songTraits } from '../../services/regionLabels.js';
 import { formatPercentile } from '../../services/matchCalibration.js';
 import { useCompactLayout } from '../../hooks/useCompactLayout.js';
 import { PhoneSheet } from '../PhoneLayout.jsx';
@@ -538,8 +538,8 @@ export function ConstellationView({
     () => (selectedKey ? points.find(point => point.songKey === selectedKey) || null : null),
     [points, selectedKey],
   );
-  // Region names float at the middle of their stars, biggest region first.
-  const regionLabels = useMemo(() => clusters.map(cluster => {
+  // Region names float at the middle of their stars, biggest region first. A region with nothing clear in common has none.
+  const regionLabels = useMemo(() => clusters.filter(cluster => cluster.label).map(cluster => {
     const count = cluster.songs.length || 1;
     const sum = cluster.songs.reduce((acc, song) => ({ x: acc.x + song.x, y: acc.y + song.y, z: acc.z + song.z }), { x: 0, y: 0, z: 0 });
     return { clusterId: cluster.clusterId, label: cluster.label, count, x: sum.x / count, y: sum.y / count, z: sum.z / count };
@@ -639,10 +639,9 @@ export function ConstellationView({
     if (cached) return cached;
     const groups = new Map();
     for (const point of points) {
-      const source = getSourceSong(point);
+      const { style, feel, language } = songTraits(getSourceSong(point));
       const labels = new Set(
-        [...getSongGenres(source), ...getSongMoods(source)]
-          .filter(label => label && label !== 'Open format' && label !== 'Discovery'),
+        [...style, ...feel.map(name => FEEL_WORDS[name]), ...language],
       );
       for (const label of labels) {
         if (!groups.has(label)) groups.set(label, { label, songs: [], keys: new Set() });
@@ -653,8 +652,7 @@ export function ConstellationView({
     }
     const result = [...groups.values()]
       .filter(entry => entry.songs.length >= 2)
-      .sort((a, b) => b.songs.length - a.songs.length)
-      .slice(0, 12);
+      .sort((a, b) => b.songs.length - a.songs.length);
     categoriesCache.set(points, result);
     return result;
   }, [points]);
@@ -1403,7 +1401,7 @@ export function ConstellationView({
   const spaceName = galaxy.mode === 'audio' ? galaxy.audio.model : 'tags';
   const subtitle = `${points.length.toLocaleString()} of ${countLabel(totalReadyCount)}, placed by ${galaxy.mode === 'audio' ? 'how they sound' : 'artist, title and mood'}`;
   const anchorTitle = tasteOverlay.anchorTrack ? displayTrackTitle(tasteOverlay.anchorTrack) : '';
-  const filterName = selectedCluster?.label || selectedCategory;
+  const filterName = selectedCluster ? selectedCluster.label || 'Mixed' : selectedCategory;
   const closeSheet = () => setPhoneSheet('');
 
   const highlightControl = (
@@ -1471,7 +1469,9 @@ export function ConstellationView({
 
   const regionList = (
     <ul className="galaxy-regions" aria-label="Regions">
-      {clusters.map(({ clusterId, songs: clusterSongs, label }) => {
+      {clusters.map(({ clusterId, songs: clusterSongs, label: name, facts }) => {
+        const label = name || 'Mixed';
+        const evidence = (facts || []).map(fact => `${fact.label} ${Math.round(fact.share * 100)}%`).join(', ');
         const stats = tasteOverlay.clusterSummary?.get(clusterId);
         const fit = tasteOverlay.hasSignal && stats?.count ? Math.round((stats.sumFocus / stats.count) * 100) : null;
         const playable = clusterSongs.filter(song => song.driveFileId);
@@ -1488,7 +1488,7 @@ export function ConstellationView({
               onFocus={() => setHoveredClusterId(clusterId)}
               onBlur={() => setHoveredClusterId(-1)}
             >
-              <i /><span><strong>{label}</strong><small title={fit === null ? undefined : 'Average of how well its songs fit your taste'}>{countLabel(clusterSongs.length)}{fit === null ? '' : `, ${fit}% your taste`}</small></span>
+              <i /><span><strong>{label}</strong><small title={fit === null ? undefined : 'Average of how well its songs fit your taste'}>{countLabel(clusterSongs.length)}{fit === null ? '' : `, ${fit}% your taste`}</small>{evidence && <small className="galaxy-regions__why" title={`Songs here that are: ${evidence}`}>{evidence}</small>}</span>
             </button>
             {onPlayCluster && playable.length > 0 && <button type="button" className="icon-btn" aria-label={`Play ${label}`} title={`Play ${label}`} onClick={() => { onPlayCluster(playable); closeSheet(); }}><Play size={16} fill="currentColor" /></button>}
           </li>
@@ -1684,7 +1684,7 @@ export function ConstellationView({
           <div className="galaxy-tooltip" style={{ '--x': `${tooltipPos.x}px`, '--y': `${tooltipPos.y}px` }}>
             <strong>{displayTrackTitle(hoveredSong.track) || 'Unknown song'}</strong>
             <span>{hoveredSong.artist || 'Unknown artist'}</span>
-            {hoveredCluster && <span><i style={{ background: clusterColor(hoveredCluster.clusterId) }} />{hoveredCluster.label}</span>}
+            {hoveredCluster && <span><i style={{ background: clusterColor(hoveredCluster.clusterId) }} />{hoveredCluster.label || 'Mixed'}</span>}
             {hoveredStatus && (
               <span>
                 {hoveredStatus.label}

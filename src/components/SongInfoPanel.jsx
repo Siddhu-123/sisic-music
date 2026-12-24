@@ -1,6 +1,6 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { songLinkProps } from './songActions.js';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Play, SkipForward, Download, ListMusic, Plus, Trash2, RefreshCw, X, Copy, FolderOpen, Heart, Sparkles, Pencil } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { statusDetails } from './componentUtils.jsx';
@@ -20,9 +20,13 @@ import {
 } from '../services/offlineService.js';
 import { songFileFacts } from '../services/songFacts.js';
 
+// The form opens under the buttons, often below the fold.
+const showEditForm = form => form?.scrollIntoView({ block: 'nearest' });
+
 export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null }) {
   const dialogRef = useDialogFocus(true, onClose);
   const status = statusDetails(song);
+  const genres = song.styles?.length ? song.styles : [song.genre].filter(Boolean);
   const resting = (() => {
     const entry = listeningMemory?.memory?.get?.(song.songKey);
     if (!entry?.cooldownUntil || entry.cooldownUntil <= listeningMemory.now) return null;
@@ -153,14 +157,14 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
           {(!song.driveFileId || song.isDeleted) && <button type="button" className="panel-action-btn" onClick={() => onPrepare?.(song)} disabled={isDownloading}><Download size={16} /> Prepare on Drive</button>}
           <button type="button" className="panel-action-btn" onClick={() => onReview?.(song)}><RefreshCw size={16} /> Change source</button>
           {onSave && <button type="button" className="panel-action-btn" onClick={toggleEditing} aria-expanded={editing}><Pencil size={16} /> {editing ? 'Cancel edit' : 'Edit details'}</button>}
-          {onMarkDuplicate && <button type="button" className="panel-action-btn panel-action-btn--danger" onClick={() => onMarkDuplicate(song)}><Copy size={16} /> Mark duplicate</button>}
+          {onMarkDuplicate && <button type="button" className="panel-action-btn" onClick={() => onMarkDuplicate(song)}><Copy size={16} /> Mark duplicate</button>}
           {onRestoreDuplicate && <button type="button" className="panel-action-btn" onClick={() => onRestoreDuplicate(song)}><FolderOpen size={16} /> Restore to library</button>}
           {onDelete && song.driveFileId && <button type="button" className="panel-action-btn panel-action-btn--danger" onClick={() => onDelete(song)}><Trash2 size={16} /> Delete</button>}
         </div>
         {offlineState.status === 'failed' && offlineState.error && <p role="alert" className="song-info-panel__note song-info-panel__note--error">{offlineState.error}</p>}
 
         {editing && (
-          <div className="song-info-panel__edit-form">
+          <div className="song-info-panel__edit-form" ref={showEditForm}>
             <div className="song-info-panel__edit-grid">
               <label>Artist<input value={form.artist} onChange={event => setField('artist', event.target.value)} /></label>
               <label>Title<input value={form.track} onChange={event => setField('track', event.target.value)} /></label>
@@ -179,7 +183,7 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
         <dl className="facts">
           <div><dt>Artist</dt><dd>{song.artist ? <a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a> : 'Unknown artist'}</dd></div>
           {song.album && <div><dt>Album</dt><dd><a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a></dd></div>}
-          {song.genre && <div><dt>Genre</dt><dd><a {...songLinkProps('genre', song, onGoToGenre)}>{song.genre}</a></dd></div>}
+          {genres.length > 0 && <div><dt>Genre</dt><dd>{genres.map((genre, index) => <Fragment key={genre}>{index > 0 && ', '}<a {...songLinkProps('genre', { ...song, genre }, () => onGoToGenre?.({ ...song, genre }))}>{genre}</a></Fragment>)}</dd></div>}
           <div><dt>Added</dt><dd>{(() => {
             const value = song.dateCreated || song.dateAdded;
             if (!value) return 'Unknown';

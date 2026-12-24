@@ -1,5 +1,6 @@
 import { createDrivePack } from './drivePack.js';
 import { filterExploreSongs, rankedExploreSearch } from './exploreService.js';
+import { displayTrackTitle } from './titleClean.js';
 import { normalizeText } from '../songIdentity.js';
 
 // Sound fingerprints for "calm solo piano" style requests, written by mac-app/build_sound_pack.py:
@@ -121,7 +122,8 @@ export function pickSongs(action, { songs = [], vector = null, sounds = soundPac
     const mood = action.mood || MOODS.find(([, pattern]) => pattern.test(String(action.sound).toLowerCase()))?.[0];
     if (mood) pool = filterExploreSongs(pool, { mood });
     else if (action.sound || action.language) return [];
-    pool = byScore(pool, song => Number(song.playCount) || 0);
+    // Equal play counts come in a new order each time, not always from the letter A.
+    pool = byScore(pool, song => (Number(song.playCount) || 0) + Math.random() / 2);
   }
 
   const perArtist = new Map();
@@ -156,7 +158,7 @@ export async function runAction({ action, vector }, app) {
   }
   if (action.action === 'play') {
     await app.play(songs);
-    return { text: songs.length === 1 ? `Playing “${songs[0].track}” by ${songs[0].artist}.` : `Playing ${plural(songs.length)}.`, songs };
+    return { text: songs.length === 1 ? `Playing “${displayTrackTitle(songs[0].track)}” by ${songs[0].artist}.` : `Playing ${plural(songs.length)}.`, songs };
   }
   if (action.action === 'queue') {
     app.queue(songs);

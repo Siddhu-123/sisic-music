@@ -10,7 +10,6 @@ import {
 } from './matchCalibration.js';
 import {
   GALAXY_MAX_CLUSTERS,
-  appendClusterDetail,
   buildGalaxy,
   chooseGalaxySpace,
   clusterVectors,
@@ -22,7 +21,6 @@ import {
   frameCoordinates,
   getSourceSong,
   hydrateGalaxyFromWorker,
-  labelCluster,
   labelClusters,
   packSongsForWorker,
   packVectorsForWorker,
@@ -32,7 +30,6 @@ import {
 
 export {
   GALAXY_MAX_CLUSTERS,
-  appendClusterDetail,
   buildGalaxy,
   chooseGalaxySpace,
   clusterVectors,
@@ -42,7 +39,6 @@ export {
   frameCoordinates,
   getSourceSong,
   hydrateGalaxyFromWorker,
-  labelCluster,
   labelClusters,
   packSongsForWorker,
   packVectorsForWorker,
@@ -652,7 +648,7 @@ export function describeGalaxyTrackAndTransition(point, {
     bpm: bpmVal !== null && bpmVal > 0 ? Math.round(bpmVal) : null,
     musicalKey: point.musicalKey || '',
     energyPct: energyVal !== null ? Math.round(Math.max(0, Math.min(100, energyVal * 100))) : null,
-    clusterLabel: cluster?.label || 'Cluster',
+    clusterLabel: cluster?.label || 'Mixed',
     clusterSize: cluster?.songs?.length || 0,
     transition,
   };

@@ -25,7 +25,7 @@ export function cleanTrackTitle(title) {
  */
 export function displayTrackTitle(title) {
   const cleaned = cleanTrackTitle(title);
-  const first = cleaned.split(/\s*[|｜│]\s*/).map(part => part.replace(/^[\s:：;,•·~*_–—-]+/, '').trim()).find(part => /[\p{L}\p{N}]/u.test(part));
+  const first = cleaned.split(/\s*[|｜│]\s*/).map(part => part.replace(/^[\s:：;,•·~*_–—-]+|[\s:：;]+$/g, '').trim()).find(part => /[\p{L}\p{N}]/u.test(part));
   return (first || cleaned)
     .replace(/\s*[([](?:official\s+)?(?:music\s+|lyrical?\s+|full\s+)?(?:video|audio|lyrics?)(?:\s+song)?[)\]]/gi, '')
     .replace(/["＂“”]\s*([^"＂“”]*?)\s*["＂“”]/g, '"$1"')

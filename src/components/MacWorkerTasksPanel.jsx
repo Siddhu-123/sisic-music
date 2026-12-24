@@ -2,13 +2,15 @@ import { useState } from 'react';
 import { displayTrackTitle } from '../services/titleClean.js';
 import { RefreshCw } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
-import { workerTaskStatus } from './componentUtils.jsx';
+import { friendlyJobError, workerTaskStatus } from './componentUtils.jsx';
 import { useDriveUser } from '../hooks/useDriveUser.js';
 import { awaitsLongDownloadConfirmation, canActOnJob, filterWorkerTasks, jobNeedsRequesterDecision } from '../services/jobOwnership.js';
 
 export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenReadySong, canonicalRecordCount = null, onRetry, onReview, onRefresh }) {
   const user = useDriveUser();
   const [filter, setFilter] = useState('mine');
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => { setRefreshing(true); try { await onRefresh?.(); } finally { setRefreshing(false); } };
   const visibleTasks = filterWorkerTasks(tasks, user?.permissionId, filter);
   const queuedCount = visibleTasks.filter(task => task.workerJob?.status === 'queued').length;
   const activeCount = visibleTasks.filter(task => task.workerJob?.status === 'downloading').length;
@@ -36,7 +38,7 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
             <button type="button" aria-pressed={filter === 'mine'} onClick={() => setFilter('mine')}>Mine</button>
             <button type="button" aria-pressed={filter === 'everyone'} onClick={() => setFilter('everyone')}>Everyone</button>
           </div>
-          <button type="button" className="icon-btn" onClick={onRefresh} aria-label="Refresh requests" title="Refresh"><RefreshCw size={18} /></button>
+          <button type="button" className="icon-btn" onClick={refresh} disabled={refreshing} aria-label="Refresh requests" title="Refresh"><RefreshCw size={18} className={refreshing ? 'is-spinning' : undefined} /></button>
         </div>
       </header>
 
@@ -58,7 +60,7 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
                 <strong>{displayTrackTitle(task.track || job.track) || 'Untitled'}</strong>
                 <span>{task.artist || job.artist || 'Unknown artist'}{job.requester ? `, asked for by ${job.requester.displayName || 'someone else'}` : ''}</span>
                 {job.sourceFileId && <small>From your file{job.sourceFileName ? ` ${job.sourceFileName}` : ''}</small>}
-                {job.lastError && <small className="task-row__error">{job.lastError.replace(/^yt-dlp\b/i, 'The downloader')}</small>}
+                {job.lastError && <small className="task-row__error">{friendlyJobError(job.lastError)}</small>}
                 {readOnly && <small>Only the person who asked can decide this one.</small>}
               </div>
               <span className="task-row__status" data-tone={status.tone}>{status.label}</span>

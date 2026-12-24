@@ -201,8 +201,11 @@ function SongCardMenu({
       if (!cardRef.current?.contains(event.target) && !menuRef.current?.contains(event.target)) closeMenu();
     };
     document.addEventListener('pointerdown', handlePointerDownOutside);
+    // Back, or a link to another page: the tile this menu belongs to is gone.
+    window.addEventListener('hashchange', closeMenu);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDownOutside);
+      window.removeEventListener('hashchange', closeMenu);
     };
   }, [menuOpen, cardRef, menuRef, closeMenu]);
 
@@ -256,7 +259,7 @@ function SongCardMenu({
 
   const renderAction = item => {
     const Icon = item.Icon;
-    return <button key={item.slot} type="button" role="menuitem" className={`song-prototype-action song-prototype-action--${item.slot}${item.danger ? ' is-danger' : ''}`} onClick={event => runAction(event, item.action)} disabled={!menuOpen || item.disabled} aria-label={item.label} title={item.title || item.label}>
+    return <button key={item.slot} type="button" role="menuitem" className={`song-prototype-action song-prototype-action--${item.slot}${item.danger ? ' is-danger' : ''}`} data-dialog-autofocus={item.slot === 'play' || undefined} onClick={event => runAction(event, item.action)} disabled={!menuOpen || item.disabled} aria-label={item.label} title={item.title || item.label}>
       <span className="song-prototype-action__icon">
         {item.glyph && <span className="song-prototype-action__glyph" style={{ '--glyph': `url("${item.glyph}")` }} aria-hidden="true" />}
         {Icon && <Icon className="song-prototype-action__restore" size={22} strokeWidth={2.5} aria-hidden="true" />}

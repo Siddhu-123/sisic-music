@@ -15,6 +15,7 @@ const readCountry = () => {
 function useDiscover(what, params) {
   const key = what ? `${what}?${new URLSearchParams(params)}` : '';
   const [state, setState] = useState({ key: '', data: null, error: false });
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     if (!key) return undefined;
     let current = true;
@@ -22,8 +23,8 @@ function useDiscover(what, params) {
       .then(data => current && setState({ key, data, error: false }))
       .catch(() => current && setState({ key, data: null, error: true }));
     return () => { current = false; };
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { data: key ? state.data : null, busy: Boolean(key) && state.key !== key, error: state.key === key && state.error };
+  }, [key, tries]); // eslint-disable-line react-hooks/exhaustive-deps
+  return { data: key ? state.data : null, busy: Boolean(key) && state.key !== key, error: state.key === key && state.error, retry: () => { setState({ key: '', data: null, error: false }); setTries(count => count + 1); } };
 }
 
 const renderFrom = (songs, renderSong, sourceId) => {
@@ -80,16 +81,16 @@ export function YouTubeResults({ query, library, renderSong, onSavePlaylist }) {
   const [asked, setAsked] = useState('');
   const [saving, setSaving] = useState(false);
   const searching = !link && asked === query;
-  const { data, busy, error } = useDiscover(link?.type || (searching && 'search'), link ? { id: link.id } : { q: query });
+  const { data, busy, error, retry } = useDiscover(link?.type || (searching && 'search'), link ? { id: link.id } : { q: query });
   const songs = useMemo(() => matchLibrary(data?.songs || NO_SONGS, library), [data, library]);
   if (!link && !searching) {
     return youtube ? <button type="button" className="panel-action-btn youtube-search" onClick={() => setAsked(query)}><Search size={17} /> Search YouTube for “{query}”</button> : null;
   }
   const say = busy ? 'Looking on YouTube…'
-    : error ? 'YouTube did not answer. Check the link or try again.'
+    : error ? 'YouTube did not answer.'
       : data?.needsKey ? 'Playlist links need the YouTube key, which is not set up yet. A link to one song works.'
         : !songs.length ? 'No songs found on YouTube.' : '';
-  if (say) return <p className="youtube-note" role="status">{say}</p>;
+  if (say) return <div className="youtube-note" role="status">{say}{error && <button type="button" className="panel-action-btn" onClick={retry}>Try again</button>}</div>;
   const owned = songs.filter(song => song.driveFileId).length;
   const save = async () => { setSaving(true); try { await onSavePlaylist(data.title, songs); } finally { setSaving(false); } };
   return (

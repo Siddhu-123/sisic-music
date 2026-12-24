@@ -101,7 +101,7 @@ export function ExpandedPlayer({
     { label: 'Playlist', name: 'Add to playlist', icon: ListPlus, run: onAddToPlaylist },
     { label: 'Play next', icon: ListStart, run: onPlayNext },
     { label: 'Queue', name: 'Add to queue', icon: ListEnd, run: onAddToQueue },
-    onMoreLikeThis && { label: 'Similar', name: 'More Like This', icon: Sparkles, run: onMoreLikeThis },
+    onMoreLikeThis && { label: 'Similar', name: 'Similar songs', icon: Sparkles, run: onMoreLikeThis },
     { label: 'Info', name: 'Song info', icon: Info, run: onOpenSongInfo },
     onDrive
       ? { label: 'Fix source', name: 'Review the source', icon: RefreshCw, run: onReview }

@@ -1,8 +1,8 @@
-import { getSongKey, normalizeText } from '../songIdentity.js';
+import { getSongKey } from '../songIdentity.js';
 import { outcomeWeight } from './behaviourLearning.js';
 import { getSongEmbedding } from './tasteEmbeddingService.js';
 import { resolveEmbeddingMetadata } from './contextualRecommendationService.js';
-import { getSongGenres, getSongMoods } from './exploreService.js';
+import { describeRegions } from './regionLabels.js';
 import {
   calibrateRawCosineFallback,
   createPercentileRanker,
@@ -11,31 +11,15 @@ import {
 } from './matchCalibration.js';
 
 export const GALAXY_MAX_CLUSTERS = 8;
-const GENERIC_LABELS = new Set(['Open format', 'Discovery']);
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FRAME_SHELL = 1.2;
-const MAX_NORMALIZED_LABEL_CACHE = 12000;
 
-const normalizedLabelCache = new Map();
-const songLabelMetaCache = new WeakMap();
 const validatedGemmaVectorCache = new WeakMap();
 const validatedInlineVectorCache = new WeakMap();
 const sourceSongByPointCache = new WeakMap();
 
 export function getSourceSong(point) {
   return (point && sourceSongByPointCache.get(point)) || point;
-}
-
-function normalizeLabelText(label) {
-  const str = String(label || '');
-  let cached = normalizedLabelCache.get(str);
-  if (cached !== undefined) return cached;
-  cached = normalizeText(str);
-  if (normalizedLabelCache.size >= MAX_NORMALIZED_LABEL_CACHE) {
-    normalizedLabelCache.clear();
-  }
-  normalizedLabelCache.set(str, cached);
-  return cached;
 }
 
 function validateAndNormalizeUnit(vector, expectedDimensions) {
@@ -434,169 +418,9 @@ export function energyLabel(energy) {
   return 'Low-key chill';
 }
 
-function buildUniqueLabelEntries(labels) {
-  const seen = new Set();
-  const entries = [];
-  for (let i = 0; i < labels.length; i++) {
-    const label = labels[i];
-    const key = normalizeLabelText(label);
-    if (!key || GENERIC_LABELS.has(label) || seen.has(key)) continue;
-    seen.add(key);
-    entries.push({ key, label });
-  }
-  return entries;
-}
-
-function computeSongLabelMeta(song) {
-  const genres = Array.isArray(song._galaxyGenres) ? song._galaxyGenres : getSongGenres(song);
-  const moods = Array.isArray(song._galaxyMoods) ? song._galaxyMoods : getSongMoods(song);
-  const songFacets = [...genres, ...moods];
-  const artists = String(song.artist || '')
-    .split(/\s*(?:[,;&]|\b(?:feat(?:uring)?|ft)\b\.?)\s*/i)
-    .map(artist => artist.trim())
-    // "Unknown Artist" is the placeholder for songs with no artist; never name a cluster after it.
-    .filter(artist => artist && !/^unknown artist$/i.test(artist));
-  const year = Number(song.year || String(song.releaseDate || '').slice(0, 4));
-  const era = Number.isInteger(year) && year >= 1000 ? `${Math.floor(year / 10) * 10}s` : '';
-  const energy = parseFiniteNumber(song.energy);
-  const facets = buildUniqueLabelEntries(songFacets);
-  const leadArtistList = buildUniqueLabelEntries(artists.slice(0, 1));
-  const traits = buildUniqueLabelEntries([...songFacets, ...artists, energyLabel(energy), era]);
-  return {
-    artist: song.artist,
-    track: song.track,
-    genre: song.genre,
-    year: song.year,
-    releaseDate: song.releaseDate,
-    energy: song.energy,
-    facets,
-    leadArtist: leadArtistList[0] || null,
-    traits,
-  };
-}
-
-function getSongLabelMeta(song) {
-  if (!song || typeof song !== 'object') return computeSongLabelMeta(song || {});
-  const cached = songLabelMetaCache.get(song);
-  if (
-    cached
-    && cached.artist === song.artist
-    && cached.track === song.track
-    && cached.genre === song.genre
-    && cached.year === song.year
-    && cached.releaseDate === song.releaseDate
-    && cached.energy === song.energy
-  ) {
-    return cached;
-  }
-  const meta = computeSongLabelMeta(song);
-  songLabelMetaCache.set(song, meta);
-  return meta;
-}
-
-function tallyPrecomputedLabels(counts, entries) {
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    const existing = counts.get(entry.key);
-    if (existing) existing.count++;
-    else counts.set(entry.key, { label: entry.label, count: 1 });
-  }
-}
-
-export function appendClusterDetail(label, detail) {
-  const words = new Set(normalizeLabelText(label).split(' '));
-  return !detail || normalizeLabelText(detail).split(' ').some(word => words.has(word))
-    ? label
-    : `${label} · ${detail}`;
-}
-
-const byCount = ([, a], [, b]) => b.count - a.count;
-
-function describeCluster(songs) {
-  const facets = new Map();
-  const leadArtists = new Map();
-  const traits = new Map();
-  for (let i = 0; i < songs.length; i++) {
-    const meta = getSongLabelMeta(songs[i]);
-    tallyPrecomputedLabels(facets, meta.facets);
-    if (meta.leadArtist) {
-      const existing = leadArtists.get(meta.leadArtist.key);
-      if (existing) existing.count++;
-      else leadArtists.set(meta.leadArtist.key, { label: meta.leadArtist.label, count: 1 });
-    }
-    tallyPrecomputedLabels(traits, meta.traits);
-  }
-  const [, facet] = [...facets].sort(byCount)[0] || [];
-  const [, artist] = [...leadArtists].sort(byCount)[0] || [];
-  let label = artist?.count > 1 ? artist.label : 'Mixed';
-  if (facet?.count >= Math.max(2, songs.length * 0.25)) {
-    label = facet.label;
-    if (artist?.count >= Math.max(2, songs.length * 0.2)) {
-      label = appendClusterDetail(label, artist.label);
-    }
-  }
-  const rankedTraits = new Map([...traits].sort(byCount).map(([key, { label: traitLabel, count }]) => (
-    [key, { label: traitLabel, share: count / songs.length }]
-  )));
-  return { label, traits: rankedTraits };
-}
-
-/** Names a cluster after its most common mood/genre, falling back to its top artist. */
-export function labelCluster(songs = []) {
-  return describeCluster(songs).label;
-}
-
-/** Uses each cluster's most common distinguishing trait before numbering duplicates. */
+/** Names groups of songs after what they measurably share; "Mixed" where nothing stands out. */
 export function labelClusters(songGroups) {
-  const clusters = songGroups.map(describeCluster);
-  const byLabel = new Map();
-  for (const cluster of clusters) {
-    const key = normalizeLabelText(cluster.label);
-    if (!byLabel.has(key)) byLabel.set(key, []);
-    byLabel.get(key).push(cluster);
-  }
-
-  const usedLabels = new Set(byLabel.keys());
-  const named = new Map();
-  const labels = clusters.map(cluster => {
-    const peers = byLabel.get(normalizeLabelText(cluster.label)).filter(peer => peer !== cluster);
-    if (!peers.length) return cluster.label;
-
-    const strongerThanPeer = ([key, trait], peer) => trait.share > (peer.traits.get(key)?.share || 0);
-    const traits = [...cluster.traits];
-    const identicalPeer = peers.find(peer => named.has(peer) && peer.traits.size === traits.length
-      && traits.every(([key, trait]) => peer.traits.get(key)?.share === trait.share));
-    if (identicalPeer) return named.get(identicalPeer);
-
-    // Prefer a trait that stands out against every peer, then one that separates a subset.
-    const unique = traits.filter(trait => peers.every(peer => strongerThanPeer(trait, peer)));
-    const shared = traits.filter(trait => !unique.includes(trait) && peers.some(peer => strongerThanPeer(trait, peer)));
-    for (const [, trait] of [...unique, ...shared]) {
-      const label = appendClusterDetail(cluster.label, trait.label);
-      const key = normalizeLabelText(label);
-      if (usedLabels.has(key)) continue;
-      usedLabels.add(key);
-      named.set(cluster, label);
-      return label;
-    }
-    named.set(cluster, cluster.label);
-    return cluster.label;
-  });
-
-  // Reserve descriptive labels before adding any numbered fallbacks.
-  const seen = new Set();
-  return labels.map(label => {
-    const key = normalizeLabelText(label);
-    if (!seen.has(key)) {
-      seen.add(key);
-      return label;
-    }
-    let number = 2;
-    while (usedLabels.has(normalizeLabelText(`${label} ${number}`))) number++;
-    const fallback = `${label} ${number}`;
-    usedLabels.add(normalizeLabelText(fallback));
-    return fallback;
-  });
+  return describeRegions(songGroups).map(({ label }) => label || 'Mixed');
 }
 
 /**
@@ -622,11 +446,8 @@ export function computeGalaxyWorkerRaw(songs = [], options = {}) {
     bucket.push(space.items[i].song);
   }
   const clusterEntries = [...byCluster.entries()].sort((a, b) => a[0] - b[0]);
-  const labels = labelClusters(clusterEntries.map(([, groupSongs]) => groupSongs));
-  const clustersMeta = clusterEntries.map(([clusterId], index) => ({
-    clusterId,
-    label: labels[index],
-  }));
+  const regions = describeRegions(clusterEntries.map(([, groupSongs]) => groupSongs));
+  const clustersMeta = clusterEntries.map(([clusterId], index) => ({ clusterId, ...regions[index] }));
 
   return {
     mode: space.mode,
@@ -676,10 +497,11 @@ export function hydrateGalaxyFromWorker(songs = [], raw = {}) {
     bucket.push(point);
   }
 
-  const clusters = clustersMeta.map(({ clusterId, label }) => ({
+  const clusters = clustersMeta.map(({ clusterId, label, facts }) => ({
     clusterId,
     songs: byCluster.get(clusterId) || [],
     label,
+    facts,
   }));
 
   return { mode, audio, excluded, points, clusters };
@@ -1120,7 +942,6 @@ export function packSongsForWorker(songs = [], { includeInlineVectors = false } 
 
   for (let i = 0; i < songs.length; i++) {
     const song = songs[i];
-    const source = getSourceSong(song);
     const desc = {
       songKey: song.songKey || getSongKey(song),
       track: song.track,
@@ -1130,8 +951,9 @@ export function packSongsForWorker(songs = [], { includeInlineVectors = false } 
       year: song.year,
       releaseDate: song.releaseDate,
       energy: song.energy,
-      _galaxyGenres: getSongGenres(source),
-      _galaxyMoods: getSongMoods(source),
+      styles: song.styles,
+      feel: song.feel,
+      language: song.language,
     };
     if (song.vectorType !== undefined) desc.vectorType = song.vectorType;
     if (song.embeddingType !== undefined) desc.embeddingType = song.embeddingType;

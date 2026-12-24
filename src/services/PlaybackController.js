@@ -9,6 +9,7 @@ import { dedupeQueue, insertAfter, insertAtEnd, queueItemKey, reorderQueue, rest
 import { createDjVoice } from './djVoice.js';
 import { isIOSDevice, isStandaloneApp } from './iosAudio.js';
 import { broadcastTabMessage } from './tabSync.js';
+import { displayTrackTitle } from './titleClean.js';
 import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS } from './listeningMemory.js';
 
 export const QUEUE_STORAGE_KEY = 'sisic:queue-state:v2';
@@ -232,7 +233,7 @@ export class PlaybackController {
     try {
       const resolved = await this.resolveSong(song, { queueIfMissing: true, showToast: false });
       if (!this.active || request !== this.sequence) return;
-      if (!resolved || resolved.downloadBlocked) throw new Error(resolved?.downloadPolicyMessage || `"${song.track}" is queued for Mac preparation.`);
+      if (!resolved || resolved.downloadBlocked) throw new Error(resolved?.downloadPolicyMessage || `“${displayTrackTitle(song.track)}” is not in Drive yet. Your Mac has the request.`);
       await this.loadAndPlay(resolved, { autoplay: this.desiredPlaying, startAt: this.state.resumePosition });
     } catch (error) {
       if (this.active && request === this.sequence) { this.loading = false; this.handleFailure(error, song); }

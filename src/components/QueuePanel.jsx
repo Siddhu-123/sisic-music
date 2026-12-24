@@ -57,7 +57,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
     const snapshot = getQueueSnapshot?.();
     clearQueue();
     if (snapshot && addToast) {
-      addToast(`Cleared entire queue (${count} track${count === 1 ? '' : 's'})`, {
+      addToast(`Queue cleared, ${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}`, {
         duration: 6500,
         actionLabel: 'Undo',
         onAction: () => restoreQueueSnapshot?.(snapshot),

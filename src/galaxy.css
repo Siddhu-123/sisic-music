@@ -102,6 +102,7 @@
 .galaxy-regions__pick span { display: grid; min-width: 0; }
 .galaxy-regions__pick strong { overflow: hidden; font-size: var(--fs-15); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .galaxy-regions__pick small { color: var(--muted); font-size: var(--fs-13); }
+.galaxy-regions__pick .galaxy-regions__why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .galaxy-tags { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .galaxy-note { margin-top: var(--s3); color: var(--muted); font-size: var(--fs-13); }
 .galaxy-note button { color: var(--accent-text); font-weight: 600; text-align: left; }
@@ -118,7 +119,11 @@
   .main-view--constellation { padding-bottom: 0; }
   .main-view--constellation > .topbar { display: none; }
   .galaxy { display: flex; flex-direction: column; border-top: 0; }
-  .galaxy-map { flex: 1; min-height: 0; }
+  /* The map starts below its header, so the sphere is centred in what is left and never cut off. */
+  .galaxy { --galaxy-head: calc(env(safe-area-inset-top, 0px) + 44px + 2 * var(--s3)); }
+  .galaxy-map { flex: 1; min-height: 0; margin-top: var(--galaxy-head); overflow: visible; }
+  .galaxy-map > .galaxy-top { top: calc(-1 * var(--galaxy-head)); min-height: var(--galaxy-head); }
+  .galaxy-map ~ * { position: relative; z-index: 1; }
   .galaxy-top { align-items: center; padding: calc(var(--s3) + env(safe-area-inset-top, 0px)) var(--s4) 0; }
   .galaxy-title h1 { font-size: var(--fs-24); }
   /* Stars slide under the header once you zoom in, so the controls get solid ground. */

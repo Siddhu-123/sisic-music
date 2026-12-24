@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  appendClusterDetail,
   buildGalaxy,
   chooseGalaxySpace,
   clearGalaxyCache,
@@ -14,8 +13,6 @@ import {
   frameCoordinates,
   getCachedGalaxy,
   getCachedGalaxyTasteOverlay,
-  labelCluster,
-  labelClusters,
   resetGalaxyWorkerForTests,
   selectNextConstellationSongs,
   setCachedGalaxy,
@@ -66,70 +63,11 @@ test('framing centres the cloud and keeps every point inside the unit sphere', (
   assert.ok(Math.abs(Math.hypot(...framed.at(-1)) - 1) < 1e-9);
 });
 
-test('clusters get readable labels and every point is placed', () => {
-  assert.equal(labelCluster([{ artist: 'X', track: 'Chill lofi one' }, { artist: 'X', track: 'Chill two' }]), 'Chill · X');
+test('every point is placed, and a region without a name claims no facts', () => {
   const galaxy = buildGalaxy(Array.from({ length: 20 }, (_, i) => ({ songKey: `s${i}`, track: `Song ${i}`, artist: `Artist ${i % 4}` })));
   assert.equal(galaxy.points.length, 20);
   assert.ok(galaxy.points.every(point => Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.z)));
-  assert.ok(galaxy.clusters.length >= 1 && galaxy.clusters.every(cluster => cluster.label));
-});
-
-test('a genre wins a tie against a mood when naming a cluster', () => {
-  const songs = [
-    { artist: 'A', track: 'Study one', genre: 'Jazz' },
-    { artist: 'B', track: 'Study two', genre: 'Jazz' },
-    { artist: 'C', track: 'Study three', genre: 'Jazz' },
-  ];
-  // "Study" also reads as the Focus mood for all three; the genre should still name the cluster.
-  assert.equal(labelCluster(songs), 'Jazz');
-});
-
-test('cluster labels and mix titles skip details that repeat a word', () => {
-  const songs = ['Piano one', 'Piano two'].map(track => ({ artist: 'Focus Trio', track }));
-  assert.equal(labelCluster(songs), 'Focus');
-  assert.equal(appendClusterDetail('Focus', 'Focus'), 'Focus');
-  assert.equal(appendClusterDetail('focus · Jazz', 'Focus'), 'focus · Jazz');
-  assert.equal(appendClusterDetail('Focus 2', 'Focus'), 'Focus 2');
-  assert.equal(appendClusterDetail('Jazz', 'Focus'), 'Jazz · Focus');
-});
-
-test('clusters with the same lead artist are named for their strongest collaborators', () => {
-  const group = artist => ['One', 'Two', 'Three'].map(track => ({ artist, track }));
-  const first = group('Anirudh Ravichander feat. Sid Sriram');
-  first[2].artist = 'Anirudh Ravichander feat. Shreya Ghoshal';
-  const second = group('Anirudh Ravichander & Jonita Gandhi');
-  assert.deepEqual(labelClusters([first, second]), [
-    'Anirudh Ravichander · Sid Sriram',
-    'Anirudh Ravichander · Jonita Gandhi',
-  ]);
-});
-
-test('clusters with the same mood can be distinguished by energy or era', () => {
-  const group = details => ['Piano one', 'Piano two'].map((track, index) => ({
-    artist: index ? 'B' : 'A', track, ...details,
-  }));
-  assert.deepEqual(labelClusters([group({ energy: 0.9 }), group({ energy: 0.2 })]), [
-    'Focus · High energy', 'Focus · Low-key chill',
-  ]);
-  assert.deepEqual(labelClusters([group({ year: 1996 }), group({ releaseDate: '2018-04-05' })]), [
-    'Focus · 1990s', 'Focus · 2010s',
-  ]);
-});
-
-test('partly shared traits can distinguish three clusters with the same base label', () => {
-  const group = collaborators => collaborators.map(artist => ({ artist: `A feat. ${artist}`, track: 'Song' }));
-  const labels = labelClusters([group(['B', 'C']), group(['B', 'D']), group(['C', 'D'])]);
-  assert.deepEqual(labels, ['A · B', 'A · D', 'A · C']);
-});
-
-test('indistinguishable clusters get numbers without colliding with existing names', () => {
-  const group = artist => ['One', 'Two'].map(track => ({ artist, track }));
-  assert.deepEqual(labelClusters([group('A'), group('a'), group('A 2'), group('A')]), [
-    'A', 'A 3', 'A 2', 'A 4',
-  ]);
-  assert.deepEqual(labelClusters([group('A & B'), group('A & B'), group('A')]), [
-    'A · B', 'A · B 2', 'A',
-  ]);
+  assert.ok(galaxy.clusters.length >= 1 && galaxy.clusters.every(cluster => cluster.label || cluster.facts.length === 0));
 });
 
 test('galaxy reads vectors from gemmaVectors map and computes focus/shift overlay', () => {

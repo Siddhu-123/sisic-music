@@ -3,7 +3,7 @@ import { normalizeText } from '../songIdentity.js';
 // Film soundtracks list a different singer on every song, so an album is grouped by its name alone.
 // Generic names ("Singles", "X - Single") would merge unrelated artists, so those stay per artist.
 const GENERIC_ALBUMS = new Set(['', 'single', 'singles', 'ep', 'unknown', 'unknown album', 'greatest hits', 'hits']);
-const ALBUM_SUFFIX_RE = /\s*[-–(\[]\s*(single|ep|original motion picture soundtrack|original soundtrack|ost)\s*[)\]]?\s*$/i;
+const ALBUM_SUFFIX_RE = /\s*[-–([]\s*(single|ep|original motion picture soundtrack|original soundtrack|ost)\s*[)\]]?\s*$/i;
 const ARTIST_SPLIT_RE = /\s*(?:,|;|\s+x\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+)\s*/i;
 
 export function splitArtists(artist = '') {
@@ -12,7 +12,7 @@ export function splitArtists(artist = '') {
 
 export function albumGroupKey(song) {
   const raw = String(song?.album || '').trim();
-  const isSingle = /[-–(\[]\s*(single|ep)\s*[)\]]?\s*$/i.test(raw);
+  const isSingle = /[-–([]\s*(single|ep)\s*[)\]]?\s*$/i.test(raw);
   const name = normalizeText(raw.replace(ALBUM_SUFFIX_RE, ''));
   if (!name) return '';
   if (isSingle || GENERIC_ALBUMS.has(name)) return `${name}::${normalizeText(splitArtists(song?.artist)[0] || '')}`;
@@ -77,6 +77,7 @@ export function songMatchesFilter(song, filter) {
     const wanted = normalizeText(filter.name);
     return splitArtists(song.artist).some(artist => normalizeText(artist) === wanted) || normalizeText(song.artist) === wanted;
   }
+  if (filter.type === 'genre' && song.styles?.some(style => normalizeText(style) === normalizeText(filter.name))) return true;
   return normalizeText(song[filter.type]) === normalizeText(filter.name);
 }
 

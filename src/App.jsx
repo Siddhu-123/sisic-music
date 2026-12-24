@@ -102,6 +102,7 @@ import { YouTubeDock } from './components/YouTubeDock.jsx';
 import { YOUTUBE_SONG } from './components/componentUtils.jsx';
 import { askAssistant, runAction, soundPack } from './services/assistant.js';
 import { loadCachedCovers, syncCoversFromDrive } from './services/covers.js';
+import { loadCachedStyles, syncStylesFromDrive, useStyles, withStyles } from './services/songStyles.js';
 import { loadCachedBestParts, syncBestPartsFromDrive } from './services/bestPart.js';
 import { useAdaptiveDjMode } from './hooks/useAdaptiveDjMode.js';
 import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS, blockedForAppPick, buildListeningMemory } from './services/listeningMemory.js';
@@ -195,7 +196,8 @@ async function downloadDurationDecision(song = {}, { automatic = false, allowLon
   }
 
   const confirmed = await confirmAction(
-    `${message}\n\nConfirm to download anyway. Cancel to trash this download request.`,
+    `${message}\n\nCancel drops this request.`,
+    { title: 'Download it anyway?', action: 'Download' },
   );
   return {
     allowed: confirmed,
@@ -501,6 +503,10 @@ function App() {
   const setSearchQuery = useCallback(value => updateParams({ q: value }), [updateParams]);
   const [playlistFilterQuery, setPlaylistFilterQuery] = useState('');
   const [duplicatesFilterQuery, setDuplicatesFilterQuery] = useState('');
+  // "Find in this list" belongs to one list: going to another starts it empty.
+  const listKey = `${selectedPlaylistKey || ''}|${route.filter?.type || ''}|${route.filter?.name || ''}`;
+  const [filteredListKey, setFilteredListKey] = useState(listKey);
+  if (filteredListKey !== listKey) { setFilteredListKey(listKey); setPlaylistFilterQuery(''); }
   const setView = useCallback(value => navigate(`/${value === VIEWS.CONSTELLATION ? 'galaxy' : value === VIEWS.LIBRARY ? 'ready' : value}`), [navigate]);
   const setSelectedPlaylistKey = useCallback(key => {
     if (key) navigate(`/library/playlist/${encodeURIComponent(key)}`);
@@ -519,10 +525,10 @@ function App() {
   const isTasteProfileOpen = route.panel === 'taste';
   const [confirmation, setConfirmation] = useState(null);
   const confirmationRef = useRef(null);
-  const confirmAction = useCallback(message => new Promise(resolve => {
+  const confirmAction = useCallback((message, options) => new Promise(resolve => {
     confirmationRef.current?.(false);
     confirmationRef.current = resolve;
-    setConfirmation({ message });
+    setConfirmation({ message, ...options });
     openPanel('confirm');
   }), [openPanel]);
   const settleConfirmation = useCallback(approved => {
@@ -565,7 +571,7 @@ function App() {
   }, [syncLibrary]);
   const [catalogue, setCatalogue] = useState([]);
   const [catalogueLoading, setCatalogueLoading] = useState(false);
-  const [driveIndexSongs, setDriveIndexSongs] = useState([]);
+  const [rawDriveIndexSongs, setDriveIndexSongs] = useState([]);
   useEffect(() => scheduleIdleWork(() => { loadTasteProfile().catch(() => {}); }, 2500), []);
   const [driveIndexesLoaded, setDriveIndexesLoaded] = useState(false);
   const [driveIndexError, setDriveIndexError] = useState('');
@@ -656,8 +662,11 @@ function App() {
     };
     document.addEventListener('keydown', handleEscape);
     document.addEventListener('pointerdown', handlePointerDownOutside);
+    const handleRouteChange = () => setShowPlaylistsDrawer(false);
+    window.addEventListener('hashchange', handleRouteChange);
     return () => {
       document.removeEventListener('keydown', handleEscape);
+      window.removeEventListener('hashchange', handleRouteChange);
       document.removeEventListener('pointerdown', handlePointerDownOutside);
       if (document.activeElement === document.body && previousFocus?.isConnected) previousFocus.focus();
     };
@@ -731,7 +740,9 @@ function App() {
 
   const libraryData = useLibrarySnapshot();
   const safeLibraryData = libraryData || EMPTY_LIBRARY;
-  const allSongs = safeLibraryData.songs;
+  const styles = useStyles();
+  const allSongs = useMemo(() => withStyles(safeLibraryData.songs, styles), [safeLibraryData.songs, styles]);
+  const driveIndexSongs = useMemo(() => withStyles(rawDriveIndexSongs, styles), [rawDriveIndexSongs, styles]);
   const allSongsRef = useRef(allSongs);
   allSongsRef.current = allSongs;
   const libraryLoaded = libraryData !== undefined && libraryData !== EMPTY_LIBRARY;
@@ -965,7 +976,7 @@ function App() {
     return new Set(driveDeletedSongs.map(song => song.songKey).filter(Boolean));
   }, [driveDeletedSongs]);
 
-  const metadataSongs = safeLibraryData.metadataSongs || allSongs;
+  const metadataSongs = useMemo(() => withStyles(safeLibraryData.metadataSongs, styles) || allSongs, [allSongs, safeLibraryData.metadataSongs, styles]);
 
   const exploreLibrarySongs = useMemo(() => {
     return [...allSongsByKey.values()]
@@ -1097,13 +1108,6 @@ function App() {
 
   const catalogueByKey = useMemo(() => new Map(catalogue.map(song => [song.songKey, song])), [catalogue]);
 
-  const downloadQueueSongs = useMemo(() => {
-    return [...jobBySongKey.values()]
-      .filter(job => job.status === 'queued' || job.status === 'downloading')
-      .filter(job => !driveSongKeySet.has(job.songKey) || job.replacementForFileId)
-      .map(job => mergeJob(allSongsByKey.get(job.songKey) || catalogueByKey.get(job.songKey) || asSongRecord(job), jobBySongKey))
-      .sort((a, b) => String(a.downloadJob?.updatedAt || '').localeCompare(String(b.downloadJob?.updatedAt || '')));
-  }, [allSongsByKey, catalogueByKey, driveSongKeySet, jobBySongKey]);
 
   const manualImportSongs = useMemo(() => {
     return [...jobBySongKey.values()]
@@ -1279,6 +1283,7 @@ function App() {
   const recentlyAdded = useMemo(() => {
     const top = [];
     for (const song of exploreLibrarySongs) {
+      if (!song.driveFileId) continue;
       const ts = timestampValue(song.createdAt || song.dateAdded || song.updatedAt);
       if (top.length < 10 || ts > top[top.length - 1].ts) {
         let insertAt = top.length;
@@ -1312,6 +1317,7 @@ function App() {
       }
       setHasPendingJobs(pending);
       setDriveJobError('');
+      return true;
     } catch (error) {
       setDriveJobError(`Drive jobs could not be refreshed: ${errorMessage(error)}`);
     }
@@ -1398,7 +1404,7 @@ function App() {
   }, [driveIndexesLoaded, isAuthenticated, libraryLoaded, reloadGemmaVectors]);
 
   // Lyrics, best-part and cover packs: shown from the local copy at once, refreshed from Drive only when a file changed.
-  useEffect(() => { loadCachedLyricsPack().catch(() => {}); loadCachedBestParts().catch(() => {}); loadCachedCovers().catch(() => {}); }, []);
+  useEffect(() => { loadCachedLyricsPack().catch(() => {}); loadCachedBestParts().catch(() => {}); loadCachedCovers().catch(() => {}); loadCachedStyles().catch(() => {}); }, []);
   useEffect(() => {
     if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveIndexesLoaded) return undefined;
     const sync = () => {
@@ -1409,6 +1415,8 @@ function App() {
         .catch(error => console.warn('Drive best-part sync failed:', error));
       syncCoversFromDrive({ driveService, folderId: DRIVE_FOLDER_ID })
         .catch(error => console.warn('Drive cover sync failed:', error));
+      syncStylesFromDrive({ driveService, folderId: DRIVE_FOLDER_ID })
+        .catch(error => console.warn('Drive style sync failed:', error));
     };
     const cancel = scheduleIdleWork(sync, 4000);
     const interval = window.setInterval(sync, 30 * 60 * 1000);
@@ -1507,9 +1515,9 @@ function App() {
       if (result.durationLimitExceeded) {
         addToast(result.message || durationLimitMessage(song, result.durationSeconds));
       } else if (result.blocked) {
-        addToast(`"${displayTrackTitle(song.track)}" is blocked by deleted history.`);
+        addToast(`You deleted “${displayTrackTitle(song.track)}” earlier, so it is not requested.`);
       } else if (result.queued) {
-        addToast(`Requested "${displayTrackTitle(song.track)}"`);
+        addToast(`Requested “${displayTrackTitle(song.track)}”`);
       } else {
         addToast(`"${displayTrackTitle(song.track)}" is already ${result.job?.status || 'queued'}`);
       }
@@ -1597,8 +1605,8 @@ function App() {
         addToast(result.message || durationLimitMessage(song, result.durationSeconds));
       } else if (result.queued) {
         addToast(song.downloadJob?.status === 'needs-review'
-          ? `Queued another source search for "${song.track}"`
-          : `Queued a studio replacement for "${song.track}"`);
+          ? `Looking for another source for “${displayTrackTitle(song.track)}”`
+          : `Your Mac will replace “${displayTrackTitle(song.track)}”`);
         setReviewSong(null);
       } else {
         addToast(`Replacement is already ${result.job?.status || 'queued'}`);
@@ -1783,7 +1791,8 @@ function App() {
             const confidenceScore = parseFiniteNumber(found.similarity?.score);
             const confidenceLine = confidenceScore !== null ? `\nConfidence: ${Math.round(confidenceScore * 100)}%` : '';
             const confirmed = await confirmAction(
-              `Use this Drive file for "${resolved.track}" by ${resolved.artist}?\n\nMatched file: ${found.name}${confidenceLine}`
+              `“${displayTrackTitle(resolved.track)}” by ${resolved.artist}\n\nFile in Drive: ${found.name}${confidenceLine}`,
+              { title: 'Is this the song?', action: 'Use this file' },
             );
             if (!confirmed) return null;
           }
@@ -1811,7 +1820,6 @@ function App() {
 
       if (queueIfMissing) {
         const result = await queueSongForDownload(resolved);
-        const status = result.job?.status || 'queued';
         if (result.durationLimitExceeded) {
           const message = result.message || durationLimitMessage(resolved, result.durationSeconds);
           if (showToast) addToast(message);
@@ -1823,10 +1831,10 @@ function App() {
         }
         if (showToast) {
           addToast(result.blocked
-            ? `"${resolved.track}" was previously deleted. Use Download to restore it.`
+            ? `You deleted “${displayTrackTitle(resolved.track)}” earlier. Use Save to Drive to get it back.`
             : result.queued
-            ? `Queued "${resolved.track}" for Mac preparation`
-            : `"${resolved.track}" is already ${status}`);
+            ? `Requested “${displayTrackTitle(resolved.track)}”`
+            : `“${displayTrackTitle(resolved.track)}” is already requested`);
         }
         return null;
       }
@@ -2226,10 +2234,10 @@ function App() {
         } else {
           setDriveDeletedSongs(prev => prev.filter(item => item.songKey !== localSong.songKey));
           addToast(result.blocked
-          ? `"${localSong.track}" is blocked by deleted history`
+          ? `You deleted “${displayTrackTitle(localSong.track)}” earlier, so it is not requested.`
           : result.queued
-          ? `Queued "${localSong.track}" for Mac preparation`
-          : `"${localSong.track}" is already ${result.job?.status || 'queued'}`);
+          ? `Requested “${displayTrackTitle(localSong.track)}”`
+          : `“${displayTrackTitle(localSong.track)}” is already requested`);
         }
       }
     } catch (error) {
@@ -2351,7 +2359,7 @@ function App() {
         if (result.durationLimitExceeded) {
           addToast(result.message || durationLimitMessage(localSong, result.durationSeconds));
         } else if (result.queued) {
-          addToast(`Queued "${displayTrackTitle(localSong.track)}" for Mac preparation`);
+          addToast(`Requested “${displayTrackTitle(localSong.track)}”`);
         }
       }
       setActionError('');
@@ -2501,7 +2509,7 @@ function App() {
       setActionError('Missing required config: VITE_DRIVE_FOLDER_ID.');
       return;
     }
-    const confirmed = await confirmAction(`Delete "${song.track}" from Drive and keep it in deleted history?`);
+    const confirmed = await confirmAction(`“${displayTrackTitle(song.track)}” is deleted from Drive and will not be downloaded again by itself.`, { title: 'Delete this song?', action: 'Delete', danger: true });
     if (!confirmed) return;
 
     try {
@@ -2533,7 +2541,7 @@ function App() {
       setActionError('Missing required config: VITE_DRIVE_FOLDER_ID.');
       return;
     }
-    const confirmed = await confirmAction(`Move "${song.track}" to Duplicates? The Drive audio will be kept, but it will leave the Ready library.`);
+    const confirmed = await confirmAction(`“${displayTrackTitle(song.track)}” leaves your library. Its file stays in Drive, and you can restore it from Duplicates.`, { title: 'Move to Duplicates?', action: 'Move' });
     if (!confirmed) return;
     try {
       const entry = await driveService.addDuplicateSong(DRIVE_FOLDER_ID, song);
@@ -2574,7 +2582,7 @@ function App() {
     if (isRemovingDuplicates) return;
     const targets = removableDuplicateSongs;
     if (!targets.length) return;
-    const confirmed = await confirmAction(`Remove ${targets.length} duplicate song${targets.length === 1 ? '' : 's'} from Drive? Files go to the Drive trash (recoverable for 30 days) and will not be downloaded again.`);
+    const confirmed = await confirmAction('The files go to the Drive trash, where you can get them back for 30 days. They will not be downloaded again.', { title: `Remove ${targets.length} ${targets.length === 1 ? 'duplicate' : 'duplicates'} from Drive?`, action: 'Remove', danger: true });
     if (!confirmed) return;
     setIsRemovingDuplicates(true);
     try {
@@ -2627,10 +2635,10 @@ function App() {
     setDriveDuplicateSongs(prev => prev.map(item => item.songKey === song.songKey ? { ...item, ...updated } : item));
     setSongInfo(updated);
     addToast(queuedForDrive
-      ? `Saved "${updated.track}" locally · Drive update queued`
+      ? `Saved “${displayTrackTitle(updated.track)}” on this device. Drive follows shortly.`
       : DRIVE_FOLDER_ID
-        ? `Updated "${updated.track}" in Drive`
-        : `Saved "${updated.track}" locally · Drive is not configured`);
+        ? `Saved “${displayTrackTitle(updated.track)}” in Drive`
+        : `Saved “${displayTrackTitle(updated.track)}” on this device only`);
   }, [addToast, setSongInfo]);
 
   const handleReconcileDriveIndex = useCallback(async () => {
@@ -2650,7 +2658,8 @@ function App() {
 
   const handleResetLocalLibrary = useCallback(async () => {
     const confirmed = await confirmAction(
-      'Reset local library metadata on this device? This removes synced library rows from this browser, then reloads the app.'
+      'This clears the copy of your library kept in this browser, then reloads it from Drive. Nothing in Drive changes.',
+      { title: 'Reset this device?', action: 'Reset' }
     );
     if (!confirmed) return;
 
@@ -2814,7 +2823,7 @@ function App() {
     { id: VIEWS.DOWNLOADS, icon: Download, label: 'Downloads' },
   ];
   const mobilePrimaryNavItems = navItems.filter(item => item.id !== VIEWS.DOWNLOADS);
-  const mobileMoreActive = view === VIEWS.DUPLICATES || view === VIEWS.DOWNLOADS || isTasteProfileOpen || isEqOpen || showPlaylistsDrawer;
+  const mobileMoreActive = view === VIEWS.DOWNLOADS || isTasteProfileOpen || isEqOpen || showPlaylistsDrawer;
   const goTo = nextView => {
     setView(nextView);
     setSelectedPlaylistKey(null);
@@ -2825,7 +2834,7 @@ function App() {
     || (view === item.id && !selectedPlaylistKey && !route.filter);
   const activeDownloads = workerTasks.filter(task => ['queued', 'downloading'].includes(task.workerJob?.status)).length;
   const signOut = async () => {
-    if (!await confirmAction('Sign out of Google Drive on this device? Music stops. Your library stays in Drive.')) return;
+    if (!await confirmAction('Music stops. Your library stays in Drive.', { title: 'Sign out on this device?', action: 'Sign out' })) return;
     player.stop();
     logout();
   };
@@ -3125,12 +3134,11 @@ function App() {
               canonicalRecordCount={(safeLibraryData.downloadJobs || []).length}
               onRetry={song => handleQueueDownload(song, { allowRedownload: true })}
               onReview={song => setReviewSong(allSongsByKey.get(song.songKey) || song)}
-              onRefresh={refreshDownloadJobs}
+              onRefresh={async () => { if (await refreshDownloadJobs()) addToast('Requests are up to date.', 'success'); }}
             />
             <DownloadStatusPanel
               playableSongs={driveReadySongs}
               onOpenReadySong={openReadySong}
-              queuedSongs={downloadQueueSongs}
               manualSongs={manualImportSongs}
               notQueuedSongs={notQueuedSongs}
               onRetry={song => handleQueueDownload(song, { allowRedownload: true })}
@@ -3678,7 +3686,7 @@ function App() {
           setSearchQuery(query);
         }}
       />
-      {route.panel === 'confirm' && confirmation && <ConfirmDialog message={confirmation.message} onClose={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
+      {route.panel === 'confirm' && confirmation && <ConfirmDialog {...confirmation} onClose={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
       {isEqOpen && (
@@ -3760,7 +3768,7 @@ function App() {
           <button
             key={item.id}
             type="button"
-            className={`mobile-nav__btn${isCurrentNav(item) ? ' is-current' : ''}`}
+            className={`mobile-nav__btn${isCurrentNav(item) || (item.id === VIEWS.LIBRARY && view === VIEWS.LIBRARY) ? ' is-current' : ''}`}
             onClick={() => { goTo(item.id); closeMobileMore(); }}
             aria-current={isCurrentNav(item) ? 'page' : undefined}
           >

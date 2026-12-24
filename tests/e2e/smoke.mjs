@@ -109,7 +109,7 @@ try {
   await check('recommendations modal result list', async () => {
     await page.getByRole('button', { name: /(?:Play|Resume) Pluto Projector/ }).first().click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Similar songs' }).click();
-    const dialog = page.getByRole('dialog', { name: 'More Like This' });
+    const dialog = page.getByRole('dialog', { name: 'Similar songs' });
     await dialog.locator('.recommendation-card').first().waitFor();
     assert.ok(await dialog.locator('.recommendation-card').count() > 0);
     await page.getByRole('button', { name: 'Close recommendations' }).click();
@@ -130,7 +130,7 @@ export function gemmaNeighbors() { return []; }\n`;
       await route.fulfill({ contentType: 'text/javascript', body });
     });
     await modalPage.goto(`${base}/tests/e2e/recommendations.html`);
-    const dialog = modalPage.getByRole('dialog', { name: 'More Like This' });
+    const dialog = modalPage.getByRole('dialog', { name: 'Similar songs' });
     await dialog.getByRole('status').getByText('Finding similar songs…').waitFor();
     await modalPage.waitForFunction(() => typeof window.resolveVectors === 'function');
     await modalPage.evaluate(() => window.resolveVectors({ rows: [] }));

@@ -32,7 +32,7 @@ const geometry = `
   assert(label.bottom + 2 <= platter.top, 'Deck label overlaps platter');
   const content = document.querySelector('.expanded-player__content');
   assert(content.scrollWidth <= content.clientWidth + 1, 'Horizontal content overflow');
-  for (const name of ['Minimize player', 'Equalizer', 'More Like This']) {
+  for (const name of ['Minimize player', 'Equalizer', 'Similar songs']) {
     const r = box('.expanded-player__header [aria-label="' + name + '"]');
     assert(r.width >= 44 && r.height >= 44 && r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight, name + ' inaccessible');
   }
@@ -55,7 +55,7 @@ try {
   `);
   capture('desktop-player');
 
-  for (const [label, selector] of [['Equalizer', '.equalizer-modal'], ['More Like This', '.recommendations-modal'], ['Song details', '.song-info-panel'], ['Queue', '.queue-panel']]) {
+  for (const [label, selector] of [['Equalizer', '.equalizer-modal'], ['Similar songs', '.recommendations-modal'], ['Song details', '.song-info-panel'], ['Queue', '.queue-panel']]) {
     click(inPlayer(label));
     check(`${label} opens above player`, `
       const modal = document.querySelector('${selector}'); assert(modal, 'Missing dialog');

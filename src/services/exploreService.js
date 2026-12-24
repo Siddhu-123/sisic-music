@@ -81,6 +81,8 @@ export function getSongGenres(song = {}) {
 }
 
 function computeSongGenres(song = {}) {
+  // Measured from the audio when we have it; words in a title only fill in for songs not measured yet.
+  if (song.styles?.length) return song.styles;
   const metadataGenres = splitMetadataGenres(song.genre);
   const matched = matchedLabels(song, GENRE_RULES, []);
   const labels = [...metadataGenres, ...matched].map(label => String(label).trim()).filter(Boolean);
@@ -91,8 +93,15 @@ export function getSongMoods(song = {}) {
   return memoBySong(moodCache, song, computeSongMoods);
 }
 
+const FEEL_MOODS = { calm: 'Chill', energetic: 'Energy', upbeat: 'Uplifting', sad: 'Melancholic', instrumental: 'Focus' };
+const MEASURED_MOODS = new Set(Object.values(FEEL_MOODS));
+
 function computeSongMoods(song = {}) {
-  return matchedLabels(song, MOOD_RULES, ['Discovery']);
+  const worded = matchedLabels(song, MOOD_RULES, []);
+  const labels = song.styles?.length
+    ? [...song.feel.map(name => FEEL_MOODS[name]).filter(Boolean), ...worded.filter(label => !MEASURED_MOODS.has(label))]
+    : worded;
+  return labels.length ? labels : ['Discovery'];
 }
 
 export function isStreamableSong(song = {}) {
@@ -108,7 +117,7 @@ function searchText(song) {
     const track = normalizeText(item.track || '');
     const artist = normalizeText(item.artist || '');
     const album = normalizeText(item.album || '');
-    const facets = normalizeText([...getSongGenres(item), ...getSongMoods(item)].join(' '));
+    const facets = normalizeText([...getSongGenres(item), ...getSongMoods(item), item.language].filter(Boolean).join(' '));
     return { track, artist, album, facets, fields: `${track} ${artist} ${album} ${facets}`.trim() };
   });
 }

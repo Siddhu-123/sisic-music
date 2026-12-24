@@ -53,9 +53,20 @@ function sisicDevCachePlugin() {
           const soundPath = path.resolve(__dirname, '../analysis/sound/sisic-sound.json');
           const sounds = fs.existsSync(soundPath) ? JSON.parse(fs.readFileSync(soundPath, 'utf8')).songs : null;
 
+          const stylesPath = path.resolve(__dirname, '../analysis/sound/sisic-styles.json');
+          const styles = fs.existsSync(stylesPath) ? JSON.parse(fs.readFileSync(stylesPath, 'utf8')).songs : null;
+          // The cached index can be older than the pack; replaced files changed id, so match those by song.
+          const livePath = path.resolve(__dirname, '../analysis/library-audit/songs-live.json');
+          if (styles && songsDoc?.songs && fs.existsSync(livePath)) {
+            const live = JSON.parse(fs.readFileSync(livePath, 'utf8'));
+            const idByKey = new Map((live.songs || live).map(song => [song.songKey, song.driveFileId]));
+            for (const song of songsDoc.songs) styles[song.driveFileId] ??= styles[idByKey.get(song.songKey)];
+          }
+
           const payload = {
             covers,
             sounds,
+            styles,
             available: Boolean(songsDoc?.songs?.length),
             songs: Array.isArray(songsDoc?.songs) ? songsDoc.songs : [],
             playlists: Array.isArray(playlistsDoc?.playlists) ? playlistsDoc.playlists : [],

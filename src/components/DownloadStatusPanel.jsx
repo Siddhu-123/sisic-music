@@ -8,16 +8,14 @@ const PAGE_SIZE = 40;
 export function DownloadStatusPanel({
   playableSongs = [],
   onOpenReadySong,
-  queuedSongs = [],
   manualSongs = [],
   notQueuedSongs = [],
   onRetry,
   onQueue,
 }) {
-  const [tab, setTab] = useState('queued');
+  const [tab, setTab] = useState('manual');
   const [limit, setLimit] = useState(PAGE_SIZE);
   const tabs = [
-    { id: 'queued', label: 'On the way', songs: queuedSongs },
     { id: 'manual', label: 'Needs your file', songs: manualSongs },
     { id: 'notQueued', label: 'Not requested', songs: notQueuedSongs },
   ];
@@ -62,7 +60,7 @@ export function DownloadStatusPanel({
         aria-labelledby={`download-tab-${activeTab.id}`}
         tabIndex={0}
       >
-        <p className="block__note">{activeTab.id === 'manual' ? 'Your Mac could not find these. Import an audio file, or let it try again.' : activeTab.id === 'notQueued' ? 'Request a song and your Mac will try to find it.' : 'Your Mac is working through these.'}</p>
+        <p className="block__note">{activeTab.id === 'manual' ? 'Your Mac could not find these. Import an audio file, or let it try again.' : 'Request a song and your Mac will try to find it.'}</p>
         {activeTab.songs.length === 0 ? (
           <div className="block__empty">Nothing here.</div>
         ) : (

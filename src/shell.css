@@ -177,6 +177,7 @@ input.volume-bar { --track: linear-gradient(to right, var(--text) var(--progress
 
   .mobile-nav { grid-area: tabs; z-index: 40; display: grid; grid-template-columns: repeat(5, 1fr); padding: 0 var(--s1) env(safe-area-inset-bottom, 0px); background: var(--surface); }
   .mobile-nav__btn { position: relative; display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 56px; color: var(--muted); font-size: var(--fs-12); font-weight: 500; }
+  .mobile-nav__btn:focus-visible { outline-offset: -3px; border-radius: var(--r-sm); }
   .mobile-nav__btn.is-current { color: var(--text); font-weight: 700; }
   .mobile-nav__btn.is-current svg { color: var(--accent-text); }
   .mobile-nav__dot { position: absolute; top: 8px; left: calc(50% + 10px); width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }

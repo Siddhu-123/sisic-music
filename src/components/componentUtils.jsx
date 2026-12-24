@@ -31,6 +31,8 @@ export function statusDetails(song) {
   return { label: 'Request', icon: Download, className: 'song-status--missing' };
 }
 
+export const friendlyJobError = message => String(message).replace(/^yt-dlp\b/i, 'The downloader');
+
 export function downloadStatusText(song) {
   const job = song.downloadJob;
   if (job?.status === 'queued') return 'Waiting for your Mac';
@@ -38,7 +40,7 @@ export function downloadStatusText(song) {
   if (job?.status === 'needs-review') return 'Choose which source to use';
   if (job?.status === 'blocked') return 'Could not be downloaded. Import a file instead.';
   if (job?.status === 'cancelled') return 'Request cancelled';
-  if (job?.status === 'failed' || job?.status === 'error') return `Download failed${job.lastError ? `: ${job.lastError}` : ''}`;
+  if (job?.status === 'failed' || job?.status === 'error') return job.lastError ? friendlyJobError(job.lastError) : 'Download failed';
   return 'Not requested';
 }
 

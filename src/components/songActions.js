@@ -25,7 +25,8 @@ export function songLinkProps(type, song, onNavigate) {
     className: 'song-metadata-link',
     href: buildRouteHash(metadataPath(type, song)),
     onPointerDown: event => event.stopPropagation(),
-    onKeyDown: event => event.stopPropagation(),
+    // Enter opens the link, not the tile around it. Other keys (Escape above all) must still reach the page.
+    onKeyDown: event => { if (event.key === 'Enter') event.stopPropagation(); },
     onClick: event => {
       event.stopPropagation();
       if (onNavigate && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
