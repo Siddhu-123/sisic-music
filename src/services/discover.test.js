@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { matchLibrary, readYouTubeLink, toSong } from './discover.js';
+import { getSongKey } from '../songIdentity.js';
 import { discover, newReleases, readVideo, similarSongs, youtubePlaylist } from '../../functions/api/discover/_sources.js';
 import { handleDiscoverRequest } from '../../functions/api/discover/[[path]].js';
 
@@ -22,6 +23,27 @@ test('video titles become a song and an artist', () => {
   assert.deepEqual(read('The Weeknd - Blinding Lights (Official Video)', 'TheWeekndVEVO'), ['Blinding Lights', 'The Weeknd']);
   assert.deepEqual(read('Hukum', 'Anirudh Ravichander - Topic'), ['Hukum', 'Anirudh Ravichander']);
   assert.deepEqual(read('Coke Studio Season 9| Afreen Afreen| Rahat Fateh Ali Khan', 'Coke Studio Pakistan'), ['Afreen Afreen', 'Coke Studio Pakistan']);
+  // Song first: the uploader's own channel tells who the artist is.
+  assert.deepEqual(read('BELLAKEO (Video Oficial) - Peso Pluma, Anitta', 'Peso Pluma'), ['BELLAKEO', 'Peso Pluma, Anitta']);
+  assert.deepEqual(read('Rihanna - Stay (Gravagerz REMIX)', 'Gravagerz'), ['Stay (Gravagerz REMIX)', 'Rihanna']);
+  assert.deepEqual(read('Anuel AA - MARC ANTHONY ( Video Oficial ) | R.H.L.M 2', 'Anuel AA'), ['MARC ANTHONY', 'Anuel AA']);
+  // Words that are not a song's name.
+  assert.deepEqual(read('Raghukula Tilaka - Lyrical | Reality', 'Saregama Telugu'), ['Raghukula Tilaka', 'Saregama Telugu']);
+  assert.deepEqual(read('BENDECIDOS - VIDEO OFICIAL', 'SANTA SUERTE MUSIC'), ['BENDECIDOS', 'SANTA SUERTE MUSIC']);
+  assert.deepEqual(read('#Video | धनिया हमार | Pawan Singh', 'PaRa Music'), ['धनिया हमार', 'PaRa Music']);
+  assert.deepEqual(read('#Video - यरवा साला - #Aashish Yadav - New Song', 'Shiva Films'), ['यरवा साला', 'Shiva Films']);
+  assert.deepEqual(read('Chris Tomlin - Christmas Music', 'ChrisTomlinVEVO'), ['Christmas Music', 'Chris Tomlin']);
+  // Names after the tag are not part of the song.
+  assert.deepEqual(read('Luxury (Official Video) Cheema Y | Gur Sidhu', 'Brown Town Music'), ['Luxury', 'Cheema Y']);
+  assert.deepEqual(read('Seyi Vibez - Korin (Official Video) ft. Burna Boy', 'SeyiVibezVEVO'), ['Korin ft. Burna Boy', 'Seyi Vibez']);
+});
+
+test('an uploader who is neither side: the library decides which one is the artist', () => {
+  const library = [{ songKey: 'p', track: 'Kesariya', artist: 'Pritam, Arijit Singh' }];
+  const read = (title, channel) => matchLibrary([toSong(readVideo({ id: 'abcdefghijk', title, channel }))], library).map(song => [song.track, song.artist, song.songKey, 'unsure' in song])[0];
+  assert.deepEqual(read('Haan Tu Hain - Pritam (Lyrics) ft. KK', 'Indian Chaos'), ['Haan Tu Hain', 'Pritam ft. KK', getSongKey('Pritam ft. KK', 'Haan Tu Hain'), false]);
+  assert.deepEqual(read('Arijit Singh - Pritam', 'Some Label').slice(0, 2), ['Pritam', 'Arijit Singh']);
+  assert.deepEqual(read('Rod Wave - Great Gatsby (Lyrics)', 'Aquila').slice(0, 2), ['Great Gatsby', 'Rod Wave']);
 });
 
 test('uses the library copy of a song, but not another song with the same title', () => {

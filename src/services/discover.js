@@ -31,11 +31,12 @@ async function load(url) {
   return { ...result, songs: (result.songs || []).map(toSong) };
 }
 
-export function toSong({ track, artist, album, cover, seconds, releaseDate, videoId }) {
+export function toSong({ track, artist, album, cover, seconds, releaseDate, videoId, unsure }) {
   return {
     songKey: getSongKey(artist, track), track, artist, album: album || '', coverArtUrl: cover || '', releaseDate: releaseDate || '',
     ...(seconds ? { durationSeconds: seconds } : {}),
     ...(videoId ? { videoUrl: `https://www.youtube.com/watch?v=${videoId}` } : {}),
+    ...(unsure ? { unsure } : {}),
   };
 }
 
@@ -50,6 +51,18 @@ const titleKey = song => {
 const people = song => new Set(normalizeText(song.artist).split(' ').filter(word => word.length > 2));
 const film = song => normalizeText(String(song.track || '').match(/\bfrom\s+["“]?([^"”)\]]+)/i)?.[1] || String(song.album || '').replace(/\s*[([].*$/, ''));
 
+const artistNames = value => String(value || '').replace(/\s*[([].*$/, '').split(/\s*(?:,|&|·|\bx\b|\b(?:ft|feat)\b\.?)\s*/i).map(normalizeText).filter(name => name.length > 1);
+
+/** Turns "Song - Artist" uploads the right way round when only the song's side is an artist you or this list know. */
+function putArtistsRight(songs, library) {
+  if (!songs.some(song => song.unsure)) return songs;
+  const known = new Set([...library, ...songs.filter(song => !song.unsure)].flatMap(song => artistNames(song.artist)));
+  return songs.map(({ unsure, ...song }) => {
+    const swapped = unsure && known.has(artistNames(song.track)[0]) && !artistNames(song.artist).some(name => known.has(name));
+    return swapped ? { ...song, track: song.artist, artist: song.track, songKey: getSongKey(song.track, song.artist) } : song;
+  });
+}
+
 /** Swaps in the library's own copy of a song when it has one, so it plays at once instead of being requested again. */
 export function matchLibrary(songs, library) {
   const byTitle = new Map();
@@ -59,7 +72,7 @@ export function matchLibrary(songs, library) {
     if (!byTitle.has(key)) byTitle.set(key, []);
     byTitle.get(key).push(song);
   }
-  return songs.map(song => {
+  return putArtistsRight(songs, library).map(song => {
     const names = people(song);
     const from = film(song);
     const same = (byTitle.get(titleKey(song)) || []).filter(own => own.songKey === song.songKey || [...people(own)].some(name => names.has(name)) || (from && film(own) === from));

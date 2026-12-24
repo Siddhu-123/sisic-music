@@ -81,17 +81,38 @@ export async function chart(fetchImpl, country) {
   }));
 }
 
-/** "Artist - Song (Official Video) | Label" on a channel becomes a song and an artist. */
+// What uploaders add around a song's name: a tag in brackets, words at the end, or a part that says nothing else.
+const TAG = /\s*[([][^)\]]*\b(?:official|oficial|video|audio|lyrics?|lyrical|visuali[sz]er|m\/?v|4k|hd|full song)\b[^)\]]*[)\]]/gi;
+const ENDING = /\s+(?:lyrics|lyrical|visuali[sz]er|(?:(?:official|full|music|lyrics?|lyrical)\s+)+(?:video|audio)(?:\s+song)?|[48]k)$/i;
+const FILLER = /^#?(?:(?:official|oficial|full|music|lyrics?|lyrical|video|audio|song|visuali[sz]er|4k|hd)\s*)+$/i;
+
+const compact = value => plain(value).replace(/ /g, '');
+/** A channel is the artist's own when its name begins with theirs: "TheWeekndVEVO", "Quốc Thiên Official". */
+const ownChannel = (channel, side) => side.split(/\s*(?:,|&|\bx\b|\b(?:ft|feat)\b)\s*/i).some(name => compact(name).length > 1 && compact(channel).startsWith(compact(name)));
+
+/** "Artist - Song (Official Video) | Label" on a channel becomes a song and an artist. `unsure`: nothing tells which side is the artist. */
 export function readVideo({ id, title, channel, seconds = 0 }) {
   const topic = String(channel || '').match(/^(.*?)\s+-\s+Topic$/);
-  const clean = String(title || '')
-    .replace(/\s*[([][^)\]]*\b(?:official|video|audio|lyrics?|lyrical|visuali[sz]er|4k|hd|full song)\b[^)\]]*[)\]]/gi, '')
-    .split(/\s*[|｜]\s*/).find(part => part && !/\b(?:season|episode)\s*\d+/i.test(part))?.replace(/\s+/g, ' ').trim() || String(title || '').trim();
-  const split = topic ? null : clean.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  const whole = String(title || '').trim();
+  const parts = whole.split(/\s*[|｜]\s*/).filter(part => part && !/\b(?:season|episode)\s*\d+/i.test(part));
+  // "#Video - Song - singers and more" keeps the song only.
+  const tidy = part => part.replace(TAG, '').replace(/\s+/g, ' ').replace(/^#video\s+-\s+(.+?)(?:\s+-\s.*)?$/i, '$1').replace(ENDING, '').replace(/\s+-$/, '').trim();
+  const part = parts.find(each => tidy(each) && !FILLER.test(tidy(each))) || whole;
+  // "Luxury (Official Video) Cheema Y": the song ends at the tag, and names follow it.
+  const [, before, after] = topic ? [] : part.match(new RegExp(`^(.*?\\S)${TAG.source}\\s+(\\p{Lu}.*)$`, 'iu')) || [];
+  const named = before && !/^(?:ft|feat|from|prod|ii)\b/i.test(after) && /^\p{Lu}/u.test(after) && !/\s[-–—]\s/.test(after);
+  const clean = topic ? whole.replace(TAG, '').trim() || whole : tidy(named ? before : part) || whole;
+  let [, artist, track] = topic ? [] : clean.match(/^(.+?)\s+[-–—]\s+(.+)$/) || [];
+  if (artist && FILLER.test(track)) [artist, track] = ['', artist];
+  let unsure = false;
+  if (artist && !ownChannel(channel, artist)) {
+    if (ownChannel(channel, track)) [artist, track] = [track, artist];
+    else unsure = true;
+  }
   return {
-    track: split ? split[2] : clean,
-    artist: topic?.[1] || split?.[1] || String(channel || '').replace(/VEVO$/, '').trim() || 'Unknown Artist',
-    album: '', cover: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`, seconds, videoId: id,
+    track: track || clean,
+    artist: topic?.[1] || artist || (named && after.trim()) || String(channel || '').replace(/VEVO$/, '').trim() || 'Unknown Artist',
+    album: '', cover: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`, seconds, videoId: id, ...(unsure ? { unsure } : {}),
   };
 }
 
