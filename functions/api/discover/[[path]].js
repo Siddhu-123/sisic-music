@@ -15,7 +15,7 @@ export async function handleDiscoverRequest({ request, env, fetchImpl = fetch })
     const result = await discover(url.pathname.replace(/^\/api\/discover\/?/, ''), url.searchParams, { fetchImpl, youtubeKey: env.YOUTUBE_API_KEY || '' });
     if (!result) return json({ error: 'not_found' }, 404);
     // Kept in this browser for an hour, so reopening Explore asks nobody. Never while a key is missing or a list came back empty.
-    return json(result, 200, result.songs?.length ? 'private, max-age=3600' : 'no-store');
+    return json(result, 200, result.songs?.length || result.found || result.credits ? 'private, max-age=3600' : 'no-store');
   } catch {
     return json({ error: 'source_unavailable' }, 502);
   }

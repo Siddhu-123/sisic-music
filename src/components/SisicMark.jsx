@@ -4,7 +4,7 @@ export function SisicMark({ size = 32 }) {
       className="sisic-mark"
       width={size}
       height={size}
-      src={`${import.meta.env.BASE_URL}favicon.svg?v=line2`}
+      src={`${import.meta.env.BASE_URL}favicon.svg?v=s3`}
       alt=""
     />
   );

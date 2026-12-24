@@ -82,6 +82,7 @@
 
 /* --- Player bar ------------------------------------------------------------------ */
 .player-bar { z-index: 50; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr); align-items: center; gap: var(--s5); height: var(--dock-h); padding: 0 20px; background: var(--bg); }
+.player-bar:not(.player-bar--idle) { cursor: pointer; }
 .player-song-info { display: flex; align-items: center; min-width: 0; }
 .player-song-info__open { display: flex; align-items: center; gap: var(--s3); min-width: 0; margin-right: var(--s2); border-radius: var(--r-sm); text-align: left; }
 .player-thumb { flex: none; width: 60px; height: 60px; border-radius: var(--r-sm); }

@@ -40,6 +40,8 @@ const discoverAnswer = async url => {
   const what = url.pathname.split('/').pop(), q = (url.searchParams.get('q') || '').toLowerCase();
   if (state === 'offline' || q.includes('broken')) return new Response('{}', { status: 502 });
   if (what === 'status') return Response.json({ youtube: true });
+  // Album facts are the real thing, asked by the dev server.
+  if (what === 'details' || what === 'credits') return localFetch(url.href);
   if (q.includes('slow')) await new Promise(done => setTimeout(done, 6000));
   if (q.includes('nothing')) return Response.json({ songs: [] });
   const from = { new: 20, similar: 60, chart: 100, trending: 160, search: 220, playlist: 260, video: 300 }[what];

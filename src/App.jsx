@@ -3597,6 +3597,7 @@ function App() {
         <SongInfoPanel
           key={songInfo.songKey}
           song={songInfo}
+          library={allSongs}
           listeningMemory={listeningMemoryView}
           onClose={() => setSongInfo(null)}
           onPlay={song => handlePlaySong(song, [song])}
@@ -3664,6 +3665,7 @@ function App() {
       )}
       <PlayerBar
         player={player}
+        library={allSongs}
         onPlay={song => handlePlaySong(song, [song])}
         onToggleLike={handleToggleLike}
         isLiked={likedSongKeys.includes(player.currentSongKey)}

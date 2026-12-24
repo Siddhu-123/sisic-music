@@ -140,6 +140,26 @@
 .facts > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s4); padding: 11px 0; border-bottom: 1px solid var(--line); }
 .facts > div:last-child { border-bottom: 0; }
 .facts dt { color: var(--muted); }
+/* Everything known about a song: Song info and the open player */
+.song-details { display: grid; gap: var(--s6); font-size: var(--fs-14); }
+.song-details h3 { margin-bottom: var(--s1); font-size: var(--fs-17); font-weight: 700; }
+.song-details .facts > div { padding: 9px 0; }
+.song-details .facts dt { flex: none; max-width: 45%; }
+.song-details .facts dd { min-width: 0; overflow-wrap: anywhere; }
+.song-details__note { margin-top: var(--s2); color: var(--muted); font-size: var(--fs-13); }
+.song-details__note button { min-height: 32px; padding: 0 6px; color: var(--accent-text); font-weight: 600; }
+.song-details__outside { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.song-details__sources { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); margin-top: 0; }
+.album-tracks { display: grid; margin: 0 -8px; padding: 0; list-style: none; }
+.album-tracks li > * { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto; align-items: center; gap: var(--s2); width: 100%; min-height: 48px; padding: 4px 8px; border-radius: var(--r-sm); color: var(--text); text-align: left; font-variant-numeric: tabular-nums; }
+.album-tracks li > button:hover { background: var(--raised); }
+.album-tracks li > * > span:last-child { grid-column: 4; color: var(--muted); }
+.album-tracks li > * > span:first-child { color: var(--muted); }
+.album-tracks__name { display: grid; min-width: 0; }
+.album-tracks__name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-tracks__name small { color: var(--muted); }
+.album-tracks .is-current strong, .album-tracks .is-current span:first-child { color: var(--accent-text); }
+.album-tracks .is-missing strong { color: var(--muted); font-weight: 500; }
 .facts dd { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 
 .import-status-panel { margin-bottom: var(--s5); padding: var(--s4) 20px; border-radius: var(--r-md); background: var(--raised); }

@@ -3,8 +3,9 @@ import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
 import { songLinkProps } from './songActions.js';
 import { ProgressSlider } from './ProgressSlider.jsx';
 import { LyricsPanel } from './LyricsPanel.jsx';
+import { useSongLyrics } from '../services/syncedLyrics.js';
 import { useBestPartStart } from '../services/bestPart.js';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ChevronDown, Flame, Heart, Info, ListEnd, ListMusic, ListPlus, LoaderCircle, Pause, Play, RefreshCw,
@@ -16,8 +17,12 @@ import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useSwipeDown } from '../hooks/useSwipeDown.js';
 import { useCoverColour } from '../hooks/useCoverColour.js';
+import { SongDetails } from './SongDetails.jsx';
 import { PlaybackSettings } from './PlaybackSettings.jsx';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
+
+// Bare background only. The gaps between the transport buttons are left out: a near miss must not close the page.
+const EMPTY = '.expanded-player, .expanded-player__header, .expanded-player__body, .expanded-player__deck, .expanded-player__info, .expanded-player__panel, .expanded-details, .expanded-lyrics-box';
 
 const TABS = [['lyrics', 'Lyrics'], ['next', 'Up next'], ['details', 'Details']];
 
@@ -40,6 +45,8 @@ export function ExpandedPlayer({
   onOpenEqualizer,
   onMoreLikeThis,
   onSearchLibrary,
+  onPlay,
+  library,
 }) {
   const { progress, duration } = usePlaybackProgress(player);
   const bestPartAt = useBestPartStart(player.currentSong, duration);
@@ -74,10 +81,13 @@ export function ExpandedPlayer({
 
   const [progressPreview, setProgressPreview] = useState(null);
   const [libraryQuery, setLibraryQuery] = useState('');
-  const [tab, setTab] = useState('lyrics');
+  const [chosenTab, setTab] = useState('');
+  const lyrics = useSongLyrics(player.currentSong);
   const room = useCoverColour(currentSong);
   const displayedProgress = progressPreview ?? progress;
   const isOpen = Boolean(currentSong);
+  // Until a tab is picked: the lyrics, or the details for a song without any.
+  const tab = chosenTab || (lyrics?.synced || lyrics?.plain || currentSong?.lyrics ? 'lyrics' : 'details');
   useEffect(() => {
     if (!isOpen) return undefined;
     // The player is portalled so sibling dialogs can open above it. Only the
@@ -89,6 +99,12 @@ export function ExpandedPlayer({
   }, [isOpen]);
   const dialogRef = useDialogFocus(isOpen, onClose);
   useSwipeDown(dialogRef, isOpen, onClose);
+
+  // Tapping empty space closes the player. The press has to start and end on the same bare spot, so dragging
+  // the record, selecting text or shutting the settings menu never counts.
+  const pressRef = useRef(null);
+  const startPress = event => { pressRef.current = event.currentTarget.querySelector('.playback-settings[open]') ? null : event.target; };
+  const closeFromEmpty = event => { if (event.target === pressRef.current && event.target.matches(EMPTY)) onClose(); };
 
   if (!currentSong) return null;
 
@@ -126,6 +142,8 @@ export function ExpandedPlayer({
       aria-modal="true"
       aria-labelledby="expanded-player-title"
       tabIndex={-1}
+      onPointerDownCapture={startPress}
+      onClick={closeFromEmpty}
     >
       <header className="expanded-player__header">
         <button type="button" data-dialog-autofocus className="icon-btn icon-btn--close" onClick={onClose} aria-label="Minimize player" title="Minimize player">
@@ -194,7 +212,7 @@ export function ExpandedPlayer({
           />
         </div>
 
-        <div className="expanded-player__side">
+        <div className={`expanded-player__side${tab === 'lyrics' ? '' : ' expanded-player__side--long'}`}>
           <div className="expanded-player__info">
             <h2 id="expanded-player-title" className="expanded-player__title">{displayTrackTitle(currentSong.track)}</h2>
             <p className="expanded-player__artist"><a {...songLinkProps('artist', currentSong, onGoToArtist)}>{currentSong.artist}</a></p>
@@ -273,13 +291,7 @@ export function ExpandedPlayer({
               {tab === 'details' && (
                 <div className="expanded-details">
                   {currentSong.description && <p className="expanded-details__text">{currentSong.description}</p>}
-                  <dl className="facts">
-                    <div><dt>Artist</dt><dd>{currentSong.artist ? <a {...songLinkProps('artist', currentSong, onGoToArtist)}>{currentSong.artist}</a> : 'Unknown'}</dd></div>
-                    {currentSong.album && <div><dt>Album</dt><dd><a {...songLinkProps('album', currentSong, onGoToAlbum)}>{currentSong.album}</a></dd></div>}
-                    {currentSong.genre && <div><dt>Genre</dt><dd><a {...songLinkProps('genre', currentSong, onGoToGenre)}>{currentSong.genre}</a></dd></div>}
-                    {currentSong.year && <div><dt>Year</dt><dd>{currentSong.year}</dd></div>}
-                    <div><dt>Length</dt><dd>{duration ? formatTime(duration) : 'Not loaded'}</dd></div>
-                  </dl>
+                  <SongDetails song={currentSong} seconds={duration} library={library} onPlay={onPlay} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onGoToGenre={onGoToGenre} />
                 </div>
               )}
             </div>

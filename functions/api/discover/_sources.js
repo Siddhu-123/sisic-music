@@ -1,3 +1,5 @@
+import { songCredits, songDetails } from './_details.js';
+
 // Music to discover from public catalogues. Deezer, Apple's charts and YouTube link titles need no key;
 // YouTube search, playlists and trending videos need YOUTUBE_API_KEY (free: 100 searches and 10,000 other units a day).
 const CACHE_SECONDS = 6 * 60 * 60;
@@ -6,9 +8,9 @@ const VIDEO_ID = /^[\w-]{11}$/;
 const PLAYLIST_ID = /^[\w-]{12,60}$/;
 const COMPILATION = /\b(?:hits|best of|on repeat|collection|jukebox|mass songs|love songs|top \d+|playlist|mashup|anthology|essentials)\b/i;
 
-const wait = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+export const wait = ms => new Promise(resolve => { setTimeout(resolve, ms); });
 
-async function getJson(fetchImpl, url, headers = {}, retry = true) {
+export async function getJson(fetchImpl, url, headers = {}, retry = true) {
   const response = await fetchImpl(url, { headers, cf: { cacheTtl: CACHE_SECONDS, cacheEverything: true } });
   if (!response.ok) throw new Error(`${new URL(url).hostname} answered ${response.status}`);
   const data = await response.json();
@@ -18,8 +20,8 @@ async function getJson(fetchImpl, url, headers = {}, retry = true) {
   return data;
 }
 
-const plain = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const deezerCover = id => (/^[0-9a-f]{32}$/.test(String(id || '')) ? `https://cdn-images.dzcdn.net/images/cover/${id}/500x500-000000-80-0-0.jpg` : '');
+export const plain = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const deezerCover = id => (/^[0-9a-f]{32}$/.test(String(id || '')) ? `https://cdn-images.dzcdn.net/images/cover/${id}/500x500-000000-80-0-0.jpg` : '');
 const deezerSong = (track, album = track.album) => ({
   track: track.title, artist: track.artist?.name || '', album: album?.title || '', cover: deezerCover(album?.md5_image || track.md5_image), seconds: Number(track.duration) || 0,
 });
@@ -182,6 +184,8 @@ export async function discover(what, params, { fetchImpl = fetch, youtubeKey = '
     case 'similar': return { songs: await similarSongs(fetchImpl, readArtists(params.get('artists'))) };
     case 'chart': return { songs: await chart(fetchImpl, country) };
     case 'video': return { songs: await videoFromLink(fetchImpl, params.get('id') || '') };
+    case 'details': return songDetails(fetchImpl, { ...Object.fromEntries(['title', 'artist', 'album', 'about'].map(key => [key, (params.get(key) || '').slice(0, 300)])), seconds: Number(params.get('seconds')) || 0 });
+    case 'credits': return songCredits(fetchImpl, params.get('isrc') || '');
     case 'status': return { youtube: Boolean(youtubeKey) };
     default:
   }

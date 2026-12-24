@@ -34,6 +34,7 @@ export function PlayerBar({
   onOpenEqualizer,
   onMoreLikeThis,
   onSearchLibrary,
+  library,
 }) {
   const { progress, duration } = usePlaybackProgress(player);
   const { route, openPanel, closePanel } = useHashRoute();
@@ -58,8 +59,12 @@ export function PlayerBar({
   const isLoadingPlayback = Boolean(player.isBuffering && player.isPlayRequested);
   const playActionLabel = isPlaying || isLoadingPlayback ? 'Pause' : 'Play';
   const actions = currentSong ? songActions(currentSong, { onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo: onOpenSongInfo, onGoToArtist, onGoToAlbum }, isLiked) : [];
+  // Anywhere on the bar that is not a control opens the player. Dialogs drawn from here are elsewhere on the page.
+  const openFromEmpty = event => {
+    if (currentSong && event.currentTarget.contains(event.target) && !event.target.closest('button, a, input, details')) setIsExpanded(true);
+  };
   return (
-    <div className={`player-bar${currentSong ? '' : ' player-bar--idle'}`}>
+    <div className={`player-bar${currentSong ? '' : ' player-bar--idle'}`} onClick={openFromEmpty}>
       <div className="player-song-info">
         {currentSong ? (
           <>
@@ -190,6 +195,7 @@ export function PlayerBar({
               onOpenEqualizer={onOpenEqualizer}
               onMoreLikeThis={onMoreLikeThis}
               onSearchLibrary={onSearchLibrary}
+              library={library}
             />
           </Suspense>
         </AsyncBoundary>

@@ -1,6 +1,6 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { songLinkProps } from './songActions.js';
-import { Fragment, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Play, SkipForward, Download, ListMusic, Plus, Trash2, RefreshCw, X, Copy, FolderOpen, Heart, Sparkles, Pencil } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { statusDetails } from './componentUtils.jsx';
@@ -18,15 +18,14 @@ import {
   subscribeOffline,
   toggleOfflineAction,
 } from '../services/offlineService.js';
-import { songFileFacts } from '../services/songFacts.js';
+import { SongDetails } from './SongDetails.jsx';
 
 // The form opens under the buttons, often below the fold.
 const showEditForm = form => form?.scrollIntoView({ block: 'nearest' });
 
-export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null }) {
+export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null, library = [] }) {
   const dialogRef = useDialogFocus(true, onClose);
   const status = statusDetails(song);
-  const genres = song.styles?.length ? song.styles : [song.genre].filter(Boolean);
   const resting = (() => {
     const entry = listeningMemory?.memory?.get?.(song.songKey);
     if (!entry?.cooldownUntil || entry.cooldownUntil <= listeningMemory.now) return null;
@@ -114,10 +113,12 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
           <button data-dialog-autofocus className="icon-btn" onClick={onClose} aria-label="Close song info"><X size={20} /></button>
         </div>
 
-        {!unavailable && <AsyncArtworkImage song={song} className="song-info-panel__art" alt={`${displayTrackTitle(song.track)} cover`} size={480} sizes="180px" priority />}
-        <div className="song-info-panel__title">
-          <h2 id="song-info-title">{unavailable ? 'Song unavailable' : displayTrackTitle(song.track)}</h2>
-          {!unavailable && <p>{song.artist ? <a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a> : 'Unknown artist'}{song.album && <> · <a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a></>}</p>}
+        <div className="song-info-panel__head">
+          {!unavailable && <AsyncArtworkImage song={song} className="song-info-panel__art" alt={`${displayTrackTitle(song.track)} cover`} size={480} sizes="180px" priority />}
+          <div className="song-info-panel__title">
+            <h2 id="song-info-title">{unavailable ? 'Song unavailable' : displayTrackTitle(song.track)}</h2>
+            {!unavailable && <p>{song.artist ? <a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a> : 'Unknown artist'}{song.album && <> · <a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a></>}</p>}
+          </div>
         </div>
 
         {unavailable ? <p className="song-info-panel__note" role="status">This song is not in your library right now. Close this and try again once the library has loaded.</p> : <>
@@ -180,36 +181,10 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
           </div>
         )}
 
-        <dl className="facts">
-          <div><dt>Artist</dt><dd>{song.artist ? <a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a> : 'Unknown artist'}</dd></div>
-          {song.album && <div><dt>Album</dt><dd><a {...songLinkProps('album', song, onGoToAlbum)}>{song.album}</a></dd></div>}
-          {genres.length > 0 && <div><dt>Genre</dt><dd>{genres.map((genre, index) => <Fragment key={genre}>{index > 0 && ', '}<a {...songLinkProps('genre', { ...song, genre }, () => onGoToGenre?.({ ...song, genre }))}>{genre}</a></Fragment>)}</dd></div>}
-          <div><dt>Added</dt><dd>{(() => {
-            const value = song.dateCreated || song.dateAdded;
-            if (!value) return 'Unknown';
-            const date = new Date(value);
-            return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString(undefined, { dateStyle: 'medium' });
-          })()}</dd></div>
-          <div>
-            <dt>Last played</dt>
-            <dd>
-              {(() => {
-                const parsed = song.lastPlayedAt ? new Date(song.lastPlayedAt) : null;
-                if (parsed && !Number.isNaN(parsed.getTime())) return parsed.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-                return (Number(song.playCount) || 0) > 0 ? 'Date unavailable' : 'Not played yet';
-              })()}
-            </dd>
-          </div>
-          <div><dt>Plays</dt><dd>{Number.isFinite(song.playCount) ? song.playCount.toLocaleString() : 'Not counted'}</dd></div>
-          {songFileFacts(song).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-          <div><dt>Drive file</dt><dd>{song.filename || song.driveFileId || 'None yet'}</dd></div>
-          {offlineSummary && song.driveFileId && !song.isDeleted && (
-            <div>
-              <dt>All offline songs</dt>
-              <dd>{formatOfflineBytes(offlineSummary.offlineBytes)}{offlineSummary.budget > 0 ? ` of ${formatOfflineBytes(offlineSummary.budget)}` : ''}, {offlineSummary.songCount} {offlineSummary.songCount === 1 ? 'song' : 'songs'}</dd>
-            </div>
-          )}
-        </dl>
+        <SongDetails
+          song={song} library={library} onPlay={onPlay} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onGoToGenre={onGoToGenre}
+          extraFileRows={offlineSummary && song.driveFileId && !song.isDeleted ? [['All offline songs', `${formatOfflineBytes(offlineSummary.offlineBytes)}${offlineSummary.budget > 0 ? ` of ${formatOfflineBytes(offlineSummary.budget)}` : ''}, ${offlineSummary.songCount} ${offlineSummary.songCount === 1 ? 'song' : 'songs'}`]] : []}
+        />
         {song.description && <section className="song-info-panel__text"><h3>About</h3><p>{song.description}</p></section>}
         {song.lyrics && <section className="song-info-panel__text"><h3>Lyrics</h3><p>{song.lyrics}</p></section>}
         </>}

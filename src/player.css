@@ -42,6 +42,9 @@
 .expanded-player__artist { margin-top: var(--s2); font-size: var(--fs-17); font-weight: 500; }
 .expanded-player__subtitle { margin-top: 2px; color: var(--muted); }
 
+/* The blank rest of each line belongs to the page, where a tap closes the player. */
+.expanded-player__info > * { width: fit-content; max-width: 100%; }
+
 .expanded-progress { margin-top: var(--s5); }
 .expanded-progress input.playback-progress { display: block; --line-strong: color-mix(in srgb, var(--room) 74%, #fff); --faint: color-mix(in srgb, var(--room) 60%, #fff); }
 .expanded-progress__times { display: flex; align-items: center; justify-content: space-between; min-height: 28px; color: var(--muted); font-size: var(--fs-13); font-variant-numeric: tabular-nums; }
@@ -65,6 +68,14 @@
 .expanded-player__more { display: flex; flex-direction: column; flex: 1; min-height: 0; margin-top: var(--s4); }
 .expanded-player__more .tabs { flex: none; margin-bottom: 0; }
 .expanded-player__panel { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+/* Up next and Details are long, so the whole column scrolls under its tabs instead of a small box at the bottom. */
+@media (min-width: 961px) {
+  .expanded-player__side--long { overflow-y: auto; overscroll-behavior: contain; margin: 0 -14px 0 -8px; padding: 0 14px 0 8px; }
+  .expanded-player__side--long .expanded-player__info { margin-top: clamp(0px, 3vh, 36px); }
+  .expanded-player__side--long > *, .expanded-player__side--long .tabs { flex: none; }
+  .expanded-player__side--long .tabs { position: sticky; top: 0; z-index: 2; background: var(--room); }
+  .expanded-player__side--long .expanded-player__panel { overflow: visible; }
+}
 .expanded-player__empty { padding: var(--s5) 0; color: var(--muted); }
 .expanded-next { padding: var(--s3) 8px; }
 .expanded-details { padding: var(--s4) 0; }
