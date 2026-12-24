@@ -113,10 +113,10 @@ export function SongDetails({ song: shown, seconds = 0, library = [], songsByKey
         {story.failed && <p className="song-details__note" role="status">Wikipedia could not be reached.</p>}
       </Facts>
       <Awards key={`song:${song.songKey}`} title="Awards" awards={story.awards} />
-      <Facts title={story.artist ? `About ${story.artist.title.replace(/\s*\(.*$/, '')}` : 'About the artist'} rows={artistFacts(story.artist)}><Intro page={story.artist} /></Facts>
+      {story.artist && <Facts title={`About ${story.artist.title.replace(/\s*\(.*$/, '')}`} rows={artistFacts(story.artist)}><Intro page={story.artist} /></Facts>}
       <Awards key={`artist:${song.songKey}`} title={`Awards won by ${(story.artist?.title || '').replace(/\s*\(.*$/, '')}`} awards={story.artistAwards} />
       <Facts title="Also on this song" rows={(story.others || []).map(person => [person.name.replace(/\s*\(.*$/, ''), <Outside key={person.name} href={person.link}>{person.description}</Outside>])} />
-      <Facts title="The film" rows={filmFacts(story.film)}><Intro page={story.film} /></Facts>
+      {story.film && <Facts title="The film" rows={filmFacts(story.film)}><Intro page={story.film} /></Facts>}
       <Facts title="Album" rows={albumFacts(album)}>
         <Intro page={story.album} />
         {state === 'loading' && <p className="song-details__note" role="status">Looking up the album…</p>}
