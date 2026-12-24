@@ -449,6 +449,15 @@ export class PlaybackController {
     if (this.standby && this.standby !== engine) this.standby.dispose();
     this.standby = engine;
   }
+  // iOS puts one <audio> element on the lock screen and can pick the waiting one, which makes it treat
+  // the app as paused. While hidden there, only the playing element may have a source; the next song
+  // starts from nextSource. The element itself stays, because a tap may have unlocked it.
+  get standbyRests() { return typeof document !== 'undefined' && document.hidden && (!this.standby || isIOSDevice()); }
+  restStandby() {
+    if (!this.standby || !this.standbyRests) return;
+    this.preloaded = null;
+    this.standby.clear();
+  }
   handleStandbyError(audio) {
     if (this.gapless?.incoming === audio) this.cancelGapless();
     this.cancelPreload();
@@ -1037,7 +1046,7 @@ export class PlaybackController {
       this.releaseStandby();
       return;
     }
-    const urlOnly = !this.standby && typeof document !== 'undefined' && document.hidden;
+    const urlOnly = this.standbyRests;
     if (sameSource(song, this.preloadSong) && (this.preloadPending || this.preloaded || (urlOnly && this.nextSource))) return;
     this.cancelPreload();
     if (!urlOnly) this.standby ||= this.makeAudio();
@@ -1051,7 +1060,7 @@ export class PlaybackController {
         const url = await this.resolveUrl(song, abort.signal);
         if (!this.active || request !== this.preloadSequence) return;
         this.nextSource = { song, url };
-        if (!standby) return;
+        if (!standby || this.standbyRests) return;
         await standby.loadUrl(url);
         this.applyLevel(standby, song);
         if (this.active && request === this.preloadSequence) this.preloaded = song;
@@ -1728,7 +1737,7 @@ export class PlaybackController {
   setEqEnabled = enabled => { this.audio?.setEqEnabled?.(enabled); this.update({ eqEnabled: enabled !== false }); this.persist(); };
   clearError = () => this.update({ error: '' });
   setPlayerError = message => this.update({ error: message || '', isBuffering: false });
-  visibilityChanged = hidden => { if (hidden) this.cancelGapless(); this.audio?.handleVisibilityChange(hidden); this.retiring?.handleVisibilityChange(hidden); if (!hidden) this.preloadNext(); this.checkSleep(); this.persist({ flush: true }); };
+  visibilityChanged = hidden => { if (hidden) { this.cancelGapless(); this.restStandby(); } this.audio?.handleVisibilityChange(hidden); this.retiring?.handleVisibilityChange(hidden); if (!hidden) this.preloadNext(); this.checkSleep(); this.persist({ flush: true }); };
   dispose = () => {
     this.voice?.cancel?.();
     this.djPlan = null;

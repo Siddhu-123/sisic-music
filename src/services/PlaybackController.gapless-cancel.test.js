@@ -70,6 +70,59 @@ test('locking the screen cancels pre-roll and reuses existing primary deck at en
   assert.equal(decks.length, count);
 });
 
+function onPhone(t, { iphone = true } = {}) {
+  const previousDocument = globalThis.document, previousNavigator = globalThis.navigator;
+  globalThis.document = { hidden: false };
+  const userAgent = iphone ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' : 'Mozilla/5.0 (Macintosh)';
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent }, configurable: true });
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
+    Object.defineProperty(globalThis, 'navigator', { value: previousNavigator, configurable: true });
+  });
+  return c => hidden => { globalThis.document.hidden = hidden; c.visibilityChanged(hidden); };
+}
+
+test('on a locked iPhone only the playing element holds a song, and the next one still starts at once', async t => {
+  const lockable = onPhone(t);
+  const { c, decks } = fixture(t); const setHidden = lockable(c);
+  c.setQueueAndPlay(songs.slice(0, 3)); await settle();
+  const playing = c.audio, waiting = c.standby;
+  const loaded = () => decks.filter(deck => deck.src).map(deck => deck.src);
+  assert.deepEqual(loaded(), ['a', 'b']);
+  setHidden(true);
+  assert.deepEqual(loaded(), ['a'], 'iOS shows the waiting element on the lock screen if it has a source');
+  assert.equal(c.nextSource.url, 'b');
+  playing.currentTime = 100; playing.paused = true; playing.emit('ended');
+  assert.equal(playing.src, 'b', 'switches in the same tick, without a new lookup'); await settle();
+  assert.equal(c.audio, playing); assert.equal(playing.paused, false);
+  assert.deepEqual(loaded(), ['b']);
+  assert.equal(c.nextSource.url, 'c');
+  setHidden(false); await settle();
+  assert.equal(c.standby, waiting, 'the element a tap has unlocked is kept');
+  assert.deepEqual(loaded().sort(), ['b', 'c']);
+});
+
+test('locking the iPhone while the next link is still being looked up keeps the waiting element empty', async t => {
+  const lockable = onPhone(t);
+  let release;
+  const { c } = fixture(t, { resolveUrl: song => song.songKey === 'b' ? new Promise(resolve => { release = () => resolve('b'); }) : Promise.resolve(song.driveFileId) });
+  const setHidden = lockable(c);
+  c.setQueueAndPlay(songs.slice(0, 2)); await settle();
+  setHidden(true); release(); await settle();
+  assert.equal(c.standby.src, '');
+  assert.equal(c.nextSource.url, 'b');
+  setHidden(false); release(); await settle();
+  assert.equal(c.standby.src, 'b');
+});
+
+test('hiding the page elsewhere than on an iPhone keeps the next song loaded', async t => {
+  const lockable = onPhone(t, { iphone: false });
+  const { c } = fixture(t); const setHidden = lockable(c);
+  c.setQueueAndPlay(songs.slice(0, 2)); await settle();
+  setHidden(true);
+  assert.equal(c.standby.src, 'b');
+});
+
 test('rejected standby pre-roll leaves the primary playing and retains the preloaded deck', async t => {
   const { c } = fixture(t); c.setQueueAndPlay(songs); await settle();
   const outgoing = c.audio, incoming = c.standby;

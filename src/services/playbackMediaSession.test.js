@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildMediaMetadataInit,
   computeMediaPositionState,
+  createMediaSessionReporter,
   registerMediaSessionActions,
   syncMediaSessionState,
 } from './playbackMediaSession.js';
@@ -85,6 +86,28 @@ test('syncMediaSessionState keeps playbackState playing during transitions and c
     album: 'Sisic Music',
     artwork: [],
   });
+});
+
+test('the lock-screen position is reported on changes only, so its bar can be dragged', () => {
+  const session = fakeSession();
+  let clock = 0;
+  const report = createMediaSessionReporter(session, () => clock);
+  const state = { currentSong: { track: 'A' }, currentSongKey: 'a', isPlaying: true, duration: 200, progress: 0, rpm: 45, pitchModifier: 1 };
+  const at = seconds => { state.progress = seconds / state.duration * 100; report({ ...state }); return session.positionUpdates.length; };
+  const count = at(0);
+  assert.equal(count, 1);
+  for (let tick = 1; tick <= 80; tick++) { clock = tick * 125; at(clock / 1000); }
+  assert.equal(session.positionUpdates.length, 1, 'ten seconds of normal playback need no second report');
+
+  assert.equal(at(120), 2, 'a jump'); assert.equal(session.positionUpdates.at(-1).position, 120);
+  state.isPlaying = false; assert.equal(at(120), 3, 'pause'); assert.equal(session.playbackState, 'paused');
+  clock += 60000; assert.equal(at(120), 3, 'a paused song stands still');
+  state.isPlaying = true; assert.equal(at(120), 4, 'play'); assert.equal(session.playbackState, 'playing');
+  clock += 1500; assert.equal(at(120), 5, 'a stalled song');
+  state.rpm = 33.33; assert.equal(at(120), 6, 'speed');
+  state.currentSongKey = 'b'; assert.equal(at(120), 7, 'song');
+  report({ ...state }, { force: true }); assert.equal(session.positionUpdates.length, 8, 'on request');
+  report({ currentSong: null }); assert.equal(session.playbackState, 'none');
 });
 
 test('lock-screen pause is tagged as a media-session pause', async () => {

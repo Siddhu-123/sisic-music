@@ -56,13 +56,39 @@ export function computeMediaPositionState({ duration, progress, rpm, pitchModifi
   return { duration: safeDuration, position, playbackRate };
 }
 
+function mediaPlaybackState(state) {
+  if (!state.currentSong) return 'none';
+  return state.isPlaying || state.isPlayRequested ? 'playing' : 'paused';
+}
+
 export function syncMediaSessionState(session, state = {}) {
   if (!session) return;
   const hasSong = Boolean(state.currentSong);
-  session.playbackState = hasSong
-    ? (state.isPlaying || state.isPlayRequested ? 'playing' : 'paused')
-    : 'none';
+  session.playbackState = mediaPlaybackState(state);
   try {
     session.setPositionState?.(hasSong ? computeMediaPositionState(state) : undefined);
   } catch { /* position reporting is optional */ }
+}
+
+const POSITION_DRIFT_SECONDS = 1;
+
+// The system moves the lock-screen bar by itself while a song plays, and each report puts the bar back
+// under the finger dragging it. So report only what the system cannot work out: play, pause, another
+// song, length or speed, and a position that is off by more than a second (a jump or a stall).
+export function createMediaSessionReporter(session, now = Date.now) {
+  let last = null;
+  return (state, { force = false } = {}) => {
+    if (!session) return;
+    const position = computeMediaPositionState(state);
+    const playing = mediaPlaybackState(state) === 'playing';
+    const at = now();
+    const expected = last?.position
+      ? last.position.position + (playing ? (at - last.at) / 1000 * last.position.playbackRate : 0)
+      : 0;
+    if (!force && last && session.playbackState === mediaPlaybackState(state) && last.songKey === state.currentSongKey
+      && last.position?.duration === position?.duration && last.position?.playbackRate === position?.playbackRate
+      && Math.abs((position?.position || 0) - expected) <= POSITION_DRIFT_SECONDS) return;
+    last = { at, position, songKey: state.currentSongKey };
+    syncMediaSessionState(session, state);
+  };
 }

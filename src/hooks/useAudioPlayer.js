@@ -6,8 +6,8 @@ import { resolvePlaybackUrl } from '../services/playbackSource.js';
 import { shouldIgnoreGlobalPlaybackShortcut } from '../services/playbackShortcuts.js';
 import {
   buildMediaMetadataInit,
+  createMediaSessionReporter,
   registerMediaSessionActions,
-  syncMediaSessionState,
 } from '../services/playbackMediaSession.js';
 import { subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.js';
 
@@ -25,6 +25,7 @@ export function useAudioPlayer() {
     return new PlaybackController({ resolveUrl: resolvePlaybackUrl, storage });
   });
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const [reportMediaSession] = useState(() => createMediaSessionReporter(navigator.mediaSession));
   useEffect(() => {
     declarePlaybackAudioSession();
     controller.activate();
@@ -92,14 +93,15 @@ export function useAudioPlayer() {
   }, [hasSong, songTitle, songArtist, songAlbum, songCover]);
 
   useEffect(() => {
-    const session = navigator.mediaSession;
-    if (!session) return undefined;
-    const report = () => {
-      syncMediaSessionState(session, { ...state, ...controller.progressStore.getSnapshot() });
-    };
+    const report = options => reportMediaSession({ ...state, ...controller.progressStore.getSnapshot() }, options);
+    const onProgress = () => report();
+    // Locking the phone changes which element iOS shows, so send the state again.
+    const onVisibility = () => report({ force: true });
     report();
-    return controller.progressStore.subscribe(report);
-  }, [controller, state]);
+    document.addEventListener('visibilitychange', onVisibility);
+    const unsubscribe = controller.progressStore.subscribe(onProgress);
+    return () => { document.removeEventListener('visibilitychange', onVisibility); unsubscribe(); };
+  }, [controller, state, reportMediaSession]);
 
   return useMemo(() => ({ ...state, progressStore: controller.progressStore, getPlaybackSnapshot: controller.getSnapshot, audioRef: controller.audioRef, ...Object.fromEntries(ACTIONS.map(name => [name, controller[name]])) }), [controller, state]);
 }
