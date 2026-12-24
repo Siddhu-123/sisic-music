@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useDeferredValue, startTransition } from 'react';
-import { ChevronRight, Compass, Copy, Download, FileDown, FileUp, FolderPlus, HardDrive, Home, Library, ListMusic, LogOut, Menu, Music2, Orbit, Play, Plus, RefreshCw, Search, Sliders, Trash2, UserRound, X } from 'lucide-react';
+import { ChevronRight, CloudUpload, Compass, Copy, Download, FileDown, FileUp, FolderPlus, HardDrive, Home, Library, ListMusic, LogOut, Menu, Music2, Orbit, Play, Plus, RefreshCw, Search, Sliders, Trash2, UserRound, X } from 'lucide-react';
 import {
   db,
   addSongToPlaylist,
@@ -98,6 +98,8 @@ import {
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
 import { loadCachedLyricsPack, syncLyricsPackFromDrive } from './services/syncedLyrics.js';
 import { readYouTubeLink } from './services/discover.js';
+import { YouTubeDock } from './components/YouTubeDock.jsx';
+import { YOUTUBE_SONG } from './components/componentUtils.jsx';
 import { askAssistant, runAction, soundPack } from './services/assistant.js';
 import { loadCachedCovers, syncCoversFromDrive } from './services/covers.js';
 import { loadCachedBestParts, syncBestPartsFromDrive } from './services/bestPart.js';
@@ -544,6 +546,9 @@ function App() {
   const goToMetadata = useCallback((type, song) => navigate(metadataPath(type, song)), [navigate]);
   const openReadySong = useCallback(song => navigate('/ready', { params: new URLSearchParams({ panel: 'info', 'info-songKey': song.songKey, 'info-track': song.track || '', 'info-artist': song.artist || '' }) }), [navigate]);
   const [downloadingKeys, setDownloadingKeys] = useState(new Set());
+  const [stream, setStream] = useState(null); // { songs, index }: YouTube songs playing in YouTube's own player
+  const [streamSaving, setStreamSaving] = useState(new Set());
+  const [draggedSong, setDraggedSong] = useState(null);
   const [actionError, setActionError] = useState('');
   const wasSyncingRef = useRef(false);
   useEffect(() => {
@@ -843,6 +848,7 @@ function App() {
 
   const handleDrop = useCallback(async event => {
     event.preventDefault();
+    if (event.dataTransfer?.types?.includes(YOUTUBE_SONG)) return;
     const items = event.dataTransfer?.items?.length
       ? [...event.dataTransfer.items]
       : [...(event.dataTransfer?.files || [])];
@@ -2118,6 +2124,14 @@ function App() {
         return mergeJob(allSongsByKey.get(key) || asSongRecord(item), jobBySongKey);
       });
     const startIdx = Math.max(0, sourceSongs.findIndex(item => item.songKey === selectedKey));
+    // A YouTube song plays from YouTube at once; whether it is worth keeping in Drive is decided while it plays.
+    if (song.videoUrl && !isPlayable(sourceSongs[startIdx])) {
+      const songs = (songList || [song]).filter(item => item.videoUrl && !allSongsByKey.get(getSongKey(item))?.driveFileId);
+      player.pause();
+      const index = songs.findIndex(item => getSongKey(item) === selectedKey);
+      setStream(index < 0 ? { songs: [song], index: 0 } : { songs, index });
+      return;
+    }
 
     try {
       const resolved = await resolvePlayableSong(sourceSongs[startIdx] || song, { queueIfMissing: true, showToast: true });
@@ -2152,6 +2166,24 @@ function App() {
   const handleRecommendationShown = useCallback((surface, songKeys, sourceId = '') => {
     logPlayerEvent('recommendation-shown', null, { surface, songKeys: (songKeys || []).slice(0, 50), sourceId });
   }, [logPlayerEvent]);
+
+  // Library music and a YouTube song never sound together: whichever starts last wins.
+  const libraryPlays = player.isPlayRequested;
+  useEffect(() => { if (libraryPlays) setStream(null); }, [libraryPlays]);
+  const saveStreamToDrive = async song => {
+    const songKey = getSongKey(song);
+    if (streamSaving.has(songKey)) return;
+    setStreamSaving(prev => new Set(prev).add(songKey));
+    try {
+      if (await resolvePlayableSong(song, { queueIfMissing: false })) { addToast(`"${displayTrackTitle(song.track)}" is already in your Drive`); return; }
+      setDriveDeletedSongs(prev => prev.filter(item => item.songKey !== songKey));
+      await handleQueueDownload({ ...asSongRecord(song), videoUrl: song.videoUrl }, { allowRedownload: true });
+    } catch (error) {
+      addToast(errorMessage(error));
+    } finally {
+      setStreamSaving(prev => { const next = new Set(prev); next.delete(songKey); return next; });
+    }
+  };
 
   const handlePrepare = useCallback(async (song) => {
     const selectedKey = getSongKey(song);
@@ -2647,7 +2679,7 @@ function App() {
   const cardInfo = useEventCallback(setSongInfo);
   const cardReview = useEventCallback(setReviewSong);
   const cardSimilar = useEventCallback(setRecommendationTarget);
-  const cardModels = useMemo(() => ({ deleted: deletedSongKeySet, duplicates: duplicateSongKeySet, cache: new WeakMap() }), [deletedSongKeySet, duplicateSongKeySet]);
+  const cardModels = useMemo(() => ({ deleted: deletedSongKeySet, duplicates: duplicateSongKeySet, jobs: jobBySongKey, cache: new WeakMap() }), [deletedSongKeySet, duplicateSongKeySet, jobBySongKey]);
 
   const activeLibraryQuery = (selectedPlaylist || route.filter) ? playlistFilterQuery : searchQuery;
   const setActiveLibraryQuery = (selectedPlaylist || route.filter) ? setPlaylistFilterQuery : setSearchQuery;
@@ -2854,11 +2886,14 @@ function App() {
   const quotaLimit = parseFiniteNumber(driveQuota?.limitBytes);
   const quotaFree = quotaLimit !== null && quotaLimit > 0 && quotaUsed !== null ? Math.max(0, quotaLimit - quotaUsed) : null;
 
+  const streamKey = stream && getSongKey(stream.songs[stream.index]);
   const renderSongCard = (song, list, options = {}) => {
     let model = cardModels.cache.get(song);
     if (!model) {
       const isDeleted = cardModels.deleted.has(song.songKey);
-      model = { ...song, isDeleted, isDuplicate: cardModels.duplicates.has(song.songKey), status: playableStatus({ ...song, isDeleted }) };
+      // Songs from outside the library carry no request of their own; show the one that was made for them.
+      const downloadJob = song.downloadJob || (!song.driveFileId && cardModels.jobs.get(song.songKey)) || null;
+      model = { ...song, downloadJob, isDeleted, isDuplicate: cardModels.duplicates.has(song.songKey), status: playableStatus({ ...song, downloadJob, isDeleted }) };
       cardModels.cache.set(song, model);
     }
     return (
@@ -2885,20 +2920,21 @@ function App() {
         isLiked={likedSongKeySet.has(song.songKey)}
         onReview={cardReview}
         onInfo={cardInfo}
+        onDragToDrive={setDraggedSong}
         onMoreLikeThis={cardSimilar}
         onDeleteReady={cardDelete}
         onMarkDuplicate={!selectedPlaylistKey && view !== VIEWS.DUPLICATES ? cardDuplicate : undefined}
         onRestoreDuplicate={view === VIEWS.DUPLICATES ? cardRestore : undefined}
         isReadyLoose={!selectedPlaylistKey && view === VIEWS.LIBRARY}
-        isCurrentSong={player.currentSongKey === song.songKey}
-        isPlaying={player.currentSongKey === song.songKey && player.isPlaying}
+        isCurrentSong={(streamKey || player.currentSongKey) === song.songKey}
+        isPlaying={streamKey ? streamKey === song.songKey : player.currentSongKey === song.songKey && player.isPlaying}
         isDownloading={downloadingKeys.has(song.songKey)}
       />
     );
   };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${stream ? ' has-stream' : ''}`}>
       <aside className="sidebar" aria-label="Main">
         <button type="button" className="wordmark" onClick={() => goTo(VIEWS.HOME)} aria-label="Go to Sisic Music home" title="Home">
           <SisicMark />
@@ -3235,7 +3271,8 @@ function App() {
               ) : isYouTubeLink ? (
                 youTubeResults
               ) : filteredLibrarySongs.length === 0 ? (
-                <div className="empty-state">
+                <>
+                <div className={youTubeResults ? 'empty-state is-short' : 'empty-state'}>
                   <Music2 size={40} />
                   <h3>{trimmedLibraryQuery ? 'Nothing found' : 'No songs yet'}</h3>
                   <p>
@@ -3253,8 +3290,9 @@ function App() {
                           ? 'Hold or right-click a song and choose Add to playlist.'
                           : 'Songs appear here once they are in your Drive.')}
                   </p>
-                  {youTubeResults}
                 </div>
+                {youTubeResults}
+                </>
               ) : (
                 <>
                   <VirtualSongGrid
@@ -3585,6 +3623,36 @@ function App() {
           onTrashRequest={handleTrashDownloadRequest}
           busy={reviewBusy}
         />
+      )}
+      {stream && (() => {
+        const song = stream.songs[stream.index];
+        const own = allSongsByKey.get(getSongKey(song));
+        return (
+          <YouTubeDock
+            song={song}
+            videoId={readYouTubeLink(song.videoUrl)?.id}
+            job={jobBySongKey.get(getSongKey(song))}
+            ready={Boolean(own?.driveFileId)}
+            saving={streamSaving.has(getSongKey(song))}
+            muted={player.muted}
+            volume={player.volume}
+            hasNext={stream.index < stream.songs.length - 1}
+            onNext={() => setStream(current => current && { ...current, index: Math.min(current.index + 1, current.songs.length - 1) })}
+            onSave={() => saveStreamToDrive(song)}
+            onPlayReady={() => { setStream(null); handlePlaySong(own, [own]); }}
+            onClose={() => setStream(null)}
+          />
+        );
+      })()}
+      {draggedSong && (
+        <div
+          className={`drive-drop${draggedSong.over ? ' is-over' : ''}`}
+          onDragOver={event => { event.preventDefault(); if (!draggedSong.over) setDraggedSong({ ...draggedSong, over: true }); }}
+          onDragLeave={() => setDraggedSong({ ...draggedSong, over: false })}
+          onDrop={event => { event.preventDefault(); setDraggedSong(null); saveStreamToDrive(draggedSong.song); }}
+        >
+          <CloudUpload size={22} /> Drop here to save to Drive
+        </div>
       )}
       <PlayerBar
         player={player}

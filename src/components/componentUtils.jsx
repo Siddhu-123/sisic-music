@@ -14,6 +14,9 @@ export function formatTime(seconds) {
   return `${minutes}:${secs}`;
 }
 
+/** Marks a dragged YouTube song, so the page does not take it for a music file to import. */
+export const YOUTUBE_SONG = 'application/x-sisic-youtube-song';
+
 export function statusDetails(song) {
   const status = song.status || song.downloadJob?.status;
   if (status === 'needs-review') return { label: 'Choose source', icon: AlertTriangle, className: 'song-status--error' };
@@ -24,6 +27,7 @@ export function statusDetails(song) {
   if (status === 'blocked' || status === 'deleted') return { label: 'Deleted', icon: Trash2, className: 'song-status--error' };
   if (status === 'cancelled') return { label: 'Cancelled', icon: Trash2, className: 'song-status--error' };
   if (status === 'error' || status === 'failed') return { label: 'Failed', icon: AlertTriangle, className: 'song-status--error' };
+  if (song.videoUrl) return { label: 'YouTube', icon: Download, className: 'song-status--missing' };
   return { label: 'Request', icon: Download, className: 'song-status--missing' };
 }
 

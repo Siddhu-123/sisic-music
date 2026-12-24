@@ -3,7 +3,7 @@ import { songActions, songLinkProps } from './songActions.js';
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownToLine, Disc3, FolderOpen, ListMinus, LoaderCircle, UserRound } from 'lucide-react';
-import { statusDetails } from './componentUtils.jsx';
+import { YOUTUBE_SONG, statusDetails } from './componentUtils.jsx';
 import { TileFaceArtwork } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import {
@@ -58,6 +58,7 @@ function sameSongForCard(prevSong, nextSong) {
     && prevSong.coverArtUrl === nextSong.coverArtUrl
     && prevSong.artHue === nextSong.artHue
     && prevSong.driveFileId === nextSong.driveFileId
+    && prevSong.videoUrl === nextSong.videoUrl
     && Boolean(prevSong.isDeleted) === Boolean(nextSong.isDeleted)
     && Boolean(prevSong.isDuplicate) === Boolean(nextSong.isDuplicate)
     && prevSong.status === nextSong.status
@@ -245,7 +246,7 @@ function SongCardMenu({
       danger: true,
       slot: 'playlist-remove',
     },
-    onPrepare && !song.driveFileId && { label: 'Prepare on Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
+    onPrepare && !song.driveFileId && { label: 'Save to Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
     song.driveFileId && !song.isDeleted && { label: offlineUi.actionLabel, title: offlineUi.failed && offlineUi.badgeTitle ? offlineUi.badgeTitle : offlineUi.actionLabel, Icon: ArrowDownToLine, action: onToggleOffline, disabled: offlineUi.busy, busy: offlineUi.busy, danger: offlineUi.failed, slot: 'offline' },
     onMarkDuplicate && !onRestoreDuplicate && { label: 'Mark as duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
     onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
@@ -313,6 +314,7 @@ export const SongCard = memo(function SongCard({
   onRestoreDuplicate,
   onReview,
   onInfo,
+  onDragToDrive,
   onMoreLikeThis,
   onToggleLike,
   onGoToArtist,
@@ -355,6 +357,8 @@ export const SongCard = memo(function SongCard({
       setOfflineState(prev => (sameOfflineState(prev, next) ? prev : next));
     }
   };
+  // Mouse only: on a touch screen holding a tile opens its menu, which has the same action.
+  const canDragToDrive = Boolean(onDragToDrive && song.videoUrl && !song.driveFileId && window.matchMedia('(pointer: fine)').matches);
   const offlineUi = offlineStatusDetails(offlineState);
   const status = statusDetails(song);
   const statusText = [
@@ -530,6 +534,13 @@ export const SongCard = memo(function SongCard({
         ref={cardRef}
         className={`song-card song-card--group25 ${isCurrentSong ? 'song-card--active' : ''} ${isReadyLoose ? 'song-card--swipeable' : ''} ${menuOpen ? 'song-card--actions-open' : ''} ${menuMounted && menuPhase !== 'closing' ? 'song-card--prototype-hidden' : ''}`}
         style={isReadyLoose && dragOffset ? { transform: `translateX(${dragOffset}px)` } : undefined}
+        draggable={canDragToDrive}
+        onDragStart={canDragToDrive ? event => {
+          event.dataTransfer.setData(YOUTUBE_SONG, song.songKey);
+          event.dataTransfer.effectAllowed = 'copy';
+          window.setTimeout(() => onDragToDrive({ song, over: false }));
+        } : undefined}
+        onDragEnd={canDragToDrive ? () => onDragToDrive(null) : undefined}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

@@ -325,6 +325,12 @@ select {
   background-position: right 19px center, right 14px center; background-size: 5px 5px; background-repeat: no-repeat;
 }
 .empty-state { display: grid; justify-items: center; gap: var(--s2); max-width: 420px; margin: clamp(40px, 12vh, 120px) auto; text-align: center; color: var(--muted); }
+.empty-state.is-short { margin-block: var(--s7) var(--s5); }
+.empty-state + .youtube-search { display: flex; margin: 0 auto; }
+.empty-state + .youtube-note { text-align: center; }
+/* Once YouTube has answered, the results matter more than what the library lacks. */
+.empty-state.is-short:has(+ .shelf) { justify-items: start; max-width: none; margin: 0 0 var(--s5); text-align: left; }
+.empty-state.is-short:has(+ .shelf) > :not(h3) { display: none; }
 .empty-state > svg { color: var(--faint); margin-bottom: var(--s2); }
 .empty-state h3 { font-size: var(--fs-20); color: var(--text); }
 .empty-state .panel-action-btn, .empty-state .btn-primary { margin-top: var(--s3); }

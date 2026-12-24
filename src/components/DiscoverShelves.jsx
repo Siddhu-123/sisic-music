@@ -28,7 +28,8 @@ function useDiscover(what, params) {
 
 const renderFrom = (songs, renderSong, sourceId) => {
   const ready = songs.filter(song => song.driveFileId);
-  return song => renderSong(song, song.driveFileId ? ready : [song], { sourceType: 'mix', sourceId });
+  const streams = songs.filter(song => song.videoUrl && !song.driveFileId);
+  return song => renderSong(song, song.driveFileId ? ready : song.videoUrl ? streams : [song], { sourceType: 'mix', sourceId });
 };
 const NO_SONGS = [];
 
@@ -93,8 +94,8 @@ export function YouTubeResults({ query, library, renderSong, onSavePlaylist }) {
   const save = async () => { setSaving(true); try { await onSavePlaylist(data.title, songs); } finally { setSaving(false); } };
   return (
     <CompactShelf
-      title={data.title}
-      subtitle={songs.length > 1 ? `${songs.length} songs, ${owned} in your library` : songs[0].driveFileId ? 'Already in your library' : 'Tap it to add it to your library'}
+      title={data.title || 'On YouTube'}
+      subtitle={songs.length > 1 ? `${songs.length} songs, ${owned} in your library` : songs[0].driveFileId ? 'Already in your library' : 'Tap it to play it'}
       action={link?.type === 'playlist' ? <button type="button" className="btn-primary" disabled={saving} onClick={save}><ListPlus size={17} /> {saving ? 'Saving…' : 'Save as playlist'}</button> : undefined}
       items={songs}
       phoneLimit={songs.length}

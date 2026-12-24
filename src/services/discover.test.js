@@ -72,6 +72,22 @@ test('similar songs take at most three from one artist', async () => {
   assert.equal((await similarSongs(fetchImpl, ['A'])).length, 3);
 });
 
+test('a YouTube search leaves out Shorts, clips and reactions, and puts releases first', async () => {
+  const video = (id, title, channelTitle, duration, topics) => ({ id, snippet: { title, channelTitle }, contentDetails: { duration }, ...(topics ? { topicDetails: { topicCategories: topics.map(topic => `https://en.wikipedia.org/wiki/${topic}`) } } : {}) });
+  const items = [
+    video('clip', 'Thor Has Officially Returned', 'Beyond', 'PT3M1S', ['Film', 'Entertainment']),
+    video('fan', 'Avengers Theme on guitar', 'Someone', 'PT2M5S', ['Music']),
+    video('tag', 'part 2 #doomsday', 'Just', 'PT1M20S', ['Music']),
+    video('short', 'Marvel better hire me', 'FES', 'PT20S'),
+    video('long', 'Every theme, 3 hours', 'Mix', 'PT3H1M', ['Music']),
+    video('song', 'The Avengers', 'Alan Silvestri - Topic', 'PT2M2S', ['Music', 'Film']),
+    video('bhojpuri', '#Video - Raja Ji', 'Label', 'PT4M', ['Music_of_Asia']),
+  ];
+  const fetchImpl = async url => ({ ok: true, json: async () => (String(url).includes('/search?') ? { items: items.map(({ id }) => ({ id: { videoId: id } })) } : { items }) });
+  const { songs } = await discover('search', new URLSearchParams({ q: 'avengers' }), { fetchImpl, youtubeKey: 'k' });
+  assert.deepEqual(songs.map(song => song.videoId), ['song', 'fan', 'bhojpuri']);
+});
+
 test('a playlist is read page by page in order, with the key in a header only', async () => {
   const seen = [];
   const fetchImpl = async (url, options) => {

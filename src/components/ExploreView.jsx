@@ -247,7 +247,14 @@ export function ExploreView({
             {query.trim() && <YouTubeResults query={query.trim()} library={librarySongs} renderSong={renderSong} onSavePlaylist={onSavePlaylist} />}
           </section>
         ) : (
-          <div className="empty-state"><Music2 size={40} /><h3>No matches</h3><p>Take off a genre or mood, or search for something else.</p>{query.trim() && <YouTubeResults query={query.trim()} library={librarySongs} renderSong={renderSong} onSavePlaylist={onSavePlaylist} />}</div>
+          <>
+            <div className={query.trim() ? 'empty-state is-short' : 'empty-state'}>
+              <Music2 size={40} />
+              <h3>{query.trim() ? `No songs for “${query.trim()}”` : 'No songs match'}</h3>
+              <p>{activeFilterCount ? 'Take off a genre or mood, or search for something else.' : 'Check the spelling, or look for it on YouTube.'}</p>
+            </div>
+            {query.trim() && <YouTubeResults query={query.trim()} library={librarySongs} renderSong={renderSong} onSavePlaylist={onSavePlaylist} />}
+          </>
         )
       ) : (
         <>

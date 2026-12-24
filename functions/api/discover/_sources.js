@@ -123,13 +123,26 @@ const isoSeconds = value => {
 const youtube = (fetchImpl, key, resource, params) => getJson(fetchImpl, `https://www.googleapis.com/youtube/v3/${resource}?${new URLSearchParams(params)}`, { 'X-goog-api-key': key });
 const fromVideo = item => readVideo({ id: item.id, title: item.snippet.title, channel: item.snippet.channelTitle, seconds: isoSeconds(item.contentDetails?.duration) });
 
-async function videosById(fetchImpl, key, ids) {
+async function videoItems(fetchImpl, key, ids, part) {
   const pages = [];
   for (let i = 0; i < ids.length; i += 50) pages.push(ids.slice(i, i + 50));
-  const answers = await Promise.all(pages.map(page => youtube(fetchImpl, key, 'videos', { part: 'snippet,contentDetails', id: page.join(','), maxResults: '50' })));
+  const answers = await Promise.all(pages.map(page => youtube(fetchImpl, key, 'videos', { part, id: page.join(','), maxResults: '50' })));
   const byId = new Map(answers.flatMap(answer => answer.items || []).map(item => [item.id, item]));
-  return ids.flatMap(id => (byId.has(id) ? [fromVideo(byId.get(id))] : []));
+  return ids.flatMap(id => byId.get(id) || []);
 }
+const videosById = async (fetchImpl, key, ids) => (await videoItems(fetchImpl, key, ids, 'snippet,contentDetails')).map(fromVideo);
+
+const MUSIC_TOPIC = /(?:^|_)music(?:_|$)|jazz|reggae|rhythm_and_blues/i;
+/** Uploaders file Shorts, film clips and reactions under Music too, so the category alone is not enough. */
+function isSong({ snippet, contentDetails, topicDetails }) {
+  const seconds = isoSeconds(contentDetails?.duration);
+  const topics = (topicDetails?.topicCategories || []).map(url => url.split('/').pop());
+  return seconds >= 60 && seconds <= 900
+    && !/#(?!video\b)\S/i.test(snippet.title)
+    && (!topics.length || topics.some(topic => MUSIC_TOPIC.test(topic)));
+}
+// Plain uploads by artists and labels first, then the rest in YouTube's own order.
+const isRelease = ({ snippet }) => / - Topic$|VEVO$/.test(snippet.channelTitle) || new RegExp(TAG.source, 'i').test(snippet.title);
 
 export async function videoFromLink(fetchImpl, id) {
   if (!VIDEO_ID.test(id)) return [];
@@ -151,8 +164,10 @@ export async function youtubePlaylist(fetchImpl, key, id) {
 }
 
 export async function youtubeSearch(fetchImpl, key, query) {
-  const found = await youtube(fetchImpl, key, 'search', { part: 'id', type: 'video', videoCategoryId: '10', maxResults: '15', q: query.slice(0, 120) });
-  return videosById(fetchImpl, key, (found.items || []).map(item => item.id.videoId).filter(Boolean));
+  const found = await youtube(fetchImpl, key, 'search', { part: 'id', type: 'video', videoCategoryId: '10', maxResults: '50', q: query.slice(0, 120) });
+  const ids = (found.items || []).map(item => item.id.videoId).filter(Boolean);
+  const items = (await videoItems(fetchImpl, key, ids, 'snippet,contentDetails,topicDetails')).filter(isSong);
+  return [...items.filter(isRelease), ...items.filter(item => !isRelease(item))].slice(0, 20).map(fromVideo);
 }
 
 export async function trendingVideos(fetchImpl, key, country) {

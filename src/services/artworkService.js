@@ -1,4 +1,4 @@
-import { getSongKey } from '../songIdentity.js';
+import { getSongKey, normalizeText } from '../songIdentity.js';
 
 // Entries are small URL strings, so a library-sized grid can scroll without refetching.
 const ARTWORK_MEMORY_LIMIT = 1024;
@@ -148,6 +148,16 @@ export function getArtworkThemeColors(song = {}) {
   };
 }
 
+const words = value => normalizeText(String(value || '').replace(/[([].*$/, '')).split(' ').filter(word => word.length > 1);
+/** iTunes always answers with something: a wrong cover is worse than none, so title and artist must both fit. */
+function isSameSong(item, { artist, track }) {
+  const title = words(track);
+  const found = new Set(words(item.trackName));
+  const people = new Set(words(artist));
+  return title.length > 0 && title.filter(word => found.has(word)).length / title.length >= 0.6
+    && (people.size === 0 || words(item.artistName).some(word => people.has(word)));
+}
+
 /**
  * Tier 1: Look up official cover art via Apple iTunes Search API.
  * iTunes Search API natively supports browser CORS without requiring an API key.
@@ -158,7 +168,7 @@ export async function searchITunesArtwork({ artist = '', track = '', album = '' 
   const cleanTrack = String(track || '').replace(/\([^)]*(feat|remix|version|edit)[^)]*\)/gi, '').trim();
   const query = `${cleanArtist} ${cleanTrack}`.trim();
 
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=1`;
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=5`;
   if (isITunesCoolingDown()) return null;
   await acquireITunesSlot();
   try {
@@ -178,7 +188,8 @@ export async function searchITunesArtwork({ artist = '', track = '', album = '' 
     const data = await response.json();
     if (!data.results || data.results.length === 0) return null;
 
-    const result = data.results[0];
+    const result = data.results.find(item => isSameSong(item, { artist, track }));
+    if (!result) return null;
     const rawArtworkUrl = result.artworkUrl100 || result.artworkUrl60 || '';
     // Upgrade 100x100 to 600x600 high resolution cover art
     const highResArtworkUrl = rawArtworkUrl.replace(/\/\d+x\d+bb\./i, '/600x600bb.');

@@ -11,7 +11,7 @@ import { driveService } from '../../src/services/GoogleDriveService.js';
 import { db, bulkSeedSnapshotToDb, getPlaylistSnapshotForDrive, syncDownloadJobsToDb } from '../../src/db.js';
 import { importGemmaVectors } from '../../src/services/gemmaVectors.js';
 import { soundPack } from '../../src/services/assistant.js';
-import { setCoversPack } from '../../src/services/covers.js';
+import { packCoverFor, setCoversPack } from '../../src/services/covers.js';
 import { setLyricsPack } from '../../src/services/syncedLyrics.js';
 import { asSongRecord } from '../../src/songIdentity.js';
 
@@ -28,8 +28,26 @@ const localFetch = window.fetch.bind(window);
 window.fetch = (input, options) => {
   const url = new URL(typeof input === 'string' ? input : (input.url || String(input)), location.href);
   const local = url.origin === location.origin || ['blob:', 'data:'].includes(url.protocol);
+  if (local && url.pathname.startsWith('/api/discover/')) return discoverAnswer(url);
   if (!local && !ART_HOSTS.test(url.hostname)) return Promise.resolve(new Response('{}', { status: 503 }));
   return localFetch(input, options);
+};
+// Stands in for the discovery service, so Explore's outside lists and YouTube search show here too.
+// The first video is Blender's free film; the second does not exist, to show the refusal.
+// Search words: "nothing" finds none, "slow" takes 6 s, "broken" fails; any other word finds 20.
+const discoverAnswer = async url => {
+  const what = url.pathname.split('/').pop(), q = (url.searchParams.get('q') || '').toLowerCase();
+  if (state === 'offline' || q.includes('broken')) return new Response('{}', { status: 502 });
+  if (what === 'status') return Response.json({ youtube: true });
+  if (q.includes('slow')) await new Promise(done => setTimeout(done, 6000));
+  if (q.includes('nothing')) return Response.json({ songs: [] });
+  const from = { new: 20, similar: 60, chart: 100, trending: 160, search: 220, playlist: 260, video: 300 }[what];
+  const list = ready.slice(from, from + (what === 'video' ? 1 : what === 'search' ? 20 : 30)).map((song, index) => ({
+    track: index % 4 === 3 ? song.track : ['Paper Lanterns', 'A Much Longer Title That Goes On (From the Original Motion Picture)', 'Nila', 'Rain'][index % 4] + ` ${index + 1}`,
+    artist: index % 4 === 3 ? song.artist : ['The Night Desk', 'Anirudh Ravichander, Jonita Gandhi, Dhanush & Others', 'Sid Sriram', 'Kaveri'][index % 4],
+    album: '', cover: packCoverFor(song, snapshot.covers), seconds: 200, videoId: index === 1 ? 'sampleError' : 'aqz-KE-bpKQ',
+  }));
+  return Response.json({ ...(what === 'playlist' ? { title: 'Road trip, the long way round' } : {}), songs: list });
 };
 if (state === 'offline') Object.defineProperty(navigator, 'onLine', { get: () => false });
 
@@ -109,6 +127,21 @@ for (const name of ['requestSongDownload', 'writePlaylistIndex', 'appendPlayback
   'removeDuplicateSong', 'removeDuplicateSongs', 'removeDeletedSong', 'confirmSongIndexMatch']) {
   driveService[name] = async () => ({ ok: true });
 }
+// A request behaves like the real one: queued, then downloading, then in Drive (7 s in all; "Nila" fails instead).
+driveService.requestSongDownload = async song => {
+  const job = { jobId: `sample-job-${song.songKey}`, songKey: song.songKey, track: song.track, artist: song.artist, status: 'queued', createdAt: minutesAgo(0), updatedAt: minutesAgo(0) };
+  const move = async changes => { Object.assign(job, changes, { updatedAt: minutesAgo(0) }); await syncDownloadJobsToDb([{ ...job }]); };
+  jobs.push(job);
+  setTimeout(() => move({ status: 'downloading', progress: 0.4 }), 3000);
+  setTimeout(async () => {
+    if (song.track.startsWith('Nila')) { await move({ status: 'failed', lastError: 'sample failure' }); return; }
+    const driveFileId = `sample-drive-${song.songKey}`;
+    songs.push({ ...asSongRecord(song), driveFileId });
+    await db.songs.where('songKey').equals(song.songKey).modify({ driveFileId });
+    await move({ status: 'done', driveFileId });
+  }, 7000);
+  return { queued: true, job: { ...job } };
+};
 driveService.findSongFile = async song => (song.driveFileId ? { id: song.driveFileId, mimeType: trackFor(song.driveFileId).mimeType } : null);
 window.google = { accounts: { oauth2: { initTokenClient: () => ({}) } } };
 

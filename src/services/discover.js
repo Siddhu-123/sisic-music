@@ -76,6 +76,6 @@ export function matchLibrary(songs, library) {
     const names = people(song);
     const from = film(song);
     const same = (byTitle.get(titleKey(song)) || []).filter(own => own.songKey === song.songKey || [...people(own)].some(name => names.has(name)) || (from && film(own) === from));
-    return same.find(own => own.driveFileId) || same[0] || song;
+    return same.find(own => own.driveFileId) || (same[0] ? { ...same[0], ...(song.videoUrl ? { videoUrl: song.videoUrl } : {}) } : song);
   });
 }
