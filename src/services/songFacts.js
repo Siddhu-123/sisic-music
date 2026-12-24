@@ -28,6 +28,15 @@ export function formatDate(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString(undefined, { dateStyle: 'medium', ...(day ? { timeZone: 'UTC' } : {}) });
 }
 
+const isKnown = value => (Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined && value !== '');
+
+/** One song from several copies of it: for every field the first copy that knows it wins, so an empty value never hides a real one. */
+export function mergeKnown(...copies) {
+  const merged = {};
+  for (const copy of copies) for (const [key, value] of Object.entries(copy || {})) if (!isKnown(merged[key])) merged[key] = value;
+  return merged;
+}
+
 /** What the public catalogues say about the album: [label, value] rows, unknown ones left out. */
 export function albumFacts(album) {
   if (!album) return [];

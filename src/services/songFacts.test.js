@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { albumFacts, fileFacts, formatBytes, formatDate, formatLength, listeningFacts, recordingFacts, soundFacts } from './songFacts.js';
+import { albumFacts, fileFacts, formatBytes, formatDate, formatLength, listeningFacts, mergeKnown, recordingFacts, soundFacts } from './songFacts.js';
 
 test('formats file sizes, lengths and dates', () => {
   assert.equal(formatBytes(0), '');
@@ -28,6 +28,12 @@ test('lists what the catalogues know, and leaves out what they do not', () => {
   assert.deepEqual(recordingFacts({}, null), []);
   const track = Object.fromEntries(recordingFacts({}, { number: 6, disc: 1, isrc: 'INS182115958', rank: 191934, countries: 214, seconds: 291, explicit: false }));
   assert.deepEqual([track.Length, track['Track number'], track.ISRC, track.Explicit, track['Available in']], ['4:51', '6', 'INS182115958', 'No', '214 countries']);
+});
+
+test('an empty value in one copy of a song never hides the real one in another', () => {
+  const local = { track: 'Ava Enna', playCount: 1, bpm: null, musicalKey: '', styles: [], loudnessLufs: null };
+  const drive = { track: 'Ava Enna (raw)', playCount: 0, bpm: 134.03, musicalKey: 'F major', styles: ['Folk'], loudnessLufs: -6.2 };
+  assert.deepEqual(mergeKnown(local, undefined, drive), { track: 'Ava Enna', playCount: 1, bpm: 134.03, musicalKey: 'F major', styles: ['Folk'], loudnessLufs: -6.2 });
 });
 
 test('skips what is unknown', () => {

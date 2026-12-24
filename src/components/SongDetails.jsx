@@ -3,7 +3,7 @@ import { ExternalLink, Play } from 'lucide-react';
 import { songLinkProps } from './songActions.js';
 import { displayTrackTitle } from '../services/titleClean.js';
 import { fetchDiscover, matchLibrary, toSong } from '../services/discover.js';
-import { albumFacts, fileFacts, formatLength, listeningFacts, recordingFacts, soundFacts } from '../services/songFacts.js';
+import { albumFacts, fileFacts, formatLength, listeningFacts, mergeKnown, recordingFacts, soundFacts } from '../services/songFacts.js';
 
 const lookUp = song => fetchDiscover('details', {
   title: displayTrackTitle(song.track || ''), artist: song.artist || '', album: song.album || '',
@@ -46,9 +46,9 @@ function Facts({ title, rows, children }) {
 const Outside = ({ href, children }) => <a className="song-details__outside" href={href} target="_blank" rel="noreferrer">{children} <ExternalLink size={14} aria-hidden="true" /></a>;
 
 /** Everything known about a song and its album, shared by Song info and the open player. */
-export function SongDetails({ song: shown, seconds = 0, library = [], extraFileRows = [], onPlay, onGoToArtist, onGoToAlbum, onGoToGenre }) {
-  // The queue keeps a slim copy of each song; the library has all of it.
-  const song = useMemo(() => { const own = library.find(item => item.songKey === shown.songKey); return own ? { ...shown, ...own } : shown; }, [library, shown]);
+export function SongDetails({ song: shown, seconds = 0, library = [], songsByKey, extraFileRows = [], onPlay, onGoToArtist, onGoToAlbum, onGoToGenre }) {
+  // Plays live in this browser's copy; tempo, key and loudness only in Drive's; the queue holds a slim one.
+  const song = useMemo(() => mergeKnown(songsByKey?.get(shown.songKey), shown, library.find(item => item.songKey === shown.songKey)), [library, shown, songsByKey]);
   const [{ state, album, track, credits = [], works = [], link }, retry] = useCatalogue(song);
   const genres = song.styles?.length ? song.styles : [song.genre].filter(Boolean);
   const tracks = useMemo(() => {

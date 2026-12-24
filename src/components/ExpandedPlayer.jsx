@@ -47,6 +47,7 @@ export function ExpandedPlayer({
   onSearchLibrary,
   onPlay,
   library,
+  songsByKey,
 }) {
   const { progress, duration } = usePlaybackProgress(player);
   const bestPartAt = useBestPartStart(player.currentSong, duration);
@@ -291,7 +292,7 @@ export function ExpandedPlayer({
               {tab === 'details' && (
                 <div className="expanded-details">
                   {currentSong.description && <p className="expanded-details__text">{currentSong.description}</p>}
-                  <SongDetails song={currentSong} seconds={duration} library={library} onPlay={onPlay} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onGoToGenre={onGoToGenre} />
+                  <SongDetails song={currentSong} seconds={duration} library={library} songsByKey={songsByKey} onPlay={onPlay} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onGoToGenre={onGoToGenre} />
                 </div>
               )}
             </div>

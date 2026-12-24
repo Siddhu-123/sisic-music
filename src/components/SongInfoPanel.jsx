@@ -23,7 +23,7 @@ import { SongDetails } from './SongDetails.jsx';
 // The form opens under the buttons, often below the fold.
 const showEditForm = form => form?.scrollIntoView({ block: 'nearest' });
 
-export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null, library = [] }) {
+export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null, library = [], songsByKey }) {
   const dialogRef = useDialogFocus(true, onClose);
   const status = statusDetails(song);
   const resting = (() => {
@@ -182,7 +182,7 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
         )}
 
         <SongDetails
-          song={song} library={library} onPlay={onPlay} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onGoToGenre={onGoToGenre}
+          song={song} library={library} songsByKey={songsByKey} onPlay={onPlay} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onGoToGenre={onGoToGenre}
           extraFileRows={offlineSummary && song.driveFileId && !song.isDeleted ? [['All offline songs', `${formatOfflineBytes(offlineSummary.offlineBytes)}${offlineSummary.budget > 0 ? ` of ${formatOfflineBytes(offlineSummary.budget)}` : ''}, ${offlineSummary.songCount} ${offlineSummary.songCount === 1 ? 'song' : 'songs'}`]] : []}
         />
         {song.description && <section className="song-info-panel__text"><h3>About</h3><p>{song.description}</p></section>}

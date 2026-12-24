@@ -35,6 +35,7 @@ export function PlayerBar({
   onMoreLikeThis,
   onSearchLibrary,
   library,
+  songsByKey,
 }) {
   const { progress, duration } = usePlaybackProgress(player);
   const { route, openPanel, closePanel } = useHashRoute();
@@ -196,6 +197,7 @@ export function PlayerBar({
               onMoreLikeThis={onMoreLikeThis}
               onSearchLibrary={onSearchLibrary}
               library={library}
+              songsByKey={songsByKey}
             />
           </Suspense>
         </AsyncBoundary>
