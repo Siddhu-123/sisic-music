@@ -150,6 +150,20 @@
 .song-details__note button { min-height: 32px; padding: 0 6px; color: var(--accent-text); font-weight: 600; }
 .song-details__outside { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .song-details__sources { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); margin-top: 0; }
+.song-details__intro { margin-top: var(--s3); color: var(--muted); line-height: 1.55; }
+.song-details__intro .song-details__outside { color: var(--text); }
+.song-details__more { min-height: 40px; color: var(--accent-text); font-weight: 600; }
+.song-details__technical > summary { display: flex; align-items: center; justify-content: space-between; min-height: 48px; border-top: 1px solid var(--line); font-size: var(--fs-15, 15px); font-weight: 600; }
+.song-details__technical > summary svg { color: var(--muted); transition: transform .16s var(--ease); }
+.song-details__technical[open] > summary svg { transform: rotate(90deg); }
+.song-details__technical > .song-details__group { margin-top: var(--s4); }
+.awards { display: grid; margin: 0; padding: 0; list-style: none; }
+.awards li { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); padding: 9px 0; border-bottom: 1px solid var(--line); }
+.awards li:last-child { border-bottom: 0; }
+.awards li > span:first-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.awards li > span + span { flex: none; color: var(--muted); font-weight: 600; }
+.awards li > .is-won { color: var(--accent-text); }
+.awards small { color: var(--muted); font-size: var(--fs-13); }
 .album-tracks { display: grid; margin: 0 -8px; padding: 0; list-style: none; }
 .album-tracks li > * { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto auto; align-items: center; gap: var(--s2); width: 100%; min-height: 48px; padding: 4px 8px; border-radius: var(--r-sm); color: var(--text); text-align: left; font-variant-numeric: tabular-nums; }
 .album-tracks li > button:hover { background: var(--raised); }

@@ -23,8 +23,8 @@ const theme = params.get('theme') || localStorage.getItem('sisic_theme') || 'dar
 localStorage.setItem('sisic_theme', theme);
 document.documentElement.setAttribute('data-theme', theme);
 
-// Public artwork lookups are the only requests that may leave this machine.
-const ART_HOSTS = /(^|\.)(itunes\.apple\.com|mzstatic\.com|dzcdn\.net)$/;
+// Public artwork and Wikipedia lookups are the only requests that may leave this machine.
+const ART_HOSTS = /(^|\.)(itunes\.apple\.com|mzstatic\.com|dzcdn\.net|wikipedia\.org|wikidata\.org)$/;
 const localFetch = window.fetch.bind(window);
 window.fetch = (input, options) => {
   const url = new URL(typeof input === 'string' ? input : (input.url || String(input)), location.href);

@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Play } from 'lucide-react';
+import { ChevronRight, ExternalLink, Play } from 'lucide-react';
 import { songLinkProps } from './songActions.js';
 import { displayTrackTitle } from '../services/titleClean.js';
 import { fetchDiscover, matchLibrary, toSong } from '../services/discover.js';
-import { albumFacts, fileFacts, formatLength, listeningFacts, mergeKnown, recordingFacts, soundFacts } from '../services/songFacts.js';
+import { albumFacts, artistFacts, fileFacts, filmFacts, formatLength, listeningFacts, mergeKnown, recordingFacts, songStoryFacts, soundFacts } from '../services/songFacts.js';
+import { tellStory } from '../services/songStory.js';
 
 const lookUp = song => fetchDiscover('details', {
   title: displayTrackTitle(song.track || ''), artist: song.artist || '', album: song.album || '',
@@ -32,6 +33,46 @@ function useCatalogue(song) {
   return [answer.key === key ? answer : { state: 'loading' }, () => setAttempt(count => count + 1)];
 }
 
+const splitNames = artist => (/^unknown artist$/i.test(artist || '') ? [] : String(artist || '').split(/\s*(?:,|&|;|\bfeat\.?\b|\bft\.?\b)\s*/i).filter(Boolean));
+
+/** The real-life story from Wikipedia, asked once the catalogues have given the song's proper names. */
+function useStory(song, { state, track, album }) {
+  const query = state === 'loading' ? '' : JSON.stringify({
+    title: displayTrackTitle(track?.title || song.track || ''), album: song.album || album?.title || '',
+    artists: [...new Set([...splitNames(song.artist), ...(track?.artists || [])])].slice(0, 6), year: Number(String(album?.released || track?.released || song.releaseDate || '').slice(0, 4)) || 0,
+  });
+  const [story, setStory] = useState({});
+  useEffect(() => {
+    if (!query) return undefined;
+    let active = true;
+    const show = part => { if (active) setStory({ query, ...part }); };
+    tellStory(JSON.parse(query), show).catch(() => { if (active) setStory(previous => ({ ...(previous.query === query ? previous : { query }), failed: true })); });
+    return () => { active = false; };
+  }, [query]);
+  return query && story.query === query ? story : {};
+}
+
+function Awards({ title, awards }) {
+  const [all, setAll] = useState(false);
+  if (!awards?.length) return null;
+  return (
+    <section className="song-details__group">
+      <h3>{title}</h3>
+      <ul className="awards">
+        {(all ? awards : awards.slice(0, 6)).map(({ award, year, category, who, won }, index) => (
+          <li key={index}>
+            <span><strong>{category || award}</strong><small>{[category && award, !award.includes(year) && year, who].filter(Boolean).join(' · ')}</small></span>
+            {won !== undefined && <span className={won ? 'is-won' : ''}>{won ? 'Won' : 'Nominated'}</span>}
+          </li>
+        ))}
+      </ul>
+      {awards.length > 6 && <button type="button" className="song-details__more" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${awards.length}`}</button>}
+    </section>
+  );
+}
+
+const Intro = ({ page }) => (page?.intro ? <p className="song-details__intro">{page.intro} <Outside href={page.link}>Wikipedia</Outside></p> : null);
+
 function Facts({ title, rows, children }) {
   if (!rows.length && !children) return null;
   return (
@@ -49,7 +90,9 @@ const Outside = ({ href, children }) => <a className="song-details__outside" hre
 export function SongDetails({ song: shown, seconds = 0, library = [], songsByKey, extraFileRows = [], onPlay, onGoToArtist, onGoToAlbum, onGoToGenre }) {
   // Plays live in this browser's copy; tempo, key and loudness only in Drive's; the queue holds a slim one.
   const song = useMemo(() => mergeKnown(songsByKey?.get(shown.songKey), shown, library.find(item => item.songKey === shown.songKey)), [library, shown, songsByKey]);
-  const [{ state, album, track, credits = [], works = [], link }, retry] = useCatalogue(song);
+  const [catalogue, retry] = useCatalogue(song);
+  const { state, album, track, credits = [], works = [], link } = catalogue;
+  const story = useStory(song, catalogue);
   const genres = song.styles?.length ? song.styles : [song.genre].filter(Boolean);
   const tracks = useMemo(() => {
     if (!album?.tracks?.length) return [];
@@ -63,7 +106,19 @@ export function SongDetails({ song: shown, seconds = 0, library = [], songsByKey
   const genreRow = genres.length ? [['Genre', genres.map((genre, index) => <Fragment key={genre}>{index > 0 && ', '}<a {...songLinkProps('genre', { ...song, genre }, () => onGoToGenre?.({ ...song, genre }))}>{genre}</a></Fragment>)]] : [];
   return (
     <div className="song-details">
-      <Facts title="Album" rows={[...links, ...albumFacts(album)]}>
+      <Facts title="Song" rows={[...links, ...songStoryFacts(song, story, track, album), ...genreRow]}>
+        <Intro page={story.song} />
+        {!story.done && !story.failed && <p className="song-details__note" role="status">Looking up the story…</p>}
+        {story.done && !story.song && !story.album && !story.film && !story.artist && <p className="song-details__note">Wikipedia has no page about this song or its artist.</p>}
+        {story.failed && <p className="song-details__note" role="status">Wikipedia could not be reached.</p>}
+      </Facts>
+      <Awards key={`song:${song.songKey}`} title="Awards" awards={story.awards} />
+      <Facts title={story.artist ? `About ${story.artist.title.replace(/\s*\(.*$/, '')}` : 'About the artist'} rows={artistFacts(story.artist)}><Intro page={story.artist} /></Facts>
+      <Awards key={`artist:${song.songKey}`} title={`Awards won by ${(story.artist?.title || '').replace(/\s*\(.*$/, '')}`} awards={story.artistAwards} />
+      <Facts title="Also on this song" rows={(story.others || []).map(person => [person.name.replace(/\s*\(.*$/, ''), <Outside key={person.name} href={person.link}>{person.description}</Outside>])} />
+      <Facts title="The film" rows={filmFacts(story.film)}><Intro page={story.film} /></Facts>
+      <Facts title="Album" rows={albumFacts(album)}>
+        <Intro page={story.album} />
         {state === 'loading' && <p className="song-details__note" role="status">Looking up the album…</p>}
         {state === 'missing' && <p className="song-details__note">The music catalogues don’t list this song.</p>}
         {state === 'failed' && <p className="song-details__note" role="status">The album could not be looked up. <button type="button" onClick={retry}>Try again</button></p>}
@@ -80,11 +135,14 @@ export function SongDetails({ song: shown, seconds = 0, library = [], songsByKey
           {tracks.some(item => !item.own && !item.current) && <p className="song-details__note">Grey songs are not in your library.</p>}
         </section>
       )}
-      <Facts title="Recording" rows={recordingFacts(song, track, seconds)} />
       <Facts title="Credits" rows={[...credits.map(([role, names]) => [role, names.join(', ')]), ...(works.length ? [['Composition', works.join(', ')]] : [])]} />
-      <Facts title="Sound" rows={[...genreRow, ...soundFacts(song, track)]} />
-      <Facts title="File" rows={[...fileFacts(song), ...(song.sourceUrl && /^https:/.test(song.sourceUrl) ? [['Source', <Outside key="source" href={song.sourceUrl}>Open</Outside>]] : []), ...extraFileRows]} />
-      <Facts title="Your listening" rows={listeningFacts(song)} />
+      <details className="song-details__technical">
+        <summary>Recording, sound and file <ChevronRight size={18} aria-hidden="true" /></summary>
+        <Facts title="Recording" rows={recordingFacts(song, track, seconds)} />
+        <Facts title="Sound" rows={soundFacts(song, track)} />
+        <Facts title="File" rows={[...fileFacts(song), ...(song.sourceUrl && /^https:/.test(song.sourceUrl) ? [['Source', <Outside key="source" href={song.sourceUrl}>Open</Outside>]] : []), ...extraFileRows]} />
+        <Facts title="Your listening" rows={listeningFacts(song)} />
+      </details>
       {album && <p className="song-details__note song-details__sources">More at {album.link && <Outside href={album.link}>Deezer</Outside>} {album.appleLink && <Outside href={album.appleLink}>Apple Music</Outside>} {link && <Outside href={link}>MusicBrainz</Outside>}</p>}
     </div>
   );

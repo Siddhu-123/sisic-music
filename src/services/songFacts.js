@@ -37,6 +37,60 @@ export function mergeKnown(...copies) {
   return merged;
 }
 
+const from = (article, label) => Object.entries(article?.facts || {}).find(([name]) => label.test(name))?.[1] || '';
+
+/** Who made the song and when: Wikipedia first, then the music catalogues. */
+export function songStoryFacts(song = {}, story = {}, track = null, album = null) {
+  const page = story.song;
+  const credit = label => from(page, label) || from(story.album, label);
+  return known([
+    ['Performed by', track?.artists?.length > 1 && track.artists.join(', ')],
+    ['Released', from(page, /^released/) || formatDate(track?.released || album?.released || song.releaseDate || song.year)],
+    ['Film', story.film?.title.replace(/\s*\(.*$/, '')],
+    ['Composer', from(page, /^composer/) || from(story.film, /^music by/)],
+    ['Lyrics', from(page, /^lyricist/)],
+    ['Songwriters', from(page, /^songwriter/)],
+    ['Producer', credit(/^producer/)],
+    ['Label', credit(/^label/) || album?.label],
+    ['Recorded', credit(/^recorded/)],
+    ['Studio', credit(/^studio/)],
+    ['Language', from(page, /^language/) || song.language],
+  ]);
+}
+
+export function artistFacts(artist) {
+  return known([
+    ['Known as', artist?.description],
+    ['Birth name', from(artist, /^birth name/)],
+    ['Also called', from(artist, /^(?:also known as|other names)/)],
+    ['Born', from(artist, /^born/)],
+    ['Died', from(artist, /^died/)],
+    ['From', from(artist, /^origin/)],
+    ['Members', from(artist, /^members/)],
+    ['Past members', from(artist, /^past members/)],
+    ['Work', from(artist, /^occupation/)],
+    ['Years active', from(artist, /^years active/)],
+    ['Genres', from(artist, /^genre/)],
+    ['Instruments', from(artist, /^instrument/)],
+    ['Labels', from(artist, /^label/)],
+  ]);
+}
+
+export function filmFacts(film) {
+  return known([
+    ['Director', from(film, /^directed by/)],
+    ['Starring', from(film, /^starring/)],
+    ['Written by', from(film, /^(?:written by|screenplay by|story by)/)],
+    ['Producer', from(film, /^produced by/)],
+    ['Music', from(film, /^music by/)],
+    ['In cinemas', from(film, /^release date/)],
+    ['Country', from(film, /^countr/)],
+    ['Language', from(film, /^language/)],
+    ['Budget', from(film, /^budget/)],
+    ['Box office', from(film, /^box office/)],
+  ]);
+}
+
 /** What the public catalogues say about the album: [label, value] rows, unknown ones left out. */
 export function albumFacts(album) {
   if (!album) return [];
@@ -58,7 +112,6 @@ export function albumFacts(album) {
 export function recordingFacts(song = {}, track = null, seconds = 0) {
   return known([
     ['Length', formatLength(seconds || song.sourceDuration || song.durationSeconds || track?.seconds)],
-    ['Performed by', track?.artists?.join(', ')],
     ['Track number', track?.number && `${track.number}${track.disc > 1 ? `, disc ${track.disc}` : ''}`],
     ['Released', formatDate(track?.released || song.releaseDate || song.year)],
     ['ISRC', track?.isrc],
