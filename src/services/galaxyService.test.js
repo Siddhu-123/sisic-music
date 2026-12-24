@@ -283,7 +283,7 @@ test('computeGalaxyTasteOverlay spreads focusPct and similarityPct up to 100 wit
   assert.equal(overlay.metricsByKey.get('s0').focusPct, 100);
   assert.equal(overlay.metricsByKey.get('s1').similarityPct, 100);
   assert.equal(overlay.metricsByKey.get('s1').matchPct, 100);
-  assert.equal(formatNextPathValue({ metric: overlay.metricsByKey.get('s1'), highlightMode: 'focus', hasSignal: true }), '100th pct');
+  assert.equal(formatNextPathValue({ metric: overlay.metricsByKey.get('s1'), highlightMode: 'focus', hasSignal: true }), '100%');
   const midPct = overlay.metricsByKey.get('s60').similarityPct;
   const farPct = overlay.metricsByKey.get('s119').similarityPct;
   assert.ok(midPct >= 45 && midPct <= 55, `expected median around 50, got ${midPct}`);
@@ -389,10 +389,12 @@ test('next-path metrics hide fake scores without signal, use real cosine similar
   const matchPcts = orderedMatch.map(s => withCurrent.metricsByKey.get(s.songKey).matchPct);
   assert.ok(matchPcts[0] > matchPcts[1] && matchPcts[1] > matchPcts[2]);
   assert.ok(matchPcts[0] < 99);
-  assert.equal(
-    formatNextPathValue({ metric: withCurrent.metricsByKey.get('near'), highlightMode: 'focus', hasSignal: true }),
-    '83rd pct',
-  );
+  // The list shows direct similarity, not a rank that rounds to 100 for every top song.
+  const near = withCurrent.metricsByKey.get('near');
+  assert.equal(formatNextPathValue({ metric: near, highlightMode: 'focus', hasSignal: true }), `${Math.round(near.similarity * 100)}%`);
+  assert.equal(formatNextPathValue({ metric: { similarity: 0.874, similarityPct: 100 } }), '87%');
+  assert.equal(formatNextPathValue({ metric: { similarity: -0.2, similarityPct: 3 } }), '0%');
+  assert.equal(formatNextPathValue({ metric: { focusPct: 100 }, hasSignal: true }), '100th pct');
 
   const orderedShift = selectNextConstellationSongs({
     points: galaxy.points,

@@ -500,6 +500,11 @@ export function selectNextConstellationSongs({
     .slice(0, limit);
 }
 
+/** Direct closeness, shown as in the Similar songs panel. A rank would say 100 for every song near the top of a big library. */
+export function formatSimilarity(similarity) {
+  return `${Math.round(Math.max(0, Math.min(1, similarity)) * 100)}%`;
+}
+
 export function formatNextPathValue({ metric, highlightMode = 'focus', hasSignal = false } = {}) {
   if (!metric) return null;
   if (highlightMode === 'shift') {
@@ -507,7 +512,7 @@ export function formatNextPathValue({ metric, highlightMode = 'focus', hasSignal
     const pct = Math.round(metric.delta * 100);
     return pct > 0 ? `+${pct}%` : `${pct}%`;
   }
-  if (Number.isFinite(metric.similarityPct)) return formatPercentile(metric.similarityPct);
+  if (Number.isFinite(metric.similarity)) return formatSimilarity(metric.similarity);
   if (hasSignal && Number.isFinite(metric.focusPct)) return formatPercentile(metric.focusPct);
   return null;
 }

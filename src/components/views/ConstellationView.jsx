@@ -6,6 +6,7 @@ import {
   computeGalaxyAsync,
   describeGalaxyTrackAndTransition,
   formatNextPathValue,
+  formatSimilarity,
   getCachedGalaxy,
   getCachedGalaxyTasteOverlay,
   getSourceSong,
@@ -1588,8 +1589,8 @@ export function ConstellationView({
           const value = formatNextPathValue({ metric, highlightMode, hasSignal: tasteOverlay.hasSignal });
           const valueTitle = highlightMode === 'shift'
             ? 'Compared with how much you usually play it'
-            : Number.isFinite(metric?.similarityPct) && anchorTitle
-              ? `How close it is to ${anchorTitle}, ranked against every song on the map (${spaceName})`
+            : Number.isFinite(metric?.similarity) && anchorTitle
+              ? `How close it is to ${anchorTitle}, from 0 to 100 (${spaceName})`
               : Number.isFinite(metric?.focusPct) ? 'How well it fits your taste, ranked against every song on the map' : undefined;
           return (
             <li key={song.songKey}>
@@ -1688,7 +1689,7 @@ export function ConstellationView({
               <span>
                 {hoveredStatus.label}
                 {tasteOverlay.hasSignal && hoveredMetric.focusPct != null ? `, ${formatPercentile(hoveredMetric.focusPct)} for your taste` : ''}
-                {hoveredMetric.similarityPct != null && hoveredSong.songKey !== tasteOverlay.anchorSongKey ? `, ${formatPercentile(hoveredMetric.similarityPct)} closest` : ''}
+                {hoveredMetric.similarity != null && hoveredSong.songKey !== tasteOverlay.anchorSongKey ? `, ${formatSimilarity(hoveredMetric.similarity)} similar` : ''}
                 {hoveredMetric.canonicalPlays > 0
                   ? `, ${hoveredMetric.canonicalPlays} ${hoveredMetric.canonicalPlays === 1 ? 'play' : 'plays'}`
                   : (hoveredMetric.plays > 0 ? `, started ${hoveredMetric.plays} times` : '')}
