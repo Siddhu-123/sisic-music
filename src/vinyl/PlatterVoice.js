@@ -155,11 +155,11 @@ export class PlatterVoice {
     if (!this.engine.playRequested || this.handPlace != null) this.engine.element?.pause();
   }
   motor(rate) { this.motorRate = rate; this.inStep = 0; this.tell({ type: 'motor', speed: rate / TURN_SECONDS }); }
-  /** The hand keeps `seconds` under the needle; null lets go. */
-  hold(seconds) {
+  /** The hand keeps `seconds` under the needle, turning at `rate`; null lets go. `rides`: it only rests on a record the motor turns. */
+  hold(seconds, rate = 0, rides = false) {
     this.handPlace = seconds == null ? null : seconds / TURN_SECONDS;
     this.inStep = 0;
-    this.tell({ type: 'hand', place: this.handPlace });
+    this.tell({ type: 'hand', place: this.handPlace, speed: rate / TURN_SECONDS, rides });
   }
 
   /** Gives the sound back to the element. `align` first moves the element to the spot being heard. */

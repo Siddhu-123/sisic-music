@@ -25,7 +25,8 @@ export function useToast() {
       : (optionsOrDuration || {});
     const duration = Number.isFinite(options.duration) ? options.duration : TOAST_DURATIONS.default;
     const id = ++toastId;
-    setToasts(prev => [...prev.slice(-4), {
+    // With five on screen the oldest one leaves, but not one that still offers Undo.
+    setToasts(prev => [...(prev.length < 5 ? prev : prev.filter(item => item !== (prev.find(toast => !toast.onAction) || prev[0]))), {
       id,
       message,
       actionLabel: options.actionLabel || '',

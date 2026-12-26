@@ -118,3 +118,12 @@ test('lock-screen pause is tagged as a media-session pause', async () => {
   handlers.pause({ action: 'pause' });
   assert.deepEqual(calls, [{ source: 'media-session' }]);
 });
+
+test('on an iPhone the lock screen gets previous and next, not the 10-second jumps that would replace them', () => {
+  const session = fakeSession();
+  registerMediaSessionActions(session, { play() {}, stop() {}, playPrev() {}, playNext() {} }, { ios: true });
+  assert.equal(typeof session.handlers.get('previoustrack'), 'function');
+  assert.equal(typeof session.handlers.get('nexttrack'), 'function');
+  assert.equal(typeof session.handlers.get('seekto'), 'function');
+  assert.equal(session.handlers.has('seekforward') || session.handlers.has('seekbackward'), false);
+});

@@ -27,7 +27,7 @@ import {
 import { driveService } from './services/GoogleDriveService.js';
 import { isUserDataApiAvailable } from './services/userDataApi.js';
 import { loadMyPlaybackEvents, migrateLegacyDriveHistoryOnce, writePlaybackEvents } from './services/playbackHistory.js';
-import { loadMyPlaylists, migrateLegacyPlaylistsOnce, saveMyPlaylists } from './services/playlistStore.js';
+import { bringInMyPlaylists, migrateLegacyPlaylistsOnce, saveMyPlaylists } from './services/playlistStore.js';
 import { isRealListen, isVerificationFresh, rememberVerification } from './services/playbackSource.js';
 import { createCountedPlaybackSet, createPlaybackLogSyncer, dropShadowedSynthetic } from './services/playbackLogSync.js';
 import { expandPlaybackSummaries } from './services/playbackRetention.js';
@@ -403,7 +403,9 @@ function usePanelValue(name, { route, openPanel, closePanel }) {
   if (name === 'playlist') Object.assign(fallback, { song: null, selectedKeys: [], newPlaylistName: '', busy: false });
   if (name === 'info' && !fallback.songKey) fallback.songKey = route.params.get('song') || '';
   const matches = selection && (selection.songKey || selection.playlistKey || '') === (fallback.songKey || fallback.playlistKey || '');
-  return [route.panel === name ? (matches ? selection : fallback) : null, setValue];
+  // A question asked from this panel stands above it and must not take away what is typed in it.
+  const top = route.panel === 'confirm' ? route.panels.at(-2) : route.panel;
+  return [top === name ? (matches ? selection : fallback) : null, setValue];
 }
 
 function App() {
@@ -1340,14 +1342,14 @@ function App() {
           ]);
           if (cancelled) return;
         }
-        const [result, myHistory, myPlaylists] = await Promise.all([
+        const [result, myHistory] = await Promise.all([
           driveService.loadDriveIndexes(DRIVE_FOLDER_ID),
           perUser ? loadMyPlaybackEvents({ driveService, folderId: DRIVE_FOLDER_ID }) : null,
-          perUser ? loadMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID }) : null,
+          perUser ? bringInMyPlaylists() : null,
         ]);
         if (cancelled) return;
         await syncDownloadJobsToDb(result.jobs || [], { replaceSnapshot: true });
-        await syncPlaylistIndexToDb(myPlaylists ? myPlaylists.playlists : (result.playlists || []));
+        if (!perUser) await syncPlaylistIndexToDb(result.playlists || []);
         if (cancelled) return;
         setDriveIndexSongs(prev => selectCanonicalDriveSongs(prev, result.songs, { isDev: import.meta.env.DEV }));
         setDriveDeletedSongs(result.deleted || []);
@@ -2260,10 +2262,11 @@ function App() {
 
   const persistPlaylistIndex = useCallback(async () => {
     if (!DRIVE_FOLDER_ID || !driveService.isAuthenticated) return;
-    const playlistsForDrive = await getPlaylistSnapshotForDrive({
-      excludePlaylistKeys: [LISTENING_HISTORY_KEY],
+    await saveMyPlaylists({
+      driveService,
+      folderId: DRIVE_FOLDER_ID,
+      snapshot: () => getPlaylistSnapshotForDrive({ excludePlaylistKeys: [LISTENING_HISTORY_KEY] }),
     });
-    await saveMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID, playlists: playlistsForDrive });
   }, []);
 
   const openPlaylistPicker = useCallback((song) => {
@@ -2479,10 +2482,12 @@ function App() {
       let queuedForDrive = false;
       if (DRIVE_FOLDER_ID && driveService.isAuthenticated) {
         try {
-          const playlistsForDrive = await getPlaylistSnapshotForDrive({
-            excludePlaylistKeys: [LISTENING_HISTORY_KEY, playlist.playlistKey],
+          await saveMyPlaylists({
+            driveService,
+            folderId: DRIVE_FOLDER_ID,
+            deletedKey: playlist.playlistKey,
+            snapshot: () => getPlaylistSnapshotForDrive({ excludePlaylistKeys: [LISTENING_HISTORY_KEY, playlist.playlistKey] }),
           });
-          await saveMyPlaylists({ driveService, folderId: DRIVE_FOLDER_ID, playlists: playlistsForDrive });
           await enqueueSyncOutbox({
             entityType: 'playlist-delete',
             entityKey: playlist.playlistKey,
@@ -2508,10 +2513,6 @@ function App() {
         });
       }
 
-      if (selectedPlaylistKey === playlist.playlistKey) {
-        setView(VIEWS.LIBRARY);
-      }
-
       setActionError('');
       setDeletePlaylistError('');
       broadcastTabMessage('library-updated', { reason: 'playlist-delete' });
@@ -2520,6 +2521,8 @@ function App() {
         : `Deleted playlist "${playlist.name}"`);
 
       setPlaylistToDelete(null);
+      // In place of the playlist's page, so Back does not return to a list that is gone.
+      if (selectedPlaylistKey === playlist.playlistKey) navigate('/ready', { replace: true });
     } catch (error) {
       console.error('Failed to delete playlist:', error);
       const message = errorMessage(error);
@@ -2528,7 +2531,7 @@ function App() {
     } finally {
       setIsDeletingPlaylist(false);
     }
-  }, [addToast, isDeletingPlaylist, selectedPlaylistKey, setPlaylistToDelete, setView]);
+  }, [addToast, isDeletingPlaylist, navigate, selectedPlaylistKey, setPlaylistToDelete]);
 
   const handleDeleteReadySong = useCallback(async (song) => {
     if (!DRIVE_FOLDER_ID) {
@@ -2540,10 +2543,6 @@ function App() {
 
     try {
       const deletedEntry = await driveService.deleteReadySong(DRIVE_FOLDER_ID, song);
-      if (duplicateSongKeySet.has(song.songKey)) {
-        await driveService.removeDuplicateSong(DRIVE_FOLDER_ID, song);
-        setDriveDuplicateSongs(prev => prev.filter(item => item.songKey !== song.songKey));
-      }
       await clearSongPlayable(song.songKey);
       setDriveIndexSongs(prev => prev.filter(item => item.songKey !== song.songKey && item.driveFileId !== song.driveFileId));
       setDriveDeletedSongs(prev => {
@@ -2551,6 +2550,10 @@ function App() {
         return [deletedEntry, ...next];
       });
       if (player.currentSongKey === song.songKey) player.stop();
+      if (duplicateSongKeySet.has(song.songKey)) {
+        await driveService.removeDuplicateSong(DRIVE_FOLDER_ID, song);
+        setDriveDuplicateSongs(prev => prev.filter(item => item.songKey !== song.songKey));
+      }
       if (songInfoKeyRef.current === song.songKey) setSongInfo(null);
       setActionError('');
       addToast(`Deleted "${displayTrackTitle(song.track)}" from Drive`);
@@ -2659,7 +2662,7 @@ function App() {
     const updated = { ...song, ...(localSong || {}), ...(remoteSong || {}), ...nextUpdates, songKey: song.songKey, syncStatus: queuedForDrive ? 'queued' : 'done' };
     setDriveIndexSongs(prev => prev.map(item => item.songKey === song.songKey ? { ...item, ...updated } : item));
     setDriveDuplicateSongs(prev => prev.map(item => item.songKey === song.songKey ? { ...item, ...updated } : item));
-    if (songInfoKeyRef.current === song.songKey) setSongInfo(updated); // the open player saves from the back of its cover
+    if (songInfoKeyRef.current === song.songKey) setSongInfo(updated); // an edit made elsewhere must not open the panel
     addToast(queuedForDrive
       ? `Saved “${displayTrackTitle(updated.track)}” on this device. Drive follows shortly.`
       : DRIVE_FOLDER_ID
@@ -2784,7 +2787,7 @@ function App() {
     publish();
     return {
       name: playlist.name, playlistKey: playlist.playlistKey, created: !existing, added: added.length,
-      undo: async () => {
+      undo: existing && !added.length ? null : async () => {
         if (existing) await removeSongsFromPlaylist(added.map(song => song.songKey), playlist.playlistKey);
         else await deletePlaylist(playlist.playlistKey);
         publish();
@@ -3703,7 +3706,7 @@ function App() {
         onFileInPlaylist={handleFileInPlaylist}
         playlists={visiblePlaylists}
         playlistPreviews={playlistPreviewSongs}
-        details={{ library: effectiveDriveSongs, songsByKey: allSongsByKey, onSave: handleSaveSongMetadata, onMarkDuplicate: duplicateSongKeySet.has(player.currentSongKey) ? undefined : handleMarkDuplicate, onGoToGenre: song => goToMetadata('genre', song) }}
+        details={{ library: effectiveDriveSongs, songsByKey: allSongsByKey, onDetails: setSongInfo }}
         queueTools={{ jobBySongKey, onRetry: handlePrepare, addToast }}
         onDelete={handleDeleteReadySong}
         onReview={song => setReviewSong(allSongsByKey.get(song.songKey) || song)}

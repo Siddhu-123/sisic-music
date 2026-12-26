@@ -32,7 +32,7 @@ function Facts({ title, rows, children }) {
   return (
     <section className="song-details__group">
       <h3>{title}</h3>
-      {rows.length > 0 && <dl className="facts">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+      {rows.length > 0 && <dl className="facts">{rows.map(([label, value], index) => <div key={`${index}:${label}`}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
       {children}
     </section>
   );

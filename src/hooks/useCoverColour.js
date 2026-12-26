@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { printInks } from '../services/sleevePrint.js';
 import { sleeveFor } from '../services/sleeves.js';
 import { useSongArtworkUrl } from './useSongArtworkUrl.js';
 
@@ -47,7 +48,8 @@ function sample(url) {
         canvas.width = SAMPLE; canvas.height = SAMPLE;
         const context = canvas.getContext('2d', { willReadFrequently: true });
         context.drawImage(image, 0, 0, SAMPLE, SAMPLE);
-        resolve(roomColour(context.getImageData(0, 0, SAMPLE, SAMPLE).data));
+        const pixels = context.getImageData(0, 0, SAMPLE, SAMPLE).data;
+        resolve({ room: roomColour(pixels), print: printInks(pixels) });
       } catch (error) { reject(error); }
     };
     image.onerror = reject;
@@ -55,20 +57,26 @@ function sample(url) {
   });
 }
 
-/** A flat room colour taken from the song's cover (its sleeve colour until the cover is read). */
-export function useCoverColour(song) {
+function useCoverColours(song) {
   // An odd size, so the browser never answers from a copy it cached without CORS headers.
   const { src } = useSongArtworkUrl(song, { size: 110 });
-  const [found, setFound] = useState({ src: '', colour: '' });
+  const [found, setFound] = useState({ src: '', colours: null });
   useEffect(() => {
     if (!src || cache.has(src)) return undefined;
     let active = true;
-    sample(src).then(colour => {
-      cache.set(src, colour);
+    sample(src).then(colours => {
+      cache.set(src, colours);
       if (cache.size > 300) cache.delete(cache.keys().next().value);
-      if (active) setFound({ src, colour });
+      if (active) setFound({ src, colours });
     }).catch(() => {});
     return () => { active = false; };
   }, [src]);
-  return cache.get(src) || (found.src === src && found.colour) || `color-mix(in srgb, ${sleeveFor(song).ink} 45%, #101b16)`;
+  return cache.get(src) || (found.src === src ? found.colours : null);
 }
+
+/** A flat room colour taken from the song's cover (its sleeve colour until the cover is read). */
+export const useCoverColour = song => useCoverColours(song)?.room || `color-mix(in srgb, ${sleeveFor(song).ink} 45%, #101b16)`;
+
+const PLAIN = { paper: '#efece4', ink: '#17180f', mark: '#17180f', dark: false };
+/** What the back of the song's cover is printed with: paper, ink and mark. */
+export const useCoverPrint = song => useCoverColours(song)?.print || PLAIN;

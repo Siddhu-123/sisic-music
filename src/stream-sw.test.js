@@ -156,6 +156,22 @@ test('the record reads exact bytes, and can ask for only what is kept', async ()
   assert.deepEqual(asked, [[0, (MB / 4) - 1]]);
 });
 
+test('Safari starts a song whose beginning is kept without asking Drive or needing a login', async () => {
+  const { context, get, asked } = songWorker(song);
+  await get('bytes=0-262143', '?part');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  vm.runInContext("driveAccessToken = ''", context);
+  const probe = await get('bytes=0-1');
+  assert.equal(probe.status, 206);
+  assert.equal(probe.range, `bytes 0-1/${song.length}`);
+  const start = await get(`bytes=0-${song.length - 1}`);
+  assert.equal(start.range, `bytes 0-${(MB / 4) - 1}/${song.length}`);
+  assert.deepEqual(start.bytes, song.slice(0, MB / 4));
+  vm.runInContext("driveAccessToken = 'token'", context);
+  assert.deepEqual((await get(`bytes=${MB / 4}-${song.length - 1}`)).bytes, song.slice(MB / 4));
+  assert.deepEqual(asked, [[0, (MB / 4) - 1], [MB / 4, song.length - 1]]);
+});
+
 test('the next megabyte waits for the needle; a long pause costs one small piece, not the song', async () => {
   const { context, get, asked, timers } = songWorker(song);
   await get('bytes=0-');

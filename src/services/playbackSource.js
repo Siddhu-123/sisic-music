@@ -158,6 +158,12 @@ export async function resolveDrivePlaybackUrl(song, signal) {
   return streamUrl;
 }
 
+/** Has the stream worker fetch the first quarter megabyte of a song, so it can start at once on a locked phone. */
+export function warmStart(url, signal) {
+  if (!/\/stream\/[^/?]+$/.test(url)) return;
+  fetch(`${url}?part`, { signal, headers: { Range: 'bytes=0-262143' } }).then(response => response.arrayBuffer()).catch(() => {});
+}
+
 export async function resolvePlaybackUrl(song, signal) {
   signal?.throwIfAborted();
   if (song?.isTestTrack && typeof window !== 'undefined' && import.meta.env.DEV

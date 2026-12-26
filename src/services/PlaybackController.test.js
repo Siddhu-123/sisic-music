@@ -190,6 +190,18 @@ test('a record changed by hand plays the song it showed, also in smart shuffle',
   assert.equal(c.state.currentSong.songKey, 'b');
 });
 
+test('in smart shuffle Previous returns to the songs that were played, in that order', async t => {
+  const { c } = fixture(t); c.setQueueAndPlay(songs, 0); await settle(); c.playNext(); await settle(); c.playNext(); await settle();
+  c.update({ shuffleMode: 'smart' });
+  const go = async key => { c.playNext({ reason: 'user-next', index: c.state.queue.findIndex(song => song.songKey === key) }); await settle(); };
+  await go('a'); await go('d');
+  const back = async () => { c.playPrev(); await settle(); return c.state.currentSongKey; };
+  assert.equal(await back(), 'a');
+  assert.equal(await back(), 'c');
+  await go('b');
+  assert.equal(await back(), 'c');
+});
+
 test('clearing what comes next leaves the song that is playing', async t => {
   const { c } = fixture(t); c.setQueueAndPlay(songs, 0); await settle(); c.playNext(); await settle();
   assert.equal(c.clearUpcoming(), true); await settle();
@@ -241,8 +253,49 @@ test('infinite radio refills near the queue end and ignores other queues', async
 test('all failed tracks stop once; blocked tracks are skipped without an infinite retry loop', async t => {
   const { c } = fixture(t, { resolveUrl: async () => { throw new Error('broken file'); } });
   c.setQueueAndPlay(songs.slice(0, 3)); await settle();
-  assert.equal(c.state.queueIndex, 2); assert.equal(c.failed.size, 3); assert.equal(c.state.isPlaying, false); assert.equal(c.loading, false);
+  assert.equal(c.state.queueIndex, 0); assert.equal(c.state.isPlaying, false); assert.equal(c.loading, false);
   assert.match(c.state.error, /broken file/);
+});
+
+test('a lost connection stops at the song that was playing, and Play goes on from there once it is back', async t => {
+  let online = true; const asked = [];
+  const { c } = fixture(t, { resolveUrl: async song => {
+    asked.push(song.songKey);
+    if (!online) throw Object.assign(new Error('You are offline.'), { name: 'OfflineError' });
+    return song.driveFileId;
+  } });
+  c.setQueueAndPlay(songs, 1); await settle();
+  c.audio.currentTime = 42; c.audio.emit('timeupdate');
+  online = false; c.cancelPreload();
+  c.audio.emit('error', { message: 'The stream broke.' }); await settle();
+  assert.equal(c.state.currentSongKey, 'b'); assert.equal(c.state.isPlaying, false);
+  assert.equal(c.state.resumePosition, 42);
+  assert.match(c.state.error, /offline/i);
+
+  online = true; c.play(); await settle();
+  assert.equal(c.state.currentSongKey, 'b'); assert.equal(c.state.isPlaying, true);
+  assert.equal(c.audio.currentTime, 42);
+  c.playNext({ reason: 'manual' }); await settle();
+  assert.equal(c.state.currentSongKey, 'c'); assert.equal(c.state.isPlaying, true);
+});
+
+test('offline, a song further down that is saved on the device still plays', async t => {
+  const { c } = fixture(t, { resolveUrl: async song => {
+    if (song.songKey !== 'd') throw Object.assign(new Error('You are offline.'), { name: 'OfflineError' });
+    return 'd';
+  } });
+  c.setQueueAndPlay(songs); await settle();
+  assert.equal(c.state.currentSongKey, 'd'); assert.equal(c.state.isPlaying, true);
+});
+
+test('one broken file is skipped; many in a row stop instead of running through the queue', async t => {
+  const many = Array.from({ length: 20 }, (_, i) => ({ songKey: `s${i}`, track: `s${i}`, artist: 'Artist', driveFileId: `s${i}` }));
+  let broken = key => key === 's0';
+  const { c } = fixture(t, { resolveUrl: async song => { if (broken(song.songKey)) throw new Error('no answer'); return song.driveFileId; } });
+  c.setQueueAndPlay(many); await settle();
+  assert.equal(c.state.currentSongKey, 's1'); assert.equal(c.state.isPlaying, true);
+  broken = () => true; c.select(5); await settle();
+  assert.equal(c.state.currentSongKey, 's5'); assert.equal(c.state.isPlaying, false);
 });
 
 test('preloading reuses the next decoder, and reordering replaces a stale preload', async t => {

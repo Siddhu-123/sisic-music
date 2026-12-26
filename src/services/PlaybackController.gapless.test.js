@@ -81,11 +81,9 @@ class Deck {
   dispose() { this.clear(); }
 }
 
-async function measure({ crossfade = 0, repeat = false, repeatAll = false, last = false, dj = false, seekPct = null, shuffle = false, smartShuffle = false, ios = false, tickMs = 2400, seekMs = 15, immediateSeekTime = false, suppressSeeked = false } = {}) {
+async function measure({ crossfade = 0, repeat = false, repeatAll = false, last = false, dj = false, seekPct = null, shuffle = false, smartShuffle = false, tickMs = 2400, seekMs = 15, immediateSeekTime = false, suppressSeeked = false } = {}) {
   const clock = new Clock();
   const original = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
-  const prevNav = globalThis.navigator;
-  if (ios) Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' }, configurable: true });
   globalThis.setTimeout = clock.setTimeout; globalThis.clearTimeout = clock.clearTimeout;
   globalThis.setInterval = clock.setInterval; globalThis.clearInterval = clock.clearInterval;
   const songs = ['a', 'b'].map(songKey => ({ songKey, track: songKey, driveFileId: songKey }));
@@ -115,16 +113,15 @@ async function measure({ crossfade = 0, repeat = false, repeatAll = false, last 
     c.dispose();
     globalThis.setTimeout = original.setTimeout; globalThis.clearTimeout = original.clearTimeout;
     globalThis.setInterval = original.setInterval; globalThis.clearInterval = original.clearInterval;
-    if (ios) Object.defineProperty(globalThis, 'navigator', { value: prevNav, configurable: true });
   }
 }
 
-test('measures silence at zero fade, crossfade, DJ, repeat-one, seek-near-end, shuffle, iOS and queue end', async t => {
+test('measures silence at zero fade, crossfade, DJ, repeat-one, seek-near-end, shuffle and queue end', async t => {
   for (const [name, options] of [
     ['zero fade', {}], ['crossfade', { crossfade: 0.5 }], ['DJ', { dj: true }],
     ['repeat one', { repeat: true }], ['seek near end', { seekPct: 90 }],
     ['shuffle', { shuffle: true }], ['smart shuffle', { smartShuffle: true }],
-    ['iOS crossfade fallback', { crossfade: 0.5, ios: true }], ['last song', { last: true }],
+    ['last song', { last: true }],
   ]) {
     const result = await measure({ ...options, seekMs: 0 });
     t.diagnostic(`${name}: ${result.gapMs === null ? 'no next sample' : `${result.gapMs} ms`}`);
@@ -132,7 +129,7 @@ test('measures silence at zero fade, crossfade, DJ, repeat-one, seek-near-end, s
     else {
       assert.notEqual(result.gapMs, null, `${name} should produce a next sample`);
       assert.equal(result.gapMs, 0, `${name} must have no silence`);
-      if ((!options.crossfade || options.ios) && !options.dj) {
+      if (!options.crossfade && !options.dj) {
         assert.equal(result.earlyNextSamples.length, 0, `${name} standby deck must never be audible before handoff`);
         assert.equal(result.firstMs, result.aEnd, 'next track starts at the end boundary');
         assert.ok(result.firstPosition < 0.002, 'next track starts at its first sample');

@@ -17,6 +17,8 @@ class Platter extends AudioWorkletProcessor {
     this.stopSeconds = 1.2; this.startSeconds = 0.7;
     this.down = false; this.level = 0;
     this.hand = null;           // the place the hand is holding under the needle
+    this.handSpeed = 0; this.handAge = 0; // how fast it was turning, and how long ago it said so
+    this.rides = false;         // the hand only rests on a record the motor turns
     this.next = null;           // a jump, waiting for the few milliseconds of silence it needs
     this.sinceReport = 0; this.taken = 0;
     this.port.onmessage = ({ data }) => this.command(data);
@@ -33,7 +35,7 @@ class Platter extends AudioWorkletProcessor {
       this.next = data; this.jumped = data.taken;
       if (!(this.level > 0)) this.land();
     } else if (data.type === 'motor') { this.motor = data.speed; if (data.speed) this.nominal = data.speed; }
-    else if (data.type === 'hand') this.hand = data.place;
+    else if (data.type === 'hand') { this.hand = data.place; this.handSpeed = data.speed || 0; this.handAge = 0; this.rides = Boolean(data.rides); }
     else if (data.type === 'lift') { this.down = false; this.next = null; this.hand = null; }
     this.report();
   }
@@ -63,8 +65,12 @@ class Platter extends AudioWorkletProcessor {
     for (let i = 0; i < outL.length; i += 1) {
       if (this.next && !(this.level > 0)) this.land();
       if (this.hand != null) {
-        const wanted = Math.max(-9, Math.min(9, (this.hand - this.place) * 45));
-        this.speed += (wanted - this.speed) * 0.004;
+        // The hand reports in steps. Between two of them it is taken to turn on, or the music would shudder with every one.
+        this.handAge += dt;
+        if (this.handAge > 0.06) this.handSpeed = 0;
+        this.hand += this.handSpeed * dt;
+        const wanted = this.handSpeed + (this.rides ? 0 : (this.hand - this.place) * 12);
+        this.speed += (Math.max(-9, Math.min(9, wanted)) - this.speed) * 150 * dt;
       // Flung backwards or faster than the motor runs, the slipping mat soon takes that away.
       } else if (this.speed < this.motor || this.speed < 0) this.speed = Math.min(this.motor, this.speed + (this.speed < 0 ? gaining * 8 : gaining));
       else if (this.speed > this.motor) this.speed = Math.max(this.motor, this.speed - (this.speed > this.nominal * 1.02 ? gaining * 8 : slowing));

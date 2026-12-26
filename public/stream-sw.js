@@ -445,7 +445,22 @@ function partialContentRange(start, end, totalSize) {
   return `bytes ${start}-${end}/${totalSize}`;
 }
 
+// Safari asks for exact ranges, first two bytes and then all of it. While the start of the song is kept it gets that and
+// asks on from there: on a locked iPhone the next song must start before the system puts the silent page to sleep.
+async function keptStart(fileId, request) {
+  const match = /^bytes=(\d+)-(\d+)$/i.exec(request.headers.get('Range') || '');
+  if (!match || typeof caches === 'undefined' || new URL(request.url).searchParams.has('part')) return null;
+  const start = Number(match[1]);
+  if (start >= PIECE_BYTES || Number(match[2]) < start) return null;
+  const found = await readPiece(await caches.open(HEARD_CACHE), fileId, 0);
+  if (!found || start >= found.metadata.size) return null;
+  const end = Math.min(Number(match[2]), found.bytes.byteLength - 1);
+  return pieceResponse(found.bytes.slice(start, end + 1), start, end, found.metadata);
+}
+
 async function streamDriveFile(fileId, request) {
+  const start = await keptStart(fileId, request).catch(() => null);
+  if (start) return start;
   if (!driveAccessToken && !(await requestDriveToken()) && !(await refreshTokenViaSessionCookie())) {
     return new Response('Drive connection is not ready.', {
       status: 503,

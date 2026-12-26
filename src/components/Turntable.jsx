@@ -7,6 +7,7 @@ import { formatTime } from './componentUtils.jsx';
 import { DISC } from '../vinyl/disc.js';
 import { alignedLength, angleForPlace, createArm, placeOfRadius, placeUnderNeedle, radiusOfPlace } from '../vinyl/arm.js';
 import { PlatterVoice, TURN_SECONDS } from '../vinyl/PlatterVoice.js';
+import { createHand } from '../vinyl/hand.js';
 import { createRenderer } from '../vinyl/grooveRenderer.js';
 import { readGroovePicture } from '../services/groovePictures.js';
 import { displayTrackTitle } from '../services/titleClean.js';
@@ -64,6 +65,15 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
     renderer.draw({ width: size, height: size, scale: 2 / size, angle: deck.angle, motion });
   }, []);
 
+  /** Puts the record where the hand has it at `now` and makes that heard. Gives its speed. */
+  const turnByHand = useCallback(now => {
+    const deck = moving.current;
+    const { place, speed, rides } = deck.hand.motion.read(now, audioRef.current.targetMotorRate / TURN_SECONDS);
+    deck.place = place;
+    playerRef.current.scratchTo(place * TURN_SECONDS, { rate: speed * TURN_SECONDS, rides });
+    return speed;
+  }, [audioRef]);
+
   const wake = useCallback(() => {
     const deck = moving.current;
     if (deck.frame) return;
@@ -80,10 +90,8 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
 
       if (deck.hand?.holding) {
         busy = true;
-        speed = (deck.hand.place - deck.place) / Math.max(dt, 0.004);
-        deck.place = deck.hand.place;
+        speed = turnByHand(now);
         deck.angle = angleForPlace(arm, deck.place, turns);
-        playerRef.current.scratchTo(deck.place * TURN_SECONDS);
       } else if (deck.needle !== 'down') {
         // Needle up: the platter turns on by itself while the song waits.
         const wanted = engine.isPlaying ? engine.targetMotorRate / TURN_SECONDS : 0;
@@ -119,7 +127,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
       if (busy) deck.frame = requestAnimationFrame(tick);
     };
     deck.frame = requestAnimationFrame(tick);
-  }, [audioRef, lengthInTurns, paint]);
+  }, [audioRef, lengthInTurns, paint, turnByHand]);
 
   // Anything that can move the record starts the drawing; it stops by itself when all is still.
   useEffect(() => { wake(); });
@@ -241,7 +249,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     // A tap must not catch the record, or it would stop dead instead of running down.
-    const hand = { id: event.pointerId, around: aroundRecord(event), x: event.clientX, y: event.clientY, place: 0, travel: 0, holding: false };
+    const hand = { id: event.pointerId, around: aroundRecord(event), x: event.clientX, y: event.clientY, motion: null, travel: 0, holding: false };
     hand.timer = setTimeout(() => holdRecord(hand), TAP_MS);
     hand.lift = setTimeout(() => liftRecord(hand), LIFT_MS);
     deck.hand = hand;
@@ -251,7 +259,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
     if (hand.holding || deck.hand !== hand) return;
     clearTimeout(hand.timer);
     hand.holding = true;
-    hand.place = deck.place;
+    hand.motion = createHand(deck.place, performance.now(), lengthInTurns());
     now.beginScratch(now.isPlaying);
     wake();
   };
@@ -307,12 +315,12 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
     hand.travel += Math.abs(moved);
     if (hand.travel > 0.004) holdRecord(hand);
     if (!hand.holding) return;
-    hand.place = clamp(hand.place + moved, 0, lengthInTurns());
+    hand.motion.move(moved, event.timeStamp);
+    turnByHand(Math.max(event.timeStamp, performance.now()));
     if (hand.travel > 0.012) {
       if (mode !== 'record') setMode('record');
-      setNote(`Moving to ${formatTime(hand.place * TURN_SECONDS)}`);
+      setNote(`Moving to ${formatTime(deck.place * TURN_SECONDS)}`);
     }
-    player.scratchTo(hand.place * TURN_SECONDS);
   };
   const releaseRecord = event => {
     const deck = moving.current;
@@ -438,7 +446,6 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
               <path className="turntable__arm-shine" d="M470 57.5H335C260 57.5 238 103.5 184 103.5C161 103.5 143 99.5 119 89.2" />
               <g transform="translate(117.3 91.3) rotate(24.3)">
                 <rect className="turntable__arm-collar" x="-10" y="-8.5" width="17" height="17" rx="3" />
-                <path className="turntable__finger" d="M-54 11C-56 22 -60 27 -70 30" />
                 <path className="turntable__headshell" d="M-9 -9L-28 -13H-74C-82 -13 -87 -8 -87 0S-82 13 -74 13H-28L-9 9Z" />
                 <path className="turntable__headshell-slots" d="M-30 -5H-48M-30 5H-48" />
                 <rect className="turntable__cartridge" x="-84" y="-9" width="26" height="18" rx="2.5" />

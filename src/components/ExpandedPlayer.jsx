@@ -7,7 +7,7 @@ import { DeckPanel } from './DeckDisplay.jsx';
 import { SleeveBack } from './SleeveBack.jsx';
 import { useSongLyrics } from '../services/syncedLyrics.js';
 import { useBestPartStart } from '../services/bestPart.js';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Flame, Search, Sliders, Sparkles } from 'lucide-react';
 import { Turntable } from './Turntable.jsx';
@@ -17,6 +17,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useSwipeDown } from '../hooks/useSwipeDown.js';
 import { useCoverColour } from '../hooks/useCoverColour.js';
 import { useCompactLayout } from '../hooks/useCompactLayout.js';
+import { useHashRoute } from '../hooks/useHashRoute.js';
 import { NextRecords, RecordDrawer } from './RecordDrawer.jsx';
 import { RecordSleeve, SleeveTools } from './RecordSleeve.jsx';
 import { PlaybackSettings } from './PlaybackSettings.jsx';
@@ -25,6 +26,19 @@ import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 // Bare background only. The gaps between controls are left out: a near miss must not close the page.
 const EMPTY = '.expanded-player, .expanded-player__header, .expanded-player__body, .expanded-player__cover, .expanded-player__deck, .expanded-player__info, .expanded-player__song, .expanded-player__words, .expanded-lyrics-box';
 
+/** Something that opens inside the player: in the address, so the phone's Back shuts it before the player. */
+function useLayer(name, { route, openPanel, closePanel }) {
+  const shown = route.panels.includes(name);
+  const [closing, setClosing] = useState(false); // the address follows a moment later
+  if (closing && !shown) setClosing(false);
+  const setOpen = useCallback(open => {
+    if (open) { openPanel(name); return; }
+    setClosing(true);
+    closePanel(name);
+  }, [closePanel, name, openPanel]);
+  return [shown && !closing, setOpen];
+}
+
 export function ExpandedPlayer({
   player,
   onGoToArtist,
@@ -32,7 +46,6 @@ export function ExpandedPlayer({
   onClose,
   onToggleLike,
   isLiked = false,
-  onPlay,
   onAddToPlaylist,
   onFileInPlaylist,
   playlists,
@@ -48,10 +61,13 @@ export function ExpandedPlayer({
 }) {
   const { currentSong, queue, queueIndex, playQueueItem } = player;
   const [libraryQuery, setLibraryQuery] = useState('');
-  const [lyricsOpen, setLyricsOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const routing = useHashRoute({ inner: true });
+  const [lyricsOpen, setLyricsOpen] = useLayer('lyrics', routing);
+  const [drawerOpen, setDrawerOpen] = useLayer('drawer', routing);
+  const [sleeveOpen, setSleeveOpen] = useLayer('sleeve', routing);
   const [shelf, setShelf] = useState(null); // where the sleeve can go: null | dragging | open
-  const [turned, setTurned] = useState(null); // the song whose sleeve shows its back, also when the next one starts
+  const [turnedSong, setTurnedSong] = useState(null); // the song whose sleeve shows its back, also when the next one starts
+  const turned = sleeveOpen ? turnedSong || currentSong : null;
   const sleeveRef = useRef(null);
   const swappedRef = useRef(false); // a hand has just put this record on
   const stacked = useCompactLayout('(max-width: 960px)');
@@ -101,8 +117,9 @@ export function ExpandedPlayer({
 
   const upNext = selectUpcomingQueueItems({ queue, queueIndex, currentSong });
   // A lifted record makes room for songs that can be played, as the Next and Previous keys do.
-  const before = queue.slice(0, queueIndex).findLast(song => song.driveFileId), after = upNext.find(item => item.song.driveFileId);
-  const openLyrics = () => setLyricsOpen(open => !open);
+  const before = queue[player.previousIndex()], after = upNext.find(item => item.song.driveFileId);
+  const closeSleeve = () => setSleeveOpen(false);
+  const openLyrics = () => setLyricsOpen(!lyricsOpen);
   // On a phone these stand in the deck's own display, on a wide screen under the sleeve and the deck.
   const about = (
     <div className="expanded-player__song">
@@ -177,7 +194,7 @@ export function ExpandedPlayer({
             previews={playlistPreviews}
             shelf={shelf}
             onShelf={setShelf}
-            onInfo={() => setTurned(currentSong)}
+            onInfo={() => { setTurnedSong(currentSong); setSleeveOpen(true); }}
             onLike={onToggleLike}
             onFile={onFileInPlaylist}
             onNewPlaylist={onAddToPlaylist}
@@ -206,7 +223,7 @@ export function ExpandedPlayer({
         {!stacked && lyricsOpen && <div className="expanded-player__words">{about}<div className="expanded-player__lyrics"><LyricsPanel player={player} song={currentSong} /></div></div>}
         <NextRecords upNext={upNext} onOpen={() => setDrawerOpen(true)} />
       </div>
-      {turned && <SleeveBack song={turned} sleeveRef={sleeveRef} onClose={() => setTurned(null)} onPlay={onPlay} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} {...details} />}
+      {turned && <SleeveBack song={turned} sleeveRef={sleeveRef} onClose={closeSleeve} {...details} />}
     </div>,
     document.body,
   );

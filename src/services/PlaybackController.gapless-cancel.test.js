@@ -82,37 +82,32 @@ function onPhone(t, { iphone = true } = {}) {
   return c => hidden => { globalThis.document.hidden = hidden; c.visibilityChanged(hidden); };
 }
 
-test('on a locked iPhone only the playing element holds a song, and the next one still starts at once', async t => {
-  const lockable = onPhone(t);
-  const { c, decks } = fixture(t); const setHidden = lockable(c);
+test('an iPhone plays every song on the one element a tap has started, locked or not', async t => {
+  const lockable = onPhone(t), warmed = [];
+  const { c, decks } = fixture(t, { warmStart: url => warmed.push(url) }); const setHidden = lockable(c);
   c.setQueueAndPlay(songs.slice(0, 3)); await settle();
-  const playing = c.audio, waiting = c.standby;
-  const loaded = () => decks.filter(deck => deck.src).map(deck => deck.src);
-  assert.deepEqual(loaded(), ['a', 'b']);
-  setHidden(true);
-  assert.deepEqual(loaded(), ['a'], 'iOS shows the waiting element on the lock screen if it has a source');
+  const playing = c.audio;
   assert.equal(c.nextSource.url, 'b');
+  assert.deepEqual(warmed, ['b'], 'its first seconds are fetched while this one plays');
   playing.currentTime = 100; playing.paused = true; playing.emit('ended');
   assert.equal(playing.src, 'b', 'switches in the same tick, without a new lookup'); await settle();
-  assert.equal(c.audio, playing); assert.equal(playing.paused, false);
-  assert.deepEqual(loaded(), ['b']);
-  assert.equal(c.nextSource.url, 'c');
+  assert.equal(playing.paused, false);
+  setHidden(true);
+  playing.currentTime = 100; playing.paused = true; playing.emit('ended');
+  assert.equal(playing.src, 'c'); await settle();
   setHidden(false); await settle();
-  assert.equal(c.standby, waiting, 'the element a tap has unlocked is kept');
-  assert.deepEqual(loaded().sort(), ['b', 'c']);
+  assert.equal(c.audio, playing); assert.equal(playing.paused, false);
+  assert.equal(decks.length, 1, 'iOS can show a waiting element on the lock screen instead of the playing one');
 });
 
-test('locking the iPhone while the next link is still being looked up keeps the waiting element empty', async t => {
-  const lockable = onPhone(t);
-  let release;
-  const { c } = fixture(t, { resolveUrl: song => song.songKey === 'b' ? new Promise(resolve => { release = () => resolve('b'); }) : Promise.resolve(song.driveFileId) });
-  const setHidden = lockable(c);
+test('a next song that could not be looked up is tried again before this one ends', async t => {
+  onPhone(t);
+  let now = 0, online = false;
+  const { c } = fixture(t, { now: () => now, resolveUrl: async song => { if (song.songKey === 'b' && !online) throw new Error('no line'); return song.driveFileId; } });
   c.setQueueAndPlay(songs.slice(0, 2)); await settle();
-  setHidden(true); release(); await settle();
-  assert.equal(c.standby.src, '');
+  assert.equal(c.nextSource, null);
+  online = true; now = 6000; c.audio.currentTime = 6; c.audio.emit('timeupdate'); await settle();
   assert.equal(c.nextSource.url, 'b');
-  setHidden(false); release(); await settle();
-  assert.equal(c.standby.src, 'b');
 });
 
 test('hiding the page elsewhere than on an iPhone keeps the next song loaded', async t => {
@@ -265,15 +260,16 @@ test('iOS foreground with crossfade > 0 avoids Web Audio crossfade and does not 
   const { c } = fixture(t);
   c.setCrossfade(6);
   c.setQueueAndPlay(songs.slice(0, 2)); await settle();
-  const outgoing = c.audio, incoming = c.standby;
-  outgoing.currentTime = 95; outgoing.emit('timeupdate'); await settle();
-  assert.equal(c.state.currentSongKey, 'a', 'track must not cut off 5s early on iOS');
-  assert.equal(c.transitioning, false);
-  assert.equal(incoming.contextCalls, 0);
-  outgoing.currentTime = 99.9; outgoing.emit('timeupdate'); await settle();
-  assert.ok(c.gapless);
-  assert.equal(incoming.handoffMuted, true);
-  assert.equal(incoming.contextCalls, 0);
+  const { audio } = c;
+  for (const at of [95, 99.9]) {
+    audio.currentTime = at; audio.emit('timeupdate'); await settle();
+    assert.equal(c.state.currentSongKey, 'a', 'track must not cut off early on iOS');
+    assert.equal(c.transitioning, false);
+  }
+  audio.currentTime = 100; audio.paused = true; audio.emit('ended'); await settle();
+  assert.equal(c.state.currentSongKey, 'b');
+  assert.equal(c.audio, audio);
+  assert.equal(audio.contextCalls, 0);
 });
 
 test('standby element is disposed and released on last song, stop, clearQueue and disable', async t => {

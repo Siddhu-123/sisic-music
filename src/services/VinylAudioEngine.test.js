@@ -191,3 +191,12 @@ test('late resolving native play after pause immediately pauses native element a
   assert.equal(engine.element.paused, true);
   assert.equal(engine.isPlaying, false);
 });
+
+test('the pause a song reports at its very end is not passed on, only the end', async t => {
+  const engine = nativeFixture(t), told = [];
+  for (const type of ['pause', 'ended']) engine.addEventListener(type, () => told.push(type));
+  const loading = engine.loadUrl('a'); engine.element.ready(); await loading; await engine.play();
+  engine.element.ended = true; engine.element.pause();
+  engine.element.dispatchEvent(new Event('ended'));
+  assert.deepEqual(told, ['ended']);
+});

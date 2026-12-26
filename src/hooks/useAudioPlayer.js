@@ -2,7 +2,7 @@ import { usePackCover } from '../services/covers.js';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { declarePlaybackAudioSession } from '../services/iosAudio.js';
 import { PlaybackController, QUEUE_STORAGE_KEY } from '../services/PlaybackController.js';
-import { resolvePlaybackUrl } from '../services/playbackSource.js';
+import { resolvePlaybackUrl, warmStart } from '../services/playbackSource.js';
 import { shouldIgnoreGlobalPlaybackShortcut } from '../services/playbackShortcuts.js';
 import {
   buildMediaMetadataInit,
@@ -13,7 +13,7 @@ import { subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.j
 
 export const ACTIONS = ['loadAndPlay', 'configurePlayback', 'togglePlay', 'play', 'pause', 'seek', 'changeVolume', 'toggleMute', 'setRpm',
   'setPitchModifier', 'setPitchRange', 'beginScratch', 'scratchTo', 'endScratch', 'setNeedleLifted', 'clearError',
-  'setPlayerError', 'stop', 'playNext', 'playPrev', 'enqueueNext', 'addToQueue', 'removeFromQueue', 'reorderQueue', 'clearQueue', 'clearUpcoming',
+  'setPlayerError', 'stop', 'playNext', 'playPrev', 'previousIndex', 'enqueueNext', 'addToQueue', 'removeFromQueue', 'reorderQueue', 'clearQueue', 'clearUpcoming',
   'getQueueSnapshot', 'restoreQueueSnapshot',
   'setQueueAndPlay', 'playQueueItem', 'toggleShuffle', 'toggleRepeat', 'setEqPreset', 'setBandGain', 'setEqGains', 'setEqEnabled', 'setCrossfade', 'setLoudnessLevelling', 'setReverbPreset', 'setSleepTimer',
   'setDjModeEnabled', 'setDjVoiceEnabled', 'setDjPrediction', 'planDjTransition', 'clearDjPlan', 'event'];
@@ -22,7 +22,7 @@ export function useAudioPlayer() {
   const [controller] = useState(() => {
     let storage;
     try { storage = window.localStorage; } catch { /* private mode */ }
-    return new PlaybackController({ resolveUrl: resolvePlaybackUrl, storage });
+    return new PlaybackController({ resolveUrl: resolvePlaybackUrl, warmStart, storage });
   });
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [reportMediaSession] = useState(() => createMediaSessionReporter(navigator.mediaSession));
@@ -90,7 +90,8 @@ export function useAudioPlayer() {
         coverArtUrl: songCover,
       }))
       : null;
-  }, [hasSong, songTitle, songArtist, songAlbum, songCover]);
+    // Said again when the sound starts: an iPhone forgets what it is told about a song before that.
+  }, [hasSong, songTitle, songArtist, songAlbum, songCover, state.isPlaying]);
 
   useEffect(() => {
     const report = options => reportMediaSession({ ...state, ...controller.progressStore.getSnapshot() }, options);

@@ -79,10 +79,11 @@ export function isEarlyDjCut({ remaining, duration, currentTime, crossfadeSecond
 }
 
 export class PlaybackController {
-  constructor({ resolveUrl, createAudio = () => new VinylAudioEngine(), storage, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), getRecommendations, getRadioExtension, followTimers, createVoice = createDjVoice } = {}) {
+  constructor({ resolveUrl, warmStart = () => {}, createAudio = () => new VinylAudioEngine(), storage, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), getRecommendations, getRadioExtension, followTimers, createVoice = createDjVoice } = {}) {
     this.sleep = sleep;
     this.followTimers = followTimers;
     this.resolveUrl = resolveUrl;
+    this.warmStart = warmStart; // fetches the first seconds of a song ahead of time
     this.createAudio = createAudio;
     this.storage = storage;
     this.now = now;
@@ -129,7 +130,9 @@ export class PlaybackController {
     this.originalQueue = saved?.originalQueue || [];
     this.listeners = new Set();
     this.failed = new Set();
+    this.failRun = null; // the first of several songs that failed one after another
     this.played = new Set();
+    this.trail = []; // the songs played before this one: smart shuffle does not follow the queue's order
     this.replayCandidates = new Map();
     this.impressions = new Map();
     this.sequence = 0;
@@ -452,15 +455,10 @@ export class PlaybackController {
     if (this.standby && this.standby !== engine) this.standby.dispose();
     this.standby = engine;
   }
-  // iOS puts one <audio> element on the lock screen and can pick the waiting one, which makes it treat
-  // the app as paused. While hidden there, only the playing element may have a source; the next song
-  // starts from nextSource. The element itself stays, because a tap may have unlocked it.
-  get standbyRests() { return typeof document !== 'undefined' && document.hidden && (!this.standby || isIOSDevice()); }
-  restStandby() {
-    if (!this.standby || !this.standbyRests) return;
-    this.preloaded = null;
-    this.standby.clear();
-  }
+  // An iPhone lets only an element that a tap has started make sound, and shows one element on the lock screen and in
+  // the Dynamic Island: a second one could stop the music between two songs, or be the one shown. So there every song
+  // plays on the same element and the next one starts from nextSource, as it does elsewhere on a page hidden from the start.
+  get oneElement() { return isIOSDevice() || (pageHidden() && !this.standby); }
   handleStandbyError(audio) {
     if (this.gapless?.incoming === audio) this.cancelGapless();
     this.cancelPreload();
@@ -673,9 +671,10 @@ export class PlaybackController {
   select(index, { autoplay = true, keepAudio = false, resetPosition = true, autoLoad = true, startedBy = 'user-pick' } = {}) {
     if (!Number.isInteger(index) || !this.state.queue[index]) return false;
     this.startedBy = startedBy;
+    if (startedBy !== 'error-skip') this.failRun = null;
     this.voice?.cancel?.();
     // A locked phone suspends the page once audio stops: keep the element and swap its source in this tick.
-    const handover = typeof document !== 'undefined' && document.hidden && this.enabled && autoplay && autoLoad && resetPosition
+    const handover = (pageHidden() || isIOSDevice()) && this.enabled && autoplay && autoLoad && resetPosition
       && sameSource(this.nextSource?.song, this.state.queue[index]) ? this.nextSource.url : '';
     this.invalidateSelection({ keepAudio: keepAudio || Boolean(handover) });
     this.desiredPlaying = autoplay;
@@ -683,6 +682,8 @@ export class PlaybackController {
     if (!this.djPlan || keyOf(this.djPlan.candidate) !== keyOf(this.state.queue[index])) this.djPlan = null;
     const currentSong = this.state.queue[index];
     const currentKey = keyOf(currentSong);
+    if (startedBy === 'user-prev') this.trail.splice(Math.max(0, this.trail.lastIndexOf(currentKey)));
+    else if (startedBy !== 'restore' && this.state.currentSongKey && this.state.currentSongKey !== currentKey) this.trail = [...this.trail, this.state.currentSongKey].slice(-50);
     const manualQueue = (this.state.manualQueue || []).filter(item => keyOf(item) !== currentKey);
     this.update({ queueIndex: index, queueRevision: this.state.queueRevision + 1,
       resumePosition: resetPosition ? 0 : this.state.resumePosition, resumeOnRestore: autoplay,
@@ -951,6 +952,7 @@ export class PlaybackController {
       this.loading = false;
       this.transitioning = false;
       this.failed.delete(keyOf(song));
+      this.failRun = null;
       this.played.add(keyOf(song));
       const completedDjPlan = this.djPlan && keyOf(this.djPlan.candidate) === keyOf(song);
       if (completedDjPlan && !this.commentarySpoken) {
@@ -1006,14 +1008,27 @@ export class PlaybackController {
   handleFailure(error, song = this.state.currentSong) {
     this.event('playback-stream-error', song, { message: error.message || 'Audio could not load.' });
     this.failed.add(keyOf(song));
+    const run = this.failRun ||= { key: keyOf(song), tries: 0, position: keyOf(this.loadedSong) === keyOf(song) ? this.lastObservedTime || 0 : this.state.resumePosition || 0 };
+    run.tries += 1;
+    // One bad file is skipped. When song after song fails it is the connection; offline, a saved one may still follow.
+    const maySkip = run.tries <= (error.name === 'OfflineError' ? 50 : 3);
     const message = `Could not play "${song?.track || 'this track'}". ${error.message || 'Try again.'}`;
     this.update({ isPlaying: false, isBuffering: false, error: message });
-    if (error.name !== 'AuthenticationError' && error.name !== 'NotAllowedError' && this.desiredPlaying && this.playNext({ reason: 'error' })) {
+    if (error.name !== 'AuthenticationError' && error.name !== 'NotAllowedError' && this.desiredPlaying && maySkip && this.playNext({ reason: 'error' })) {
       this.update({ error: `${message} Skipping to the next available track.` });
     } else {
+      const first = this.state.queue.findIndex(item => keyOf(item) === run.key);
+      if (run.tries > 1 && first >= 0) {
+        // Back to where the music stopped, so Play goes on from there once the connection returns.
+        this.select(first, { autoplay: false, autoLoad: false, startedBy: 'restore' });
+        this.loadedSong = null;
+        this.failed.clear();
+        this.update({ error: `Playback stopped. ${error.message || ''} Press play to try again.` });
+      }
+      this.failRun = null;
       this.desiredPlaying = false;
       this.audio?.pause({ immediate: true });
-      this.update({ isPlaying: false, isBuffering: false });
+      this.update({ isPlaying: false, isBuffering: false, resumePosition: this.state.currentSongKey === run.key ? run.position : 0 });
       this.persist();
     }
   }
@@ -1049,7 +1064,7 @@ export class PlaybackController {
       this.releaseStandby();
       return;
     }
-    const urlOnly = this.standbyRests;
+    const urlOnly = this.oneElement;
     if (sameSource(song, this.preloadSong) && (this.preloadPending || this.preloaded || (urlOnly && this.nextSource))) return;
     this.cancelPreload();
     if (!urlOnly) this.standby ||= this.makeAudio();
@@ -1063,7 +1078,7 @@ export class PlaybackController {
         const url = await this.resolveUrl(song, abort.signal);
         if (!this.active || request !== this.preloadSequence) return;
         this.nextSource = { song, url };
-        if (!standby || this.standbyRests) return;
+        if (urlOnly) { this.warmStart(url, abort.signal); return; }
         await standby.loadUrl(url);
         this.applyLevel(standby, song);
         if (this.active && request === this.preloadSequence) this.preloaded = song;
@@ -1175,7 +1190,11 @@ export class PlaybackController {
           durationSeconds: duration,
         });
       }
-      if (this.now() - this.lastPersisted > 5000) { this.lastPersisted = this.now(); this.persist(); }
+      if (this.now() - this.lastPersisted > 5000) {
+        this.lastPersisted = this.now(); this.persist();
+        // The next song could not be looked up, on a bad line perhaps: try again before this one ends.
+        if (type === 'timeupdate' && !this.nextSource && !this.preloadPending) this.preloadNext();
+      }
       this.maybeScheduleTransition(type);
       return;
     }
@@ -1231,7 +1250,7 @@ export class PlaybackController {
     if (this.loading) return;
     const song = this.state.queue[this.state.queueIndex];
     if (!this.loadedSong || this.audio.error || !this.audio.getAttribute('src')) {
-      if (song) this.select(this.state.queueIndex, { startedBy: 'restore' });
+      if (song) this.select(this.state.queueIndex, { startedBy: 'restore', resetPosition: !this.state.resumePosition });
       return;
     }
     const request = this.sequence;
@@ -1321,18 +1340,27 @@ export class PlaybackController {
   playPrev = ({ restart = true } = {}) => {
     if (!this.state.queue.length) return false;
     if (restart && this.audio?.currentTime > 3) { this.seek(0); return true; }
-    const { queue, queueIndex, repeatMode } = this.state;
-    for (let step = 1; step <= queue.length; step++) {
+    const index = this.previousIndex();
+    if (index < 0) { this.seek(0); return true; }
+    this.event('user-prev', undefined, { userInitiated: true });
+    return this.select(index, { startedBy: 'user-prev' });
+  };
+  previousIndex = () => {
+    const { queue, queueIndex, repeatMode, shuffleMode } = this.state;
+    const fits = index => index >= 0 && index !== queueIndex && playable(queue[index]) && !this.failed.has(keyOf(queue[index]));
+    if (shuffleMode === 'smart') {
+      for (let i = this.trail.length - 1; i >= 0; i--) {
+        const index = queue.findIndex(song => keyOf(song) === this.trail[i]);
+        if (fits(index)) return index;
+      }
+    }
+    for (let step = 1; step < queue.length; step++) {
       const raw = queueIndex - step;
       if (raw < 0 && repeatMode !== 'all') break;
       const index = (raw + queue.length) % queue.length;
-      if (playable(queue[index]) && !this.failed.has(keyOf(queue[index]))) {
-        this.event('user-prev', undefined, { userInitiated: true });
-        return this.select(index, { startedBy: 'user-prev' });
-      }
+      if (fits(index)) return index;
     }
-    this.seek(0);
-    return true;
+    return -1;
   };
   setQueueAndPlay = (songs, startIndex = 0, options = {}) => {
     const isSearch = Boolean(options?.isSearch);
@@ -1347,7 +1375,7 @@ export class PlaybackController {
       : [];
     const manualQueue = unplayedManual.map(song => withPicker(song, 'user'));
 
-    this.failed.clear(); this.played.clear(); this.originalQueue = [];
+    this.failed.clear(); this.played.clear(); this.trail = []; this.originalQueue = [];
     let queue;
     let index;
 
@@ -1737,7 +1765,7 @@ export class PlaybackController {
   setPitchModifier = value => { this.followLoop?.stop('finished'); this.followLoop = null; clearInterval(this.pitchGlide); this.pitchGlide = null; const pitchModifier = Math.max(1 - this.state.pitchRange, bounded(value, 1 + this.state.pitchRange, 1)); this.audio?.setPitchModifier(pitchModifier); this.update({ pitchModifier }); };
   setPitchRange = value => { this.update({ pitchRange: Number(value) >= 0.16 ? 0.16 : 0.08 }); this.setPitchModifier(this.state.pitchModifier); };
   beginScratch = resume => { this.finishFade(); this.lastObservedTime = null; this.audio?.beginScratch({ resume }); };
-  scratchTo = seconds => this.audio?.scratchTo(seconds);
+  scratchTo = (seconds, turning) => this.audio?.scratchTo(seconds, turning);
   endScratch = () => { this.audio?.endScratch(); this.lastObservedTime = Math.max(0, Number(this.audio?.currentTime) || 0); };
   setNeedleLifted = value => {
     this.finishFade();
@@ -1750,7 +1778,7 @@ export class PlaybackController {
   setEqEnabled = enabled => { this.audio?.setEqEnabled?.(enabled); this.update({ eqEnabled: enabled !== false }); this.persist(); };
   clearError = () => this.update({ error: '' });
   setPlayerError = message => this.update({ error: message || '', isBuffering: false });
-  visibilityChanged = hidden => { if (hidden) { this.cancelGapless(); this.restStandby(); } this.audio?.handleVisibilityChange(hidden); this.retiring?.handleVisibilityChange(hidden); if (!hidden) this.preloadNext(); this.checkSleep(); this.persist({ flush: true }); };
+  visibilityChanged = hidden => { if (hidden) this.cancelGapless(); this.audio?.handleVisibilityChange(hidden); this.retiring?.handleVisibilityChange(hidden); if (!hidden) this.preloadNext(); this.checkSleep(); this.persist({ flush: true }); };
   dispose = () => {
     this.voice?.cancel?.();
     this.djPlan = null;

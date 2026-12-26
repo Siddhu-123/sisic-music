@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 
 const screens = { home: 'home', explore: 'explore', library: 'library', ready: 'library', duplicates: 'duplicates', downloads: 'downloads', galaxy: 'constellation' };
-const panels = new Set(['taste', 'eq', 'storage', 'queue', 'info', 'expanded', 'review', 'playlist', 'delete-playlist', 'similar', 'confirm', 'actions', 'ask']);
+const panels = new Set(['taste', 'eq', 'storage', 'queue', 'info', 'expanded', 'review', 'playlist', 'delete-playlist', 'similar', 'confirm', 'actions', 'ask', 'lyrics', 'drawer', 'sleeve']);
+// What opens inside a panel closes with it.
+const inside = { expanded: ['lyrics', 'drawer', 'sleeve'] };
 const changeEvent = 'sisic-route-change';
 const decode = value => { try { return decodeURIComponent(value); } catch { return value; } };
 
@@ -51,6 +53,9 @@ export function metadataPath(type, song) {
 }
 
 const snapshot = () => typeof window === 'undefined' ? '' : window.location.hash;
+const INNER = new RegExp(`&panel=(${Object.values(inside).flat().join('|')})(?=&|$)`, 'g');
+export const withoutInner = hash => hash.replace(INNER, '');
+const outerSnapshot = () => withoutInner(snapshot());
 function subscribe(listener) {
   window.addEventListener('hashchange', listener);
   window.addEventListener('popstate', listener);
@@ -63,16 +68,32 @@ function subscribe(listener) {
 }
 
 // Exported controller lets node tests exercise real history semantics without a DOM renderer.
+// The browser goes back a moment after it is asked. What the app does until then waits, or it would land on the wrong page.
+let waiting = null;
+function goBack(browser, steps) {
+  const queue = waiting = [];
+  const arrive = () => {
+    if (waiting !== queue) return;
+    waiting = null;
+    queue.forEach(run => run());
+  };
+  browser.addEventListener('popstate', arrive, { once: true });
+  setTimeout(arrive, 500);
+  browser.history.go(-steps);
+}
+
 export function createHashNavigation(browser) {
   const navigate = (path, { params = new URLSearchParams(), replace = false } = {}) => {
+    if (waiting) { waiting.push(() => navigate(path, { params, replace })); return; }
     const parent = browser.location.hash;
     const hash = buildRouteHash(path, params, parent);
     if (hash === parent) return;
-    const state = { ...browser.history.state, sisicRouteParent: replace ? null : parent };
+    const state = { ...browser.history.state, sisicRouteParents: replace ? [] : [...(browser.history.state?.sisicRouteParents || []), parent].slice(-6) };
     browser.history[replace ? 'replaceState' : 'pushState'](state, '', hash);
     browser.dispatchEvent(new Event(changeEvent));
   };
   const openPanel = (panel, values = {}) => {
+    if (waiting) { waiting.push(() => openPanel(panel, values)); return; }
     const current = parseHashRoute(browser.location.hash);
     const params = new URLSearchParams(current.params);
     if (current.panel !== panel) params.append('panel', panel);
@@ -81,15 +102,16 @@ export function createHashNavigation(browser) {
   };
   const closePanel = (panel) => {
     const current = parseHashRoute(browser.location.hash);
+    if (waiting) { waiting.push(() => closePanel(panel)); return; }
     if (!current.panels.includes(panel)) return;
-    const remaining = current.panels.filter((value, index) => value !== panel || index !== current.panels.lastIndexOf(panel));
-    const parent = browser.history.state?.sisicRouteParent;
-    if (parent != null) {
-      const previous = parseHashRoute(parent);
-      if (previous.path === current.path && JSON.stringify(previous.panels) === JSON.stringify(remaining)) {
-        browser.history.back();
-        return;
-      }
+    const remaining = current.panels.filter((value, index) => (value !== panel || index !== current.panels.lastIndexOf(panel)) && !inside[panel]?.includes(value));
+    const parents = browser.history.state?.sisicRouteParents || [];
+    for (let steps = 1; steps <= parents.length; steps += 1) {
+      const previous = parseHashRoute(parents.at(-steps));
+      if (previous.path !== current.path) break;
+      if (JSON.stringify(previous.panels) !== JSON.stringify(remaining)) continue;
+      goBack(browser, steps);
+      return;
     }
     const params = new URLSearchParams(current.params);
     params.delete('panel');
@@ -99,11 +121,13 @@ export function createHashNavigation(browser) {
   return { navigate, openPanel, closePanel };
 }
 
-export function useHashRoute() {
-  const hash = useSyncExternalStore(subscribe, snapshot, () => '');
+/** What opens inside a panel concerns that panel alone: others do not see it, so the whole app is not drawn again for it. */
+export function useHashRoute({ inner = false } = {}) {
+  const hash = useSyncExternalStore(subscribe, inner ? snapshot : outerSnapshot, () => '');
   const route = useMemo(() => parseHashRoute(hash), [hash]);
   const controller = useMemo(() => createHashNavigation(window), []);
-  const updateParams = useCallback(values => {
+  const updateParams = useCallback(function update(values) {
+    if (waiting) { waiting.push(() => update(values)); return; }
     const current = parseHashRoute(window.location.hash);
     const params = new URLSearchParams(current.params);
     for (const [key, value] of Object.entries(values)) {

@@ -3,7 +3,9 @@
  * and hardware remote controls stay active across song-to-song transitions.
  */
 
-export function registerMediaSessionActions(session, controller) {
+import { isIOSDevice } from './iosAudio.js';
+
+export function registerMediaSessionActions(session, controller, { ios = isIOSDevice() } = {}) {
   if (!session || !controller) return () => {};
   const seekSeconds = seconds => {
     const duration = controller.audio?.duration;
@@ -23,6 +25,8 @@ export function registerMediaSessionActions(session, controller) {
     seekbackward: details => seekSeconds((controller.audio?.currentTime || 0) - (details?.seekOffset || 10)),
     seekforward: details => seekSeconds((controller.audio?.currentTime || 0) + (details?.seekOffset || 10)),
   };
+  // The iPhone lock screen has room for one pair beside Play: given these, it shows 10-second jumps instead of previous and next.
+  if (ios) { delete actions.seekbackward; delete actions.seekforward; }
   // Browsers support different action subsets. One unsupported action must not block the others.
   for (const [name, handler] of Object.entries(actions)) {
     try { session.setActionHandler(name, handler); } catch { /* unsupported action */ }

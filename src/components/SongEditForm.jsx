@@ -8,12 +8,15 @@ const showEditForm = form => form?.scrollIntoView({ block: 'nearest' });
 export function SongEditForm({ song, onSave, onDone }) {
   const [form, setForm] = useState(() => Object.fromEntries(FIELDS.map(field => [field, song[field] || ''])));
   const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState('');
   const bind = field => ({ value: form[field], onChange: event => setForm(previous => ({ ...previous, [field]: event.target.value })) });
   const save = async () => {
-    setSaving(true);
+    setSaving(true); setFailure('');
     try {
       await onSave?.(song, form);
       onDone();
+    } catch (error) {
+      setFailure(`Not saved. ${error.message || 'Try again.'}`);
     } finally {
       setSaving(false);
     }
@@ -29,6 +32,7 @@ export function SongEditForm({ song, onSave, onDone }) {
       </div>
       <label>Description<textarea rows="3" {...bind('description')} /></label>
       <label>Lyrics<textarea rows="7" {...bind('lyrics')} /></label>
+      {failure && <p role="alert">{failure}</p>}
       <button type="button" className="btn-primary song-info-panel__save" onClick={save} disabled={saving || !form.artist.trim() || !form.track.trim()}>
         {saving ? 'Saving…' : 'Save details to Drive'}
       </button>

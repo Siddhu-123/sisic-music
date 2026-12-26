@@ -1050,8 +1050,7 @@ export async function flushOfflineOutbox({
     const claimed = await claimBatch(playlistIndexCandidates);
     if (claimed.length) {
       try {
-        const playlistsForDrive = await getPlaylistSnapshotForDrive({ excludePlaylistKeys });
-        await saveMyPlaylists({ driveService, folderId: driveFolderId, playlists: playlistsForDrive });
+        await saveMyPlaylists({ driveService, folderId: driveFolderId, snapshot: () => getPlaylistSnapshotForDrive({ excludePlaylistKeys }) });
         for (const op of claimed) {
           await updateSyncOutbox(op.opId, { status: 'done', error: '', leaseUntil: 0 }, op.claimId);
           flushed += 1;
@@ -1079,10 +1078,12 @@ export async function flushOfflineOutbox({
           operation.payload.updates || {},
         );
       } else {
-        const playlistsForDrive = await getPlaylistSnapshotForDrive({
-          excludePlaylistKeys: [...excludePlaylistKeys, operation.entityKey],
+        await saveMyPlaylists({
+          driveService,
+          folderId: driveFolderId,
+          deletedKey: operation.entityKey,
+          snapshot: () => getPlaylistSnapshotForDrive({ excludePlaylistKeys: [...excludePlaylistKeys, operation.entityKey] }),
         });
-        await saveMyPlaylists({ driveService, folderId: driveFolderId, playlists: playlistsForDrive });
       }
       await updateSyncOutbox(operation.opId, { status: 'done', error: '', leaseUntil: 0 }, operation.claimId);
       if (operation.entityType === 'song-metadata' && updateSongPipelineStatus) {

@@ -213,10 +213,10 @@ export class VinylAudioEngine {
   }
 
   handleNativePause() {
-    if (!this.element?.paused) return;
+    // At its end a song reports a pause first. Passing that on would tell the lock screen that the music has stopped.
+    if (!this.element?.paused || this.element.ended) return;
     if (this.nativePauseSuppressed || this.isStopping || this.isScratching || this.needleLifted || !this.isPlaying) return;
     if (this.platter?.holds) {
-      if (this.element.ended) return; // the record is a moment behind and ends the song itself
       this.playRequested = false;
       this.platter.motor(0);
     }
@@ -539,13 +539,12 @@ export class VinylAudioEngine {
     this._startScratchTicker();
   }
 
-  /** Holds the record so that `seconds` is under the needle. Call it on every frame of a hand movement. */
-  scratchTo(seconds) {
+  /** Holds the record so that `seconds` is under the needle, turning at `rate`. Call it on every frame of a hand movement. */
+  scratchTo(seconds, { rate = 0, rides = false } = {}) {
     if (!this.isScratching) return;
-    if (this.platter?.holds) { this.platter.hold(seconds); return; }
-    const now = nowMs(), last = this.scratchHand;
-    this.scratchHand = { at: now, seconds };
-    if (last && now > last.at) this.setScratchAngularVelocity((seconds - last.seconds) * 1000 / (now - last.at) * this.nominalAngularVelocity);
+    if (this.platter?.holds) { this.platter.hold(seconds, rate, rides); return; }
+    this.scratchHand = { seconds };
+    this.setScratchAngularVelocity(rate * this.nominalAngularVelocity);
   }
 
   endScratch() {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { songActions, songLinkProps } from '../components/songActions.js';
-import { parseHashRoute, buildRouteHash, metadataPath, createHashNavigation } from './useHashRoute.js';
+import { parseHashRoute, buildRouteHash, metadataPath, createHashNavigation, withoutInner } from './useHashRoute.js';
 
 for (const [path, view] of Object.entries({ home: 'home', explore: 'explore', library: 'library', ready: 'library', duplicates: 'duplicates', downloads: 'downloads', galaxy: 'constellation' })) {
   test(`restores ${path}`, () => assert.equal(parseHashRoute(`#/${path}`).view, view));
@@ -26,13 +26,15 @@ test('new routes never carry the test token, and a token-only fragment still par
 function fakeBrowser(hash = '#/home') {
   const entries = [{ hash, state: null }];
   let index = 0;
-  const browser = { location: { hash, pathname: '/sisic-music/' }, dispatchEvent() {} };
+  let popped = null, waiting = null;
+  const browser = { location: { hash, pathname: '/sisic-music/' }, dispatchEvent() {}, addEventListener(_, listener) { popped = listener; }, settle() { waiting?.(); waiting = null; } };
   const sync = () => { browser.location.hash = entries[index].hash; browser.history.state = entries[index].state; };
   browser.history = {
     state: null,
     pushState(state, _, next) { entries.splice(++index); entries.push({ hash: next, state }); sync(); },
     replaceState(state, _, next) { entries[index] = { hash: next, state }; sync(); },
-    back() { if (index) index--; sync(); },
+    back() { if (index) index--; sync(); popped?.(); popped = null; },
+    go(steps) { const move = () => { index = Math.max(0, index + steps); sync(); popped?.(); popped = null; }; if (browser.slow) waiting = move; else move(); },
     forward() { if (index < entries.length - 1) index++; sync(); },
   };
   return browser;
@@ -99,4 +101,45 @@ test('library album and artist lists are their own routes', () => {
   assert.equal(parseHashRoute('#/library/artists').view, 'library');
   assert.equal(parseHashRoute('#/library').libraryTab, null);
   assert.equal(parseHashRoute('#/library/other').view, 'home');
+});
+
+test('Back shuts what is open inside the player first, and closing the player takes all of it along', () => {
+  const browser = fakeBrowser('#/explore');
+  const nav = createHashNavigation(browser);
+  nav.navigate('/library');
+  nav.openPanel('expanded'); nav.openPanel('lyrics'); nav.openPanel('sleeve');
+  browser.history.back();
+  assert.deepEqual(parseHashRoute(browser.location.hash).panels, ['expanded', 'lyrics']);
+  nav.closePanel('expanded');
+  assert.equal(browser.location.hash, '#/library');
+  browser.history.back();
+  assert.equal(browser.location.hash, '#/explore');
+  const linked = fakeBrowser('#/library?panel=expanded&panel=sleeve');
+  createHashNavigation(linked).closePanel('expanded');
+  assert.equal(linked.location.hash, '#/library');
+});
+test('pressing close twice goes back once', () => {
+  const browser = fakeBrowser('#/explore');
+  const nav = createHashNavigation(browser);
+  nav.navigate('/library'); nav.openPanel('expanded');
+  browser.slow = true;
+  nav.closePanel('expanded'); nav.closePanel('expanded');
+  browser.settle();
+  assert.equal(browser.location.hash, '#/library');
+});
+test('a page opened right after a dialog closes is the one that stays', () => {
+  const browser = fakeBrowser('#/library');
+  const nav = createHashNavigation(browser);
+  nav.openPanel('playlist');
+  browser.slow = true;
+  nav.closePanel('playlist'); nav.navigate('/library/playlist/new');
+  browser.settle();
+  assert.equal(browser.location.hash, '#/library/playlist/new');
+  browser.history.back();
+  assert.equal(browser.location.hash, '#/library');
+});
+test('the rest of the app does not see what opens inside the player', () => {
+  assert.equal(withoutInner('#/home?panel=expanded&panel=drawer'), '#/home?panel=expanded');
+  assert.equal(withoutInner('#/home?panel=expanded&panel=lyrics&panel=confirm'), '#/home?panel=expanded&panel=confirm');
+  assert.equal(withoutInner('#/library?panel=info&song=drawer'), '#/library?panel=info&song=drawer');
 });

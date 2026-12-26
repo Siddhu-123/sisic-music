@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import {
-  loadMyPlaylists,
+  bringInMyPlaylists,
   migrateLegacyPlaylistsOnce,
   saveMyPlaylists,
 } from './playlistStore.js';
@@ -98,60 +98,83 @@ function fakeDrive({ owner = true, playlists = samplePlaylists } = {}) {
   };
 }
 
+const list = (playlistKey, ...songKeys) => ({ playlistKey, name: playlistKey, songKeys });
+const songsOf = playlists => Object.fromEntries(playlists.map(item => [item.playlistKey, [...item.songKeys].sort().join('')]));
+
+// One device: its own playlists, and what it last agreed on with the account.
+function fakeDevice(playlists, base = null) {
+  return {
+    playlists,
+    base,
+    snapshot: async function () { return this.playlists; },
+    async apply(before, after) { this.playlists = after; },
+    readBase: async function () { return this.base; },
+    writeBase: async function (value) { this.base = value; },
+  };
+}
+
+// The account, answering as functions/api/me does: a save based on an old version is refused.
+function fakeAccount(playlists) {
+  const account = { playlists, updatedAt: 1 };
+  globalThis.fetch = async (url, { method, body } = {}) => {
+    if (String(url).endsWith('/taste')) return Response.json({});
+    if (method !== 'PUT') return Response.json(account);
+    const sent = JSON.parse(body);
+    if (sent.baseUpdatedAt !== account.updatedAt) return Response.json({ error: 'conflict' }, { status: 409 });
+    account.playlists = sent.playlists; account.updatedAt += 1;
+    return Response.json({ ok: true, updatedAt: account.updatedAt });
+  };
+  return account;
+}
+const save = (device, extra) => saveMyPlaylists({ ...options(fakeDrive()), snapshot: () => device.snapshot(), device, ...extra });
+
 const options = driveService => ({ driveService, folderId: 'shared-folder' });
 
-test('API playlists are loaded without reading the shared Drive playlist index', async () => {
+test('the account\'s playlists come in without reading the shared Drive playlist index', async () => {
   const requests = fakeApi({ playlists: samplePlaylists, updatedAt: 1700000000000 });
-  const drive = fakeDrive({ playlists: [{ playlistKey: 'other', songKeys: ['x'] }] });
-  const result = await loadMyPlaylists(options(drive));
-  assert.deepEqual(result, { source: 'api', playlists: samplePlaylists });
-  assert.equal(drive.calls.reads.length, 0);
-  assert.equal(requests[1].target.pathname, '/api/me/playlists');
-  assert.equal(requests[1].credentials, 'same-origin');
+  const phone = fakeDevice([]);
+  await bringInMyPlaylists(phone);
+  assert.deepEqual(songsOf(phone.playlists), songsOf(samplePlaylists));
+  assert.deepEqual(phone.base, { playlists: samplePlaylists, updatedAt: 1700000000000 });
+  assert.equal(requests[0].target.pathname, '/api/me/playlists');
+  assert.equal(requests[0].credentials, 'same-origin');
 });
 
-test('unavailable API falls back to Drive playlist index', async () => {
-  fakeApi({ available: false });
-  const drive = fakeDrive();
-  const result = await loadMyPlaylists(options(drive));
-  assert.deepEqual(result, { source: 'drive', playlists: samplePlaylists });
-  assert.deepEqual(drive.calls.reads, ['shared-folder']);
-});
-
-test('API read failure rejects without falling back to shared Drive playlists', async () => {
+test('when the account cannot be read, the playlists on the device stay', async () => {
   fakeApi({ getStatus: 401 });
-  const drive = fakeDrive();
-  await assert.rejects(loadMyPlaylists(options(drive)), /status 401/);
-  assert.equal(drive.calls.reads.length, 0);
+  const phone = fakeDevice(samplePlaylists);
+  await assert.rejects(bringInMyPlaylists(phone), /status 401/);
+  assert.equal(phone.playlists, samplePlaylists);
 });
 
 test('API saves write to /api/me/playlists and never write to the shared Drive index', async () => {
   const requests = fakeApi();
   const drive = fakeDrive();
-  await saveMyPlaylists({ ...options(drive), playlists: samplePlaylists });
+  const device = fakeDevice(samplePlaylists, { playlists: samplePlaylists, updatedAt: 5 });
+  await saveMyPlaylists({ ...options(drive), snapshot: () => device.snapshot(), device });
   assert.equal(requests[1].target.pathname, '/api/me/playlists');
   assert.equal(requests[1].method, 'PUT');
-  assert.deepEqual(JSON.parse(requests[1].body), { playlists: samplePlaylists });
+  assert.deepEqual(JSON.parse(requests[1].body), { playlists: samplePlaylists, baseUpdatedAt: 5 });
   assert.equal(drive.calls.writes.length, 0);
 });
 
 test('API save failure rejects without falling back to Drive', async () => {
   fakeApi({ putStatus: 503 });
   const drive = fakeDrive();
-  await assert.rejects(saveMyPlaylists({ ...options(drive), playlists: samplePlaylists }), /status 503/);
+  await assert.rejects(saveMyPlaylists({ ...options(drive), snapshot: async () => samplePlaylists, device: fakeDevice(samplePlaylists) }), /status 503/);
   assert.equal(drive.calls.writes.length, 0);
 });
 
 test('unavailable API writes to Drive and propagates Drive write failures', async () => {
   fakeApi({ available: false });
   const drive = fakeDrive();
-  await saveMyPlaylists({ ...options(drive), playlists: samplePlaylists });
+  await saveMyPlaylists({ ...options(drive), snapshot: async () => samplePlaylists, device: fakeDevice(samplePlaylists) });
   assert.deepEqual(drive.calls.writes, [{ folderId: 'shared-folder', playlists: samplePlaylists }]);
 
   drive.writePlaylistIndex = async () => {
     throw new Error('drive offline');
   };
-  await assert.rejects(saveMyPlaylists({ ...options(drive), playlists: samplePlaylists }), /drive offline/);
+  await assert.rejects(saveMyPlaylists({ ...options(drive), snapshot: async () => samplePlaylists, device: fakeDevice(samplePlaylists) }), /drive offline/);
 });
 
 test('empty owner playlists migrate once from Drive and persist flag; concurrent calls deduplicate', async () => {
@@ -184,10 +207,6 @@ test('brother (non-owner) never reads or migrates the shared Drive playlist inde
   assert.equal(drive.calls.reads.length, 0);
   assert.equal(requests.filter(request => request.method === 'PUT').length, 0);
   assert.equal(storage.has(MIGRATION_KEY), false);
-
-  // Brother still starts empty when loading playlists from API
-  const loaded = await loadMyPlaylists(options(drive));
-  assert.deepEqual(loaded, { source: 'api', playlists: [] });
 });
 
 test('existing API playlists or saved empty row prevents migration and ownership check', async () => {
@@ -234,4 +253,70 @@ test('empty Drive playlist index sets migration flag without writing empty paylo
   assert.deepEqual(drive.calls.reads, ['shared-folder']);
   assert.equal(requests.filter(request => request.method === 'PUT').length, 0);
   assert.equal(storage.get(MIGRATION_KEY), '1');
+});
+
+test('changes made on two devices are both kept', async () => {
+  const start = [list('gym', 'a', 'b'), list('old', 'x')];
+  const account = fakeAccount(start);
+  const phone = fakeDevice(start, { playlists: start, updatedAt: 1 });
+  const laptop = fakeDevice(start, { playlists: start, updatedAt: 1 });
+
+  phone.playlists = [list('gym', 'b', 'c'), list('new', 'n')]; // took out a, added c, deleted "old", made "new"
+  await save(phone, { deletedKey: 'old' });
+  laptop.playlists = [list('gym', 'a', 'b', 'd'), list('old', 'x')]; // added d, knows nothing of the phone's changes
+  await save(laptop);
+
+  const both = { gym: 'bcd', new: 'n' };
+  assert.deepEqual(songsOf(account.playlists), both);
+  assert.deepEqual(songsOf(laptop.playlists), both);
+  await bringInMyPlaylists(phone);
+  assert.deepEqual(songsOf(phone.playlists), both);
+});
+
+test('two saves in a row do not drop what the first one brought in from another device', async () => {
+  const start = [list('gym', 'a')];
+  const account = fakeAccount([list('gym', 'a', 'x')]);
+  account.updatedAt = 2;
+  const phone = fakeDevice(start, { playlists: start, updatedAt: 1 });
+  await Promise.all([save(phone), save(phone)]);
+  assert.deepEqual(songsOf(account.playlists), { gym: 'ax' });
+});
+
+test('a device that never agreed on anything takes nothing out, but its own deletion counts', async () => {
+  const account = fakeAccount([list('gym', 'a'), list('gone', 'x')]);
+  const phone = fakeDevice([list('gym', 'b')]);
+  await save(phone, { deletedKey: 'gone' });
+  assert.deepEqual(songsOf(account.playlists), { gym: 'ab' });
+});
+
+test('what is not saved yet survives a reload of the account', async () => {
+  const start = [list('gym', 'a', 'b')];
+  const phone = fakeDevice([list('gym', 'b', 'c')], { playlists: start, updatedAt: 1 });
+  fakeAccount([list('gym', 'a', 'b', 'd')]);
+  await bringInMyPlaylists(phone);
+  assert.deepEqual(songsOf(phone.playlists), { gym: 'bcd' });
+});
+
+test('the last playlist deleted on another device goes here too; an account never used takes nothing', async () => {
+  const start = [list('gym', 'a')];
+  const account = fakeAccount([]);
+  account.updatedAt = 2;
+  const phone = fakeDevice(start, { playlists: start, updatedAt: 1 });
+  await bringInMyPlaylists(phone);
+  assert.deepEqual(phone.playlists, []);
+
+  account.updatedAt = null;
+  const other = fakeDevice(start, { playlists: start, updatedAt: 1 });
+  await bringInMyPlaylists(other);
+  assert.deepEqual(songsOf(other.playlists), { gym: 'a' });
+});
+
+test('another person signing in on the same browser does not get the first one\'s playlists', async () => {
+  const start = [list('gym', 'a')];
+  const account = fakeAccount([list('mine', 'z')]);
+  const browser = fakeDevice(start, { playlists: start, updatedAt: 900 });
+  await bringInMyPlaylists(browser);
+  assert.deepEqual(songsOf(browser.playlists), { mine: 'z' });
+  await save(browser);
+  assert.deepEqual(songsOf(account.playlists), { mine: 'z' });
 });

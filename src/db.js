@@ -794,6 +794,24 @@ export async function syncPlaylistIndexToDb(playlists = []) {
   });
 }
 
+/** Turns this device's playlists from `before` into `after`, and leaves alone what is the same in both. */
+export async function applyPlaylistChanges(before, after) {
+  const old = new Map(before.map(item => [item.playlistKey, item])), wanted = new Set(after.map(item => item.playlistKey));
+  const changed = [];
+  for (const playlist of after) {
+    const previous = old.get(playlist.playlistKey), had = new Set(previous?.songKeys), keeps = new Set(playlist.songKeys);
+    const added = playlist.songKeys.filter(key => !had.has(key)), gone = (previous?.songKeys || []).filter(key => !keeps.has(key));
+    if (!previous || added.length || previous.name !== playlist.name) changed.push({ ...playlist, songKeys: added });
+    if (gone.length) await removeSongsFromPlaylist(gone, playlist.playlistKey);
+  }
+  await syncPlaylistIndexToDb(changed);
+  for (const playlist of before) if (!wanted.has(playlist.playlistKey)) await deletePlaylist(playlist.playlistKey);
+}
+
+/** The playlists this device and the account last agreed on: `{ playlists, updatedAt }`. */
+export const readPlaylistBase = async () => (await db.metadata.get('playlistBase'))?.value || null;
+export const writePlaylistBase = value => db.metadata.put({ key: 'playlistBase', value });
+
 export async function getPlaylistSnapshotForDrive({ excludePlaylistKeys = [] } = {}) {
   const pendingDeletes = await db.syncOutbox
     .where('entityType')

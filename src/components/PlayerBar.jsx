@@ -7,7 +7,7 @@ import { songActions } from './songActions.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { Heart, Info, ListMusic, LoaderCircle, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, SlidersVertical, Volume2, VolumeX } from 'lucide-react';
 import { formatTime } from './componentUtils.jsx';
-import { BarDeck } from './BarDeck.jsx';
+import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { ProgressSlider } from './ProgressSlider.jsx';
 import { PlaybackSettings } from './PlaybackSettings.jsx';
 import { AsyncBoundary } from './AsyncBoundary.jsx';
@@ -77,7 +77,7 @@ export function PlayerBar({
               onClick={() => setIsExpanded(true)}
               aria-label={`Open player for ${displayTrackTitle(currentSong.track)} by ${currentSong.artist}`}
             >
-              <BarDeck song={currentSong} player={player} share={progress / 100} covered={isExpanded} />
+              <AsyncArtworkImage song={currentSong} className="player-thumb" size={96} sizes="64px" priority alt="" />
               <span className="player-meta">
                 <span className="player-track">{displayTrackTitle(currentSong.track)}</span>
                 <span className="player-artist">{currentSong.artist}</span>
@@ -185,7 +185,6 @@ export function PlayerBar({
               onGoToArtist={onGoToArtist}
               onGoToAlbum={onGoToAlbum}
               onClose={() => setIsExpanded(false)}
-              onPlay={onPlay}
               details={details}
               queueTools={queueTools}
               onAddToPlaylist={onAddToPlaylist}

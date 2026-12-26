@@ -1,30 +1,55 @@
+import { applyPlaylistChanges, getPlaylistSnapshotForDrive, readPlaylistBase, writePlaylistBase } from '../db.js';
+import { mergePlaylists } from './playlistSyncPolicy.js';
 import { getMyPlaylists, isUserDataApiAvailable, putMyPlaylists } from './userDataApi.js';
 
 const MIGRATION_KEY = 'sisic_playlists_migrated_v1';
 let migrationInFlight = null;
+const deviceCopy = { snapshot: getPlaylistSnapshotForDrive, apply: applyPlaylistChanges, readBase: readPlaylistBase, writeBase: writePlaylistBase };
 
-/**
- * Load the current user's playlists from the per-user API when available,
- * falling back to the shared Drive playlist index only when the API is absent.
- */
-export async function loadMyPlaylists({ driveService, folderId }) {
-  if (await isUserDataApiAvailable()) {
-    const { playlists } = await getMyPlaylists();
-    return { playlists: Array.isArray(playlists) ? playlists : [], source: 'api' };
-  }
-  const { playlists } = await driveService.readPlaylistIndex(folderId);
-  return { playlists: Array.isArray(playlists) ? playlists : [], source: 'drive' };
-}
+// One at a time, so each starts from what the one before left behind.
+let last = Promise.resolve();
+const inTurn = work => { const run = last.then(work); last = run.catch(() => {}); return run; };
+
+// An account that never saved anything has nothing to say about what was deleted.
+const merge = (base, here, there) => mergePlaylists(there.updatedAt == null ? null : base?.playlists, here, there.playlists);
+
+/** Brings the account's playlists to this device, with what other devices added and took out. */
+export const bringInMyPlaylists = (device = deviceCopy) => inTurn(async () => {
+  const there = await getMyPlaylists();
+  const here = await device.snapshot();
+  await device.apply(here, merge(await device.readBase(), here, there));
+  await device.writeBase(there);
+});
 
 /**
  * Persist the current user's playlists to the per-user API when available,
- * or to Drive otherwise; rejects on failure.
+ * or to Drive otherwise; rejects on failure. What another device saved in the meantime is kept.
+ * `snapshot` reads this device's playlists when it is this save's turn; `deletedKey` is a playlist just deleted here.
  */
-export async function saveMyPlaylists({ driveService, folderId, playlists = [], baseUpdatedAt }) {
+export async function saveMyPlaylists({ driveService, folderId, snapshot, deletedKey, device = deviceCopy }) {
   if (await isUserDataApiAvailable()) {
-    return putMyPlaylists(playlists, baseUpdatedAt);
+    return inTurn(async () => {
+      const playlists = await snapshot();
+      const base = await device.readBase();
+      let there = base, wanted = playlists;
+      for (let round = 0; ; round += 1) {
+        if (!there) {
+          there = await getMyPlaylists();
+          wanted = merge(base, playlists, there).filter(item => item.playlistKey !== deletedKey);
+        }
+        try {
+          const { updatedAt } = await putMyPlaylists(wanted, there.updatedAt);
+          await device.apply(playlists, wanted);
+          await device.writeBase({ playlists: wanted, updatedAt });
+          return;
+        } catch (error) {
+          if (error.status !== 409 || round === 3) throw error;
+          there = null;
+        }
+      }
+    });
   }
-  return driveService.writePlaylistIndex(folderId, playlists);
+  return driveService.writePlaylistIndex(folderId, await snapshot());
 }
 
 async function migrateLegacyPlaylists({ driveService, folderId }) {
