@@ -2701,6 +2701,20 @@ function App() {
     }
   }, [confirmAction]);
 
+  // The question goes to the site itself (the address is not one the app's worker answers), so a slow connection
+  // is waited for instead of getting the saved copy, and without one the song plays on.
+  const handleRefreshApp = useCallback(async () => {
+    addToast('Refreshing…');
+    try {
+      const response = await fetch(`./index.html?fresh=${Date.now()}`, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`The site answered ${response.status}`);
+      window.location.reload();
+    } catch (error) {
+      console.warn('Refresh failed:', error);
+      addToast('Could not reach Sisic. Check your connection and try again.');
+    }
+  }, [addToast]);
+
   const cardPlay = useEventCallback(handlePlaySong);
   const cardPrepare = useEventCallback(handlePrepare);
   const cardQueue = useEventCallback(selected => { player.addToQueue(selected); addToast(`Added "${displayTrackTitle(selected.track)}" to queue`); });
@@ -3835,6 +3849,7 @@ function App() {
             { icon: Copy, label: 'Duplicates', note: libraryStats.duplicates ? libraryStats.duplicates.toLocaleString() : '', run: () => goTo(VIEWS.DUPLICATES) },
             { icon: HardDrive, label: 'Storage', run: () => setShowStoragePanel(true) },
             { icon: FolderPlus, label: isImporting ? 'Importing…' : 'Import music', disabled: isImporting, run: () => fileInputRef.current?.click() },
+            { icon: RefreshCw, label: 'Refresh', note: 'Get the newest version', disabled: isImporting, run: handleRefreshApp },
           ].map(({ icon: Icon, label, note, disabled, run }) => (
             <button key={label} type="button" className="more-list__row" disabled={disabled} onClick={() => { closeMobileMore(); run(); }}>
               <Icon size={21} />
