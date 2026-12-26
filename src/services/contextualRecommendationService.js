@@ -547,19 +547,6 @@ export function scoreWithMapFeatures(rows = [], weights = MAP_PRIOR_WEIGHTS) {
   });
 }
 
-export const CONTEXTUAL_RANKER_FEATURES = Object.freeze([
-  'tasteAffinity',
-  'staleTasteBoost',
-  'sequenceBoost',
-  'skipAffinity',
-  'liked',
-  'popularity',
-  'discovery',
-  'recentPenalty',
-  'steer',
-  'skipRisk',
-]);
-
 // Prior reproduces the exact baseline heuristic weights at day 1 (zero behavioral change until earned).
 export const CONTEXTUAL_PRIOR_WEIGHTS = Object.freeze([
   0.52,

@@ -17,10 +17,12 @@
 .tile-face__cover-img { position: absolute; left: -12cqw; top: -8cqw; width: 112cqw; height: 112cqw; max-width: none; }
 .song-card__primary .tile-face__cover-img { transition: transform .4s var(--ease); }
 .tile-face__meta { position: absolute; z-index: 2; inset: auto 0 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 36cqw; padding: 1cqw 7cqw 2cqw; }
-.tile-face__title { display: -webkit-box; color: #fff; font-size: clamp(13px, 6.6cqw, 18px); font-weight: 600; line-height: 1.2; letter-spacing: -.01em; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tile-face__title { display: -webkit-box; color: #fff; font-size: clamp(13px, 6.6cqw, 18px); font-weight: 600; line-height: 1.2; letter-spacing: -.01em; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .tile-face__subrow { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
 .tile-face__artist { flex: 1; min-width: 0; color: rgba(255, 255, 255, .8); font-size: clamp(12px, 5cqw, 14px); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile-face__status { flex: none; max-width: 48%; color: rgba(255, 255, 255, .66); font-size: 12px; font-weight: 500; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Two columns on a 320 px screen: two lines of title still stand under the cover. */
+@container (max-width: 150px) { .tile-face__title { font-size: 12px; } .tile-face__artist, .tile-face__status { font-size: 11px; } }
 .song-card--active { outline: 3px solid var(--accent); outline-offset: -3px; }
 .tile-face .song-card__playing-bars { position: absolute; z-index: 3; right: 10cqw; top: 10cqw; display: flex; align-items: flex-end; gap: 3px; padding: 8px; border-radius: var(--r-xs); background: var(--accent); }
 .song-card__playing-bars span { width: 4px; height: 16px; border-radius: 1px; background: var(--accent-ink); transform-origin: bottom; animation: bar-bounce .9s ease-in-out infinite; }
@@ -156,17 +158,11 @@
 .song-prototype-scrim:focus-visible { outline: 2px solid rgba(255,255,255,.8); outline-offset: -4px; }
 
 /* Default -> Variant2: buttons spring out from behind the card. */
-.song-prototype-portal:is(.is-open, .is-settled) .song-prototype-action { transform: translate(0, 0); }
-.song-prototype-portal:is(.is-open, .is-settled) .song-prototype-scrim { opacity: 1; }
-/* Variant2 -> Variant3: once landed, buttons move above the card layer. */
-.song-prototype-portal.is-settled .song-prototype-actions,
+.song-prototype-portal.is-open .song-prototype-action { transform: translate(0, 0); }
+.song-prototype-portal.is-open .song-prototype-scrim { opacity: 1; }
 .song-prototype-actions:has(:focus-visible) { z-index: 3; }
 /* Variant3 -> Default: 0.3s ease-out dissolve back to the tile in the grid. */
 .song-prototype-stage { transition: opacity .3s ease-out; }
-.song-prototype-portal.is-closing .song-prototype-actions { z-index: 3; }
-.song-prototype-portal.is-closing .song-prototype-action { transform: translate(0, 0); transition: none; }
-.song-prototype-portal.is-closing .song-prototype-stage,
-.song-prototype-portal.is-closing .song-prototype-scrim { opacity: 0; transition: opacity .3s ease-out; }
 
 @media (prefers-reduced-motion: reduce) {
   .song-prototype-action,

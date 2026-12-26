@@ -13,7 +13,6 @@ import {
   predictSkipProbability,
   rankDjCandidates,
   scoreDjTransition,
-  transitionCacheKey,
 } from './djModeService.js';
 
 const source = { songKey: 'source', track: 'Source', artist: 'Artist A', genre: 'dance', driveFileId: 'source', bpm: 120, musicalKey: 'C major', energy: .42, loudnessLufs: -10 };
@@ -61,7 +60,7 @@ test('skip observations deduplicate sync events, ignore resumes, and censor auto
   assert.equal(buildSkipObservations([event('user-skip', 'source', 20)]).length, 0);
 });
 
-test('unknown measurements are absent; passage energy invalidates transition scores', () => {
+test('unknown measurements are absent; the energy of the passage counts', () => {
   const unknown = scoreDjTransition({ energy: null, loudnessLufs: null }, { energy: null, loudnessLufs: null });
   assert.equal(unknown.available, 0);
   assert.equal(unknown.acceptable, false);
@@ -69,7 +68,6 @@ test('unknown measurements are absent; passage energy invalidates transition sco
   const intro = scoreDjTransition(passages, compatible, 0);
   const chorus = scoreDjTransition(passages, compatible, 22);
   assert.ok(chorus.energyScore > intro.energyScore);
-  assert.notEqual(chorus.cacheKey, intro.cacheKey);
 });
 
 test('fallback uses contextual order and recent fallbacks are excluded before ranking', () => {
@@ -215,16 +213,6 @@ test('startBpm is used for incoming, outroBpm for outgoing near outro, introBpm 
   const inWithOldIntroOnly = gridded('in3', 120, 'C major', { introBpm: 128 });
   const scoreOldIntro = scoreDjTransition(out126, inWithOldIntroOnly);
   assert.ok(Math.abs(scoreOldIntro.tempoRatio - 126 / 120) < 1e-9);
-
-  const keyBase = transitionCacheKey(outWithOutro, inWithStart, 165);
-  const inDiffStart = { ...inWithStart, djRhythm: { ...inWithStart.djRhythm, startBpm: 128 } };
-  assert.notEqual(transitionCacheKey(outWithOutro, inDiffStart, 165), keyBase);
-
-  const outDiffOutro = { ...outWithOutro, djRhythm: { ...outWithOutro.djRhythm, outroBpm: 128 } };
-  assert.notEqual(transitionCacheKey(outDiffOutro, inWithStart, 165), keyBase);
-
-  const inDiffIntro = { ...inWithStart, djRhythm: { ...inWithStart.djRhythm, introBpm: 999 } };
-  assert.equal(transitionCacheKey(outWithOutro, inDiffIntro, 165), keyBase);
 });
 
 test('the hook plans a set then follows it, falls back to greedy when the set is empty, and does not speak when voice is off', async () => {

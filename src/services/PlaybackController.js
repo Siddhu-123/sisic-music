@@ -13,12 +13,15 @@ import { displayTrackTitle } from './titleClean.js';
 import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS } from './listeningMemory.js';
 
 export const QUEUE_STORAGE_KEY = 'sisic:queue-state:v2';
+const PLACE_STORAGE_KEY = 'sisic:queue-place:v1';
+export const readStoredQueue = storage => restoreQueueState(storage?.getItem(QUEUE_STORAGE_KEY), storage?.getItem(PLACE_STORAGE_KEY));
 const LEGACY_QUEUE_STORAGE_KEY = 'sisic:queue-state:v1';
 const keyOf = queueItemKey;
 const PROGRESS_FIELDS = new Set(['progress', 'duration', 'buffered', 'playedSeconds', 'listenInstanceId']);
-const PERSIST_FIELDS = ['queue', 'manualQueue', 'queueIndex', 'queueId', 'sourceType', 'sourceId', 'sessionId',
+const PERSIST_FIELDS = ['queueIndex', 'queueId', 'sourceType', 'sourceId', 'sessionId',
   'lastEventAt', 'lastPlaybackAt', 'skipsInQueue', 'playedInQueue', 'shuffleMode', 'repeatMode', 'volume', 'muted',
   'crossfadeSeconds', 'sleepTimer', 'djModeEnabled', 'djVoiceEnabled', 'djHistory', 'eqPreset', 'eqGains', 'eqEnabled', 'loudnessLevelling', 'reverbPreset'];
+const QUEUE_PLACE = ['queueIndex', 'queueId', 'sourceType', 'sourceId', 'sessionId', 'positionSeconds']; // belongs to the queue, not to the tab
 const transportSnapshot = state => Object.fromEntries(Object.entries(state).filter(([key]) => !PROGRESS_FIELDS.has(key)));
 const sameSource = (a, b) => Boolean(a && b && keyOf(a) === keyOf(b) && a.driveFileId === b.driveFileId);
 const bounded = (value, max, fallback = 0) => Number.isFinite(Number(value)) ? Math.max(0, Math.min(max, Number(value))) : fallback;
@@ -101,7 +104,7 @@ export class PlaybackController {
     try {
       const raw = storage?.getItem(QUEUE_STORAGE_KEY);
       const source = raw == null ? storage?.getItem(LEGACY_QUEUE_STORAGE_KEY) : raw;
-      saved = restoreQueueState(source);
+      saved = raw == null ? restoreQueueState(source) : readStoredQueue(storage);
       this.queueLoadFailed = source != null && (!saved || (!saved.queue.length && JSON.parse(source)?.queue?.length > 0));
     } catch { this.queueLoadFailed = true; }
     this.state = {
@@ -129,6 +132,8 @@ export class PlaybackController {
     this.persistTimer = null;
     this.persistedQueue = this.state.queue;
     this.persistedManualQueue = this.state.manualQueue;
+    this.pickedHere = false; // a song chosen by hand since the last save
+    this.queueStamp = saved?.queueStamp || '';
     this.lastWriteAt = -Infinity;
     this.lastPersistInput = null;
     this.originalQueue = saved?.originalQueue || [];
@@ -293,25 +298,38 @@ export class PlaybackController {
     }
     clearTimeout(this.persistTimer);
     this.persistTimer = null;
-    const input = Object.fromEntries(PERSIST_FIELDS.map(key => [key, this.state[key]]));
-    input.originalQueue = this.originalQueue;
-    input.positionSeconds = this.loading ? this.state.resumePosition : this.audio?.currentTime || this.state.resumePosition;
-    input.isPlaying = this.desiredPlaying;
-    if (this.queueLoadFailed && !input.queue.length) return;
+    const place = Object.fromEntries(PERSIST_FIELDS.map(key => [key, this.state[key]]));
+    place.positionSeconds = this.loading ? this.state.resumePosition : this.audio?.currentTime || this.state.resumePosition;
+    place.isPlaying = this.desiredPlaying;
+    let songs = { queue: this.state.queue, manualQueue: this.state.manualQueue, originalQueue: this.originalQueue };
+    if (this.queueLoadFailed && !songs.queue.length) return;
     if (!structural) {
       try {
-        const remote = restoreQueueState(this.storage?.getItem(QUEUE_STORAGE_KEY));
-        if (remote) { input.queue = remote.queue; input.manualQueue = remote.manualQueue; input.originalQueue = remote.originalQueue; input.queueIndex = remote.queueIndex; }
+        const kept = JSON.parse(this.storage?.getItem(PLACE_STORAGE_KEY) || 'null');
+        // Another tab changed the queue since: it stays, and the place in it, until the listener picks a song here.
+        const theirs = kept?.queueStamp !== this.queueStamp;
+        if (kept?.queueStamp && !(theirs && this.pickedHere)) {
+          songs = null;
+          place.queueStamp = kept.queueStamp;
+          if (theirs) for (const key of QUEUE_PLACE) place[key] = kept[key];
+        } else if (!kept?.queueStamp) {
+          const remote = readStoredQueue(this.storage);
+          if (remote) { songs = { queue: remote.queue, manualQueue: remote.manualQueue, originalQueue: remote.originalQueue }; for (const key of QUEUE_PLACE) place[key] = remote[key]; }
+        }
       } catch { return; }
     }
+    if (songs) place.queueStamp = newId();
     const shouldBroadcast = this.persistBroadcast;
     this.persistBroadcast = false;
-    if (this.lastPersistInput && Object.keys(input).every(key => Object.is(input[key], this.lastPersistInput[key]))) return;
+    if (!songs && this.lastPersistInput && Object.keys(place).every(key => Object.is(place[key], this.lastPersistInput[key]))) return;
     try {
-      this.storage?.setItem(QUEUE_STORAGE_KEY, serializeQueueState(input));
-      this.lastPersistInput = input;
+      if (songs) this.storage?.setItem(QUEUE_STORAGE_KEY, serializeQueueState({ ...place, ...songs }));
+      this.storage?.setItem(PLACE_STORAGE_KEY, JSON.stringify(place));
+      this.lastPersistInput = place;
       this.persistedQueue = this.state.queue;
       this.persistedManualQueue = this.state.manualQueue;
+      this.pickedHere = false;
+      if (songs?.queue === this.state.queue) this.queueStamp = place.queueStamp;
       this.queueLoadFailed = false;
       this.lastWriteAt = this.now();
       if (shouldBroadcast) broadcastTabMessage('queue-state-updated', { queueRevision: this.state.queueRevision });
@@ -324,7 +342,7 @@ export class PlaybackController {
     }
     clearTimeout(this.persistTimer); this.persistTimer = null;
     let saved;
-    try { saved = restoreQueueState(this.storage?.getItem(QUEUE_STORAGE_KEY)); } catch { return false; }
+    try { saved = readStoredQueue(this.storage); } catch { return false; }
     if (!saved) return false;
     if (!this.desiredPlaying && !this.state.isPlaying && !this.loading && !this.transitioning) {
       const queue = saved.queue || [];
@@ -358,6 +376,7 @@ export class PlaybackController {
         queueRevision: this.state.queueRevision + 1,
       });
       this.persistedQueue = this.state.queue; this.persistedManualQueue = this.state.manualQueue;
+      this.pickedHere = false; this.queueStamp = saved.queueStamp;
       if (this.audio) this.applySettings(this.audio);
       return true;
     }
@@ -676,6 +695,7 @@ export class PlaybackController {
   select(index, { autoplay = true, keepAudio = false, resetPosition = true, autoLoad = true, startedBy = 'user-pick' } = {}) {
     if (!Number.isInteger(index) || !this.state.queue[index]) return false;
     this.startedBy = startedBy;
+    if (startedBy.startsWith('user')) this.pickedHere = true;
     if (startedBy !== 'error-skip') this.failRun = null;
     this.voice?.cancel?.();
     // A locked phone suspends the page once audio stops: keep the element and swap its source in this tick.
@@ -690,7 +710,9 @@ export class PlaybackController {
     const currentKey = keyOf(currentSong);
     if (startedBy === 'user-prev') this.trail.splice(Math.max(0, this.trail.lastIndexOf(currentKey)));
     else if (startedBy !== 'restore' && this.state.currentSongKey && this.state.currentSongKey !== currentKey) this.trail = [...this.trail, this.state.currentSongKey].slice(-50);
-    const manualQueue = (this.state.manualQueue || []).filter(item => keyOf(item) !== currentKey);
+    // The same list when the song was not in it: a new one means the whole queue is stored again.
+    const wasManual = this.state.manualQueue.some(item => keyOf(item) === currentKey);
+    const manualQueue = wasManual ? this.state.manualQueue.filter(item => keyOf(item) !== currentKey) : this.state.manualQueue;
     this.update({ queueIndex: index, queueRevision: this.state.queueRevision + 1,
       resumePosition: resetPosition ? 0 : this.state.resumePosition, resumeOnRestore: autoplay,
       manualQueue,
@@ -1203,7 +1225,7 @@ export class PlaybackController {
         });
       }
       if (this.now() - this.lastPersisted > 5000) {
-        this.lastPersisted = this.now(); this.persist();
+        this.lastPersisted = this.now(); this.persist({ broadcast: false });
         // The next song could not be looked up, on a bad line perhaps: try again before this one ends.
         if (type === 'timeupdate' && !this.nextSource && !this.preloadPending) this.preloadNext();
       }

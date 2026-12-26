@@ -1283,7 +1283,7 @@ export function ConstellationView({
       || spacePressedRef.current
       || dragModeRef.current === 'pan';
     const mode = isPan ? 'pan' : 'orbit';
-    dragRef.current = { x: event.clientX, y: event.clientY, mode };
+    dragRef.current = { x: event.clientX, y: event.clientY, fromX: event.clientX, fromY: event.clientY, mode };
     setIsPanDragging(mode === 'pan');
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
@@ -1330,7 +1330,8 @@ export function ConstellationView({
     if (dragRef.current) {
       const dx = event.clientX - dragRef.current.x;
       const dy = event.clientY - dragRef.current.y;
-      if (Math.abs(dx) + Math.abs(dy) > 3) movedRef.current = true;
+      // Measured from where it began, so a slow drag is not taken for a tap; a finger is never quite still.
+      if (Math.hypot(event.clientX - dragRef.current.fromX, event.clientY - dragRef.current.fromY) > (event.pointerType === 'touch' ? 8 : 3)) movedRef.current = true;
 
       if (dragRef.current.mode === 'pan') {
         const rect = wrapperRef.current?.getBoundingClientRect();
@@ -1353,12 +1354,13 @@ export function ConstellationView({
     }
   };
 
-  const handlePointerUp = event => {
+  // Also for a touch the system takes away. The finger left after a pinch goes on turning the map.
+  const releasePointer = event => {
     activePointersRef.current.delete(event.pointerId);
     if (activePointersRef.current.size < 2) pinchRef.current = null;
-    dragRef.current = null;
+    const [rest] = activePointersRef.current.values();
+    dragRef.current = rest ? { ...rest, fromX: rest.x, fromY: rest.y, mode: dragModeRef.current } : null;
     setIsPanDragging(false);
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
   };
   const handleClick = event => {
     if (movedRef.current) return;
@@ -1614,16 +1616,11 @@ export function ConstellationView({
         ref={wrapperRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={event => {
-          activePointersRef.current.delete(event.pointerId);
-          if (activePointersRef.current.size < 2) pinchRef.current = null;
-          dragRef.current = null;
-          setIsPanDragging(false);
-          movedRef.current = true;
-        }}
-        onLostPointerCapture={() => { dragRef.current = null; setIsPanDragging(false); }}
-        onPointerLeave={() => { dragRef.current = null; setIsPanDragging(false); setHoveredSong(null); }}
+        onPointerUp={releasePointer}
+        onPointerCancel={event => { releasePointer(event); movedRef.current = true; }}
+        onLostPointerCapture={event => { if (event.target === event.currentTarget) releasePointer(event); }}
+        // Not the end of a drag: when the map takes a touch over from the canvas, WebKit reports the finger as having left.
+        onPointerLeave={() => setHoveredSong(null)}
         onContextMenu={event => event.preventDefault()}
         onClick={handleClick}
       >

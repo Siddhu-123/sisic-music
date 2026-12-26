@@ -18,7 +18,7 @@
   --edge: clamp(16px, 3.4vw, 56px);
   position: fixed; inset: 0; z-index: 60;
   display: flex; flex-direction: column;
-  /* A hold means something almost everywhere here, so nothing may be selected by it. The sleeve's back turns this on again. */
+  /* A hold means something almost everywhere here, so nothing may be selected by it. */
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   background: var(--room); color: var(--text);
   transition: background-color .6s ease;
@@ -88,9 +88,9 @@
 .sleeve[inert] .sleeve__sticker { animation: none; } /* the old cover on its way out */
 @keyframes sticker-on { from { transform: rotate(-16deg) scale(2.1); opacity: 0; } }
 /* A slip of paper with the song's name on it. No font is fetched for the hand: every system has one. */
-.sleeve__label { position: absolute; z-index: 2; left: 4.5cqw; top: 4.5cqw; max-width: 72cqw; padding: 2.2cqw 5cqw 2.4cqw 4.4cqw; transform: rotate(-1.6deg); border-radius: 1px 2px 2px 1px; background: linear-gradient(100deg, rgba(255, 255, 255, .5), transparent 30% 72%, rgba(120, 96, 40, .1)), #f3ecd8; box-shadow: 0 .3cqw .5cqw rgba(0, 0, 0, .28), 0 1.2cqw 2.6cqw rgba(0, 0, 0, .26); color: #1f2a55; font-family: "Bradley Hand", "Segoe Print", "Ink Free", casual, "Comic Sans MS", cursive; pointer-events: none; }
-.sleeve__label h2 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding-bottom: .1em; font-size: 7.8cqw; font-weight: 700; line-height: 1.08; letter-spacing: -.01em; overflow-wrap: anywhere; }
-.sleeve__label :is(a, span) { display: block; width: fit-content; max-width: 100%; overflow: hidden; color: inherit; font-size: 5.4cqw; font-weight: 600; line-height: 1.3; opacity: .86; text-overflow: ellipsis; white-space: nowrap; pointer-events: auto; }
+.sleeve__label { position: absolute; z-index: 2; left: 4cqw; top: 4cqw; max-width: 60cqw; padding: 1.5cqw 3.4cqw 1.7cqw 3cqw; transform: rotate(-1.6deg); border-radius: 1px 2px 2px 1px; background: linear-gradient(100deg, rgba(255, 255, 255, .5), transparent 30% 72%, rgba(120, 96, 40, .1)), #f3ecd8; box-shadow: 0 .3cqw .5cqw rgba(0, 0, 0, .28), 0 1.2cqw 2.6cqw rgba(0, 0, 0, .26); color: #1f2a55; font-family: "Bradley Hand", "Segoe Print", "Ink Free", casual, "Comic Sans MS", cursive; pointer-events: none; }
+.sleeve__label h2 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding-bottom: .1em; font-size: 5.4cqw; font-weight: 700; line-height: 1.08; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.sleeve__label :is(a, span) { display: block; width: fit-content; max-width: 100%; overflow: hidden; color: inherit; font-size: 4.1cqw; font-weight: 600; line-height: 1.3; opacity: .86; text-overflow: ellipsis; white-space: nowrap; pointer-events: auto; }
 .sleeve__tools { display: flex; flex: none; align-items: center; margin: -6px -10px 0 0; }
 .sleeve__tool { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; color: var(--muted); }
 .sleeve__tool:hover { background: var(--raised); color: var(--text); }
@@ -140,28 +140,36 @@
    so it is one printed thing at any size. Paper, ink and mark come from the cover. */
 .turnover { position: fixed; inset: 0; z-index: 40; display: grid; place-content: center; justify-items: center; gap: 18px; padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); outline: none; }
 .turnover__shade { position: absolute; inset: 0; background: color-mix(in srgb, var(--room) 55%, rgba(0, 0, 0, .96)); animation: putaway-fade .4s; transition: opacity .4s; cursor: default; }
-.is-leaving :is(.turnover__shade, .turnover__keys) { opacity: 0; }
-.turnover__card { position: relative; width: min(100vw, 100dvh - 140px, 900px); aspect-ratio: 1; container-type: inline-size; cursor: pointer; }
+.is-leaving :is(.turnover__shade, .turnover__hint, .turnover__keys) { opacity: 0; }
+.turnover__card { position: relative; width: min(100vw, 100dvh - 140px, 900px); aspect-ratio: 1; container-type: inline-size; cursor: pointer; touch-action: none; }
+.turnover__card.is-close { cursor: grabbing; }
 .turnover__front, .turnover__back { position: absolute; inset: 0; overflow: hidden; border-radius: 3px; box-shadow: 0 24px 60px rgba(0, 0, 0, .45); }
 .turnover__front { opacity: 0; pointer-events: none; container-type: inline-size; }
 .turnover__front img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .turnover__keys { position: relative; display: flex; gap: clamp(3px, 13vw - 38px, 24px); color: #f7f8f3; animation: putaway-fade .4s .3s backwards; transition: opacity .2s; }
+.turnover__hint { position: relative; margin: -10px 0 0; color: #f7f8f3; font-size: var(--fs-13); opacity: .7; animation: putaway-fade .4s .3s backwards; transition: opacity .2s; }
 .turnover__keys button { min-height: 44px; padding: 0 min(10px, 1.6vw); font-size: var(--fs-15); font-weight: 600; white-space: nowrap; }
 
-.turnover__back { display: grid; grid-template-rows: 81cqw minmax(0, 1fr); gap: 2.4cqw; padding: 3.2cqw 3.2cqw 3cqw 10.4cqw; background: var(--paper); color: var(--ink); }
+.turnover__back { background: var(--paper); color: var(--ink); }
+/* One size of type on every cover. It is laid out as large as it is ever looked at and shown smaller, so it is sharp up close
+   and no browser's smallest type size gets in the way. The place shown is set in SleeveBack.jsx. */
+.print { position: absolute; left: 0; top: 0; width: 225%; height: 225%; container-type: inline-size; transform: scale(.44444); transform-origin: 0 0; transition: transform .24s var(--ease); }
+.is-close .print { transition-duration: .1s; transition-timing-function: linear; }
+.print__sheet { position: absolute; inset: 0; display: grid; grid-template-rows: 83cqw minmax(0, 1fr); gap: 2.2cqw; padding: 3.2cqw 3.2cqw 3cqw 10.4cqw; font-size: 1.5cqw; line-height: 1.23; }
 /* The rubbed edges of the board. */
 .turnover__back::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 3px 1px rgba(255, 255, 255, .32), inset 0 0 12cqw rgba(0, 0, 0, .09); pointer-events: none; }
 .turnover__back p { margin: 0; }
-.print__spine { position: absolute; inset: 0 auto 0 0; z-index: 1; width: 7cqw; display: flex; align-items: center; gap: .7em; padding: 3.2cqw 0; overflow: hidden; background: var(--mark); color: var(--paper); font-size: calc(var(--size) * 1cqw); font-weight: 800; line-height: 1; letter-spacing: -.02em; white-space: nowrap; writing-mode: vertical-rl; }
-.print__spine small { min-height: 0; overflow: hidden; text-overflow: ellipsis; font-size: .62em; font-weight: 500; letter-spacing: 0; }
+.print__spine { position: absolute; inset: 0 auto 0 0; z-index: 1; width: 7cqw; display: flex; align-items: center; gap: .7em; padding: 3.2cqw 0; overflow: hidden; background: var(--mark); color: var(--paper); font-size: 2.75cqw; font-weight: 800; line-height: 1.06; letter-spacing: -.02em; writing-mode: vertical-rl; }
+.print__spine span { max-height: 60cqw; }
+.print__spine small { min-height: 0; overflow: hidden; text-overflow: ellipsis; font-size: 2.1cqw; font-weight: 500; letter-spacing: 0; white-space: nowrap; }
 .print__spine small:last-child:not(:nth-child(2)) { margin-top: auto; }
-.print__page { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 3.2cqw; min-height: 0; font-size: calc(var(--type, 2.4) * 1cqw); line-height: 1.24; }
+.print__page { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 3.2cqw; min-height: 0; }
 .print__column { position: relative; min-width: 0; hyphens: auto; overflow-wrap: break-word; }
 .print__column [hidden] { display: none; }
 .is-roomy .print__column > span:not([hidden]) { display: block; padding-top: .18em; }
 .print__page:not(.is-roomy) .print__column > span { margin-right: .3em; }
-.print__outline { width: 100%; height: 81cqw; }
-.print__head { display: block; padding-top: .5em; color: var(--mark); font-size: 1.12em; font-weight: 800; letter-spacing: -.01em; }
+.print__outline { width: 100%; height: 83cqw; }
+.print__head { display: block; padding-top: .5em; color: var(--mark); font-weight: 800; }
 .print__head:empty { padding-top: .55em; }
 .print__outline + .print__head { padding-top: 0; }
 .print__column span b { font-weight: 750; }
@@ -184,12 +192,12 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
 .is-dark .print__picture img { mix-blend-mode: screen; }
 .print__picture::after { content: ""; position: absolute; inset: 0; background: var(--ink); mix-blend-mode: screen; }
 .is-dark .print__picture::after { mix-blend-mode: multiply; }
-.print__foot { position: relative; display: flex; align-items: flex-end; justify-content: space-between; gap: 3cqw; font-size: 2.05cqw; line-height: 1.25; }
+.print__foot { position: relative; display: flex; align-items: flex-end; justify-content: space-between; gap: 3cqw; }
 .print__foot > div { flex: 1; min-width: 0; }
 .print__foot p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-.print__foot .print__stamp { flex: none; display: grid; padding: .7cqw 1.4cqw; border: .32cqw solid var(--mark); border-radius: .8cqw; color: var(--mark); font-size: 1.95cqw; line-height: 1.2; text-align: center; rotate: -4deg; }
+.print__foot .print__stamp { flex: none; display: grid; padding: .7cqw 1.4cqw; border: .32cqw solid var(--mark); border-radius: .8cqw; color: var(--mark); font-size: 1.75cqw; line-height: 1.2; text-align: center; rotate: -4deg; }
 .print__stamp strong { font-size: 1.25em; font-weight: 800; }
-.print__barcode { flex: none; width: 18cqw; fill: var(--ink); font: 600 9px/1 var(--font-sans); }
+.print__barcode { flex: none; width: 14.4cqw; fill: var(--ink); font: 600 9px/1 var(--font-sans); }
 .is-dark .print__barcode { padding: 1cqw .8cqw .5cqw; background: var(--ink); fill: var(--paper); }
 
 /* --- Up next ------------------------------------------------------------------------------ */
@@ -432,10 +440,10 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
 /* Little of the cover shows here, so its slip has one line. */
 @media (max-width: 960px) and (max-height: 760px) {
   .deck-panel__lines .sung-lines { font-size: 1rem; }
-  .sleeve__label { top: 1.4cqw; display: flex; align-items: baseline; gap: 2.5cqw; padding-block: 1.4cqw; }
-  .sleeve__label h2 { flex: none; max-width: 100%; -webkit-line-clamp: 1; font-size: 6.6cqw; }
+  .sleeve__label { top: 1.4cqw; display: flex; align-items: baseline; gap: 2.2cqw; padding-block: 1.1cqw; }
+  .sleeve__label h2 { flex: none; max-width: 100%; -webkit-line-clamp: 1; font-size: 5.4cqw; }
   .sleeve__cover:not(:has(.sleeve__sticker)) + .sleeve__label { max-width: 91cqw; }
-  .sleeve__label :is(a, span) { min-width: 0; font-size: 5cqw; }
+  .sleeve__label :is(a, span) { min-width: 0; font-size: 4.3cqw; }
 }
 
 /* --- Playback settings ------------------------------------------------------------- */

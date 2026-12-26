@@ -223,12 +223,8 @@ export function setActiveOfflineSong(song) {
   }
 }
 
-export function getActiveOfflineDriveFileId() {
-  return activePlaybackDriveFileId;
-}
-
 export function formatOfflineBytes(bytes) {
-  const num = Number(bytes);
+  const num = bytes == null ? NaN : Number(bytes);
   if (!Number.isFinite(num) || num < 0) return '—';
   if (num === 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];

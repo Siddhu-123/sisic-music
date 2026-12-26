@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { contrast, discSpot, grooveRing, PAGE, printInks, spineType, wrapAround } from './sleevePrint.js';
+import { contrast, discSpot, grooveRing, PAGE, printInks, wrapAround } from './sleevePrint.js';
 
 const SIDE = 24;
 const cover = paint => Uint8ClampedArray.from({ length: SIDE * SIDE * 4 }, (_, i) => (i % 4 === 3 ? 255 : paint((i >> 2) % SIDE, Math.floor((i >> 2) / SIDE))[i % 4]));
@@ -21,14 +21,6 @@ test('small print can be read on every cover', () => {
     assert.ok(contrast(rgb(paper), rgb(ink)) >= 6.8, `${ink} on ${paper}`);
     assert.ok(contrast(rgb(paper), rgb(mark)) >= 2.9, `${mark} on ${paper}`);
   }
-});
-
-test('the spine holds every title, a long one in smaller type', () => {
-  assert.equal(spineType('Closer', 'The Chainsmokers'), 4.5);
-  const long = spineType('Tujhe Kitna Chahne Lage (From "Kabir Singh")', 'Arijit Singh   Kabir Singh');
-  assert.ok(long < 4.5 && long > 1.9);
-  assert.equal(spineType('Word '.repeat(80)), 1.9);
-  assert.ok(spineType('') > 0);
 });
 
 test('the record keeps its place for a song and never cuts both columns in two', () => {

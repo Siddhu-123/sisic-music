@@ -42,15 +42,10 @@ export function printInks(pixels) {
   return { paper: css(paper), ink: css(ink), mark: css(mark), dark };
 }
 
-// How wide a word is in the heavy type, in letter heights.
-const wide = word => [...word].reduce((sum, letter) => sum + (letter > '\u2e80' ? 1.02 : letter > '\u0900' ? 0.86 : /[MW@]/.test(letter) ? 0.9 : /[A-Z0-9]/.test(letter) ? 0.7 : /[iljtfr.,'’!|()]/.test(letter) ? 0.36 : /[mw]/.test(letter) ? 0.88 : 0.59), 0);
-/** The type of the title on the spine, in hundredths of the cover's width: as large as fits in `room`, `rest` being set at 0.62 of it. */
-export const spineType = (title, rest = '', room = 91) => Math.max(1.9, Math.min(4.5, room / (wide(String(title)) + (wide(String(rest)) * 0.62) + 2)));
-
 // The part of the back that is set in small print, in hundredths of the cover's width, and where the record can lie on it.
-export const PAGE = { wide: 86.4, tall: 81, column: 41.6, gap: 3.2 };
+export const PAGE = { wide: 86.4, tall: 83, column: 41.6, gap: 3.2 };
 const SPOTS = [
-  () => [PAGE.wide / 2, PAGE.tall / 2, 44], // no larger there, or it cuts both columns in two
+  () => [PAGE.wide / 2, PAGE.tall / 2, 48.8], // no larger there, or it cuts both columns in two
   d => [PAGE.wide - (d * 0.27), d * 0.37],
   d => [d * 0.1, PAGE.tall - (d * 0.5)],
   d => [PAGE.wide - (d * 0.1), PAGE.tall - (d * 0.52)],

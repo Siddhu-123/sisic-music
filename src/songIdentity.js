@@ -37,7 +37,11 @@ const TRACK_VARIANT_WORDS = new Set([
 ]);
 
 export function normalizeText(value = '') {
-  return String(value || '')
+  const text = String(value || '');
+  // Most names are plain English letters: same result without the Unicode steps, several times faster.
+  // eslint-disable-next-line no-control-regex
+  if (!/[^\x00-\x7f]/.test(text)) return text.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+  return text
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()

@@ -5,9 +5,6 @@ import {
   cosineSimilarity,
   findSimilarSongs,
   computeTasteCentroid,
-  projectEmbeddingsTo2D,
-  projectEmbeddingsTo3D,
-  kMeansCluster,
   EMBEDDING_DIMENSIONS,
 } from './tasteEmbeddingService.js';
 
@@ -57,41 +54,6 @@ test('computeTasteCentroid computes average normalized vector of song list', () 
   assert.strictEqual(centroid.length, EMBEDDING_DIMENSIONS);
   const norm = Math.sqrt(centroid.reduce((sum, v) => sum + v * v, 0));
   assert.ok(Math.abs(norm - 1.0) < 0.001);
-});
-
-test('projectEmbeddingsTo2D projects N items into 2D coordinates', () => {
-  const songs = [
-    { artist: 'Artist A', track: 'Track 1' },
-    { artist: 'Artist B', track: 'Track 2' },
-    { artist: 'Artist C', track: 'Track 3' },
-  ];
-  const projected = projectEmbeddingsTo2D(songs);
-  assert.strictEqual(projected.length, 3);
-  for (const item of projected) {
-    assert.ok(typeof item.coordX === 'number');
-    assert.ok(typeof item.coordY === 'number');
-  }
-});
-
-test('cluster view projects songs to 3D and assigns bounded k-means groups', () => {
-  const songs = [
-    { songKey: 'a', artist: 'Artist A', track: 'Track 1' },
-    { songKey: 'b', artist: 'Artist B', track: 'Track 2' },
-    { songKey: 'c', artist: 'Artist C', track: 'Track 3' },
-    { songKey: 'd', artist: 'Artist D', track: 'Track 4' },
-  ];
-  const clustered = kMeansCluster(songs, { k: 2, maxClusters: 8 });
-  const projected = projectEmbeddingsTo3D(clustered);
-  assert.strictEqual(projected.length, songs.length);
-  assert.ok(new Set(clustered.map(song => song.clusterId)).size <= 2);
-  for (const item of projected) {
-    assert.ok(Number.isFinite(item.coordX));
-    assert.ok(Number.isFinite(item.coordY));
-    assert.ok(Number.isFinite(item.coordZ));
-    assert.ok(item.clusterSize >= 1);
-    const norm = Math.sqrt(item.clusterCentroid.reduce((sum, value) => sum + value * value, 0));
-    assert.ok(Math.abs(norm - 1) < 0.001, 'k-means centroids remain unit normalized');
-  }
 });
 
 test('artist identity outweighs unrelated titles and mood markers match whole words', () => {

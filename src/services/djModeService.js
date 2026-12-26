@@ -190,11 +190,6 @@ function energyAt(song, position) {
   return numberOrNull(song?.energy);
 }
 
-export function transitionCacheKey(source, candidate, positionSeconds) {
-  const fingerprint = [source?.bpm, source?.musicalKey, source?.keyConfidence, energyAt(source, positionSeconds), source?.loudnessLufs, source?.djMetadataVersion, candidate?.bpm, candidate?.musicalKey, candidate?.keyConfidence, energyAt(candidate, 0), candidate?.loudnessLufs, candidate?.djMetadataVersion, source?.djRhythm?.bpm, source?.djRhythm?.outroBpm, source?.djRhythm?.gridCoverage, candidate?.djRhythm?.bpm, candidate?.djRhythm?.startBpm, candidate?.djRhythm?.gridCoverage].map(value => value ?? '').join('|');
-  return `${keyOf(source)}::${keyOf(candidate)}::${fingerprint}`;
-}
-
 // Tempo of each track at the moment of the mix. With a beat grid the local tempo at the outro and
 // start is used (a track can drift), otherwise the single whole-track bpm from the v1 analysis.
 function tempoPair(source, candidate, positionSeconds) {
@@ -240,7 +235,7 @@ export function scoreDjTransition(source = {}, candidate = {}, positionSeconds, 
   const score = weighted.length ? weighted.reduce((sum, [, value, weight]) => sum + value * weight, 0) / weighted.reduce((sum, [, , weight]) => sum + weight, 0) : 0;
   const acceptable = tempoAcceptable && (!key.available || key.compatible);
   return {
-    cacheKey: transitionCacheKey(source, candidate, positionSeconds), sourceSongKey: keyOf(source), candidateSongKey: keyOf(candidate),
+    sourceSongKey: keyOf(source), candidateSongKey: keyOf(candidate),
     score, acceptable, available, tempoDelta, tempoScore, keyScore: key.available ? key.score : null, harmonicCompatible: key.available ? key.compatible : null,
     energyScore, loudnessScore, similarityScore,
     beatSync: Boolean(match?.matchable), tempoRatio: match?.matchable ? match.ratio : 1, tempoOctave: match?.octave ?? 0, keyShiftSemitones: shift,
@@ -291,7 +286,7 @@ function startSkipProbability(observations, songKey) {
   return Math.min(track.samples < 4 ? 0.49 : 1, (track.skips + prior) / (track.samples + 1));
 }
 
-export function rankDjCandidates({ source, songs = [], similarityFor = styleSimilarity, playbackEvents = [], likedSongKeys = [], transitionScores = new Map(), positionSeconds, now = Date.now(), listeningMemory, currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent), rankerWeights, observations = buildSkipObservations(playbackEvents), songByKey = new Map(songs.map(song => [keyOf(song), song])), sessionSteer = buildDjSessionSteer(playbackEvents, songByKey) } = {}) {
+export function rankDjCandidates({ source, songs = [], similarityFor = styleSimilarity, playbackEvents = [], likedSongKeys = [], positionSeconds, now = Date.now(), listeningMemory, currentContext = getPlaybackContext(now, typeof navigator === 'undefined' ? '' : navigator.userAgent), rankerWeights, observations = buildSkipObservations(playbackEvents), songByKey = new Map(songs.map(song => [keyOf(song), song])), sessionSteer = buildDjSessionSteer(playbackEvents, songByKey) } = {}) {
   const sourceKey = keyOf(source);
   const profile = buildContextualTasteProfile(songs, playbackEvents, { now, currentContext, likedSongKeys });
   const memory = listeningMemory || buildListeningMemory(playbackEvents, { now });
@@ -310,7 +305,7 @@ export function rankDjCandidates({ source, songs = [], similarityFor = styleSimi
     sessionSteer,
   });
   return contextual.map((song, index) => {
-    const transition = transitionScores.get(transitionCacheKey(source, song, positionSeconds)) || scoreDjTransition(source, song, positionSeconds, { similarity: similarityFor(source, song) });
+    const transition = scoreDjTransition(source, song, positionSeconds, { similarity: similarityFor(source, song) });
     const skipRisk = startSkipProbability(observations, keyOf(song));
     const rawScore = song.tasteScore ?? song.recommendationScore ?? 0;
     // Match Up Next's 25% session-steer rerank in the same metadata space.

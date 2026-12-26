@@ -1,11 +1,6 @@
 import { AudioGraphManager } from './audioGraph.js';
 import { isIOSDevice } from './iosAudio.js';
 
-export const VINYL_PITCH_LIMITS = {
-  narrow: 0.08,
-  wide: 0.16,
-};
-
 const NATIVE_MIN_PLAYBACK_RATE = 0.0625;
 const MOTOR_RATE_RAMP_MS = 240;
 const SPIN_UP_MS = 700;

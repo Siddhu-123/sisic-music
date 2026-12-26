@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { cacheDjTransitionScores, getDjTransitionScores } from '../db.js';
 import { getSongKey } from '../songIdentity.js';
 import { commentaryFor } from '../services/djCommentary.js';
 import { explainPick } from '../services/contextualRecommendationService.js';
@@ -71,16 +70,13 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         const cacheInputs = [p.currentSongKey, skipPredicted, state.songs, state.playbackEvents, state.likedSongKeys, state.rankerWeights, p.djHistory, JSON.stringify([...recentKeys])];
         let cachedRanking = rankingCache.current;
         if (!cachedRanking || !cacheInputs.every((value, index) => Object.is(value, cachedRanking.inputs[index]))) {
-          // IndexedDB is an optional optimization; unavailable storage must not stop DJ mode.
-          const cached = await getDjTransitionScores(p.currentSongKey).catch(() => []);
-          if (cancelled) return;
           const transitionAtSeconds = chooseDjTransitionTime(effectivePrediction, p.duration, fadeSeconds, p.djHistory);
           const rankPosition = Number.isFinite(transitionAtSeconds) ? transitionAtSeconds : positionSeconds;
           const listeningMemory = buildListeningMemory(state.playbackEvents, { now: memoryNow });
           const sessionSteer = buildDjSessionSteer(state.playbackEvents, state.songByKey);
           const ranked = rankDjCandidates({ source, songs: state.songs, songByKey: state.songByKey, observations: state.observations,
             sessionSteer, playbackEvents: state.playbackEvents, positionSeconds: rankPosition,
-            likedSongKeys: state.likedSongKeys, history: p.djHistory, transitionScores: new Map(cached.map(score => [score.cacheKey, score])),
+            likedSongKeys: state.likedSongKeys, history: p.djHistory,
             rankerWeights: state.rankerWeights, listeningMemory, now: memoryNow });
           cachedRanking = { inputs: cacheInputs, ranked, rankPosition, sessionSteer, listeningMemory, risks: new Map(ranked.map(item => [item.song.songKey || getSongKey(item.song), item.skipRisk])) };
           rankingCache.current = cachedRanking;
@@ -251,7 +247,6 @@ export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, 
         p.planDjTransition({ ...plan, sourceSongKey: p.currentSongKey, candidate, probability: prediction.probability,
           ...(candidate._pickedBy ? { pickedBy: candidate._pickedBy } : {}),
           fallback: isFallback, sourceRhythm: source.djRhythm, candidateRhythm: candidate.djRhythm, commentaryText });
-        cacheDjTransitionScores(ranked.map(item => item.transition)).catch(() => {});
       } catch (error) {
         console.warn('Adaptive DJ ranking failed:', error);
       } finally { busy = false; }

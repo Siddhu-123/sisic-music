@@ -6,25 +6,25 @@ import { barcode } from '../services/barcode.js';
 import { useBestPartStart } from '../services/bestPart.js';
 import { readGroovePicture } from '../services/groovePictures.js';
 import { linerNotes } from '../services/linerNotes.js';
-import { discSpot, grooveRing, PAGE, spineType, wrapAround } from '../services/sleevePrint.js';
+import { discSpot, grooveRing, PAGE, wrapAround } from '../services/sleevePrint.js';
 import { formatDate, formatLength } from '../services/songFacts.js';
 import { displayTrackTitle } from '../services/titleClean.js';
 
-const LARGE = { disc: 62, type: 3.5 }, SMALL = { disc: 35, type: 1.7 }; // hundredths of the cover's width
-const STEPS = 24, ROOMY = 19; // from large to small; down to ROOMY a fact gets a line of its own
+const RECORD = { least: 20, lined: 40, most: 74 }; // hundredths of the cover's width; down to `lined` a fact gets a line of its own
+const SPINE = 60; // letters of a title that find room on the spine, in two lines
 const SPARE = 24; // notes tried in the space that is left
-const LEAST_TYPE = 8.6; // px: smaller print than this cannot be read on a phone
 const RIGHT = PAGE.column + PAGE.gap;
 
 const hide = (note, hidden) => { if (note.hidden !== hidden) note.hidden = hidden; };
 /**
- * Sets the small print: with much to say the record on the page gets smaller, then the type; what still does not fit is left
- * out from the least needed up. The text runs down the left column and on into the right one, around the record.
+ * Sets the small print, in the one size it has on every cover: the more there is to say, the smaller the record on the page.
+ * The text runs down the left column and on into the right one, around the record. Should even the smallest record leave too
+ * little room, the least needed notes are left out.
  */
 function typeset(page, key) {
   const [disc, ...columns] = page.children, unit = page.clientWidth / PAGE.wide;
   if (!unit) return;
-  const smallest = Math.max(SMALL.type, LEAST_TYPE / unit), room = PAGE.tall * unit;
+  const room = PAGE.tall * unit;
   const [left, right] = columns.map(column => [...column.children].slice(1)); // after the outline it runs around
   const heads = left.map(note => 'head' in note.dataset);
   const needed = left.map((note, index) => index).filter(index => !heads[index]).sort((a, b) => left[a].dataset.rank - left[b].dataset.rank || a - b);
@@ -57,10 +57,9 @@ function typeset(page, key) {
     show(most(low, Math.max(low, high), holds));
     return fits(right, limit);
   };
-  /** `step` 0 is the largest record and type, STEPS the smallest. */
-  const set = step => {
-    const much = step / STEPS, { x, y, d } = discSpot(key, LARGE.disc + ((SMALL.disc - LARGE.disc) * Math.min(1, much * 1.35)));
-    page.style.setProperty('--type', (LARGE.type + ((smallest - LARGE.type) * much)).toFixed(3));
+  /** Lays the record down, as large as `size` where it may be; true when all the print finds room. */
+  const set = size => {
+    const { x, y, d } = discSpot(key, size);
     disc.style.cssText = `--tilt: ${x < d * 0.4 ? 42 : x > PAGE.wide - (d * 0.4) ? -42 : 0}deg; width: ${d}cqw; left: ${x - (d / 2)}cqw; top: ${y - (d / 2)}cqw`;
     columns.forEach((column, index) => {
       const wrap = wrapAround({ x, y, d }, index ? RIGHT : 0);
@@ -68,19 +67,13 @@ function typeset(page, key) {
     });
     return fill(room);
   };
-  /** The largest setting down to `to` that holds everything; false when none does. */
-  const largest = to => {
-    if (!set(to)) return false;
-    const step = to - most(0, to, larger => set(to - larger));
-    set(step);
-    return true;
-  };
+  const largest = from => set(most(from, RECORD.most, set));
   keep(needed);
   // One fact to a line while there is room for that, all of it run together when there is not.
   page.classList.add('is-roomy');
-  if (!largest(ROOMY)) {
+  if (!largest(RECORD.lined)) {
     page.classList.remove('is-roomy');
-    if (!largest(STEPS)) {
+    if (!largest(RECORD.least)) {
       const holds = notes => { keep(notes); return fill(room); };
       const count = most(1, needed.length, tried => holds(needed.slice(0, tried)));
       let kept = needed.slice(0, count);
@@ -135,18 +128,22 @@ export function BackCover({ song }) {
 
   return (
     <div className={`turnover__back${print.dark ? ' is-dark' : ''}`} style={{ '--paper': print.paper, '--ink': print.ink, '--mark': print.mark }}>
-      <h2 id="sleeve-back-title" className="print__spine" style={{ '--size': spineType(title, from.join('   ')) }}>
-        <span>{title}</span>{from.map(text => <small key={text}>{text}</small>)}
-      </h2>
-      <div ref={pageRef} className="print__page">
-        <Disc key={song.driveFileId} song={song} seconds={seconds} />
-        {[0, 1].map(column => <div key={`${column}:${said.length}`} className="print__column"><div className="print__outline" /><Notes groups={groups} /></div>)}
+      <div className="print">
+        <div className="print__sheet">
+          <h2 id="sleeve-back-title" className="print__spine">
+            <span>{title.length > SPINE ? `${title.slice(0, SPINE).trim()}…` : title}</span>{from.map(text => <small key={text}>{text}</small>)}
+          </h2>
+          <div ref={pageRef} className="print__page">
+            <Disc key={song.driveFileId} song={song} seconds={seconds} />
+            {[0, 1].map(column => <div key={`${column}:${said.length}`} className="print__column"><div className="print__outline" /><Notes groups={groups} /></div>)}
+          </div>
+          <footer className="print__foot">
+            <div>{[album?.copyright || [album?.label, year].filter(Boolean).join(' '), track?.isrc && `ISRC ${track.isrc}`].filter(Boolean).map(line => <p key={line}>{line}</p>)}</div>
+            <Stamp song={song} />
+            {code && <Barcode {...code} />}
+          </footer>
+        </div>
       </div>
-      <footer className="print__foot">
-        <div>{[album?.copyright || [album?.label, year].filter(Boolean).join(' '), track?.isrc && `ISRC ${track.isrc}`].filter(Boolean).map(line => <p key={line}>{line}</p>)}</div>
-        <Stamp song={song} />
-        {code && <Barcode {...code} />}
-      </footer>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { ArrowRight, Pause, Play, Search, MessageCircle } from 'lucide-react';
 import { buildTasteDeck, songCosine } from '../services/tasteDeck.js';
 import { computeTasteDeckAsync } from '../services/recsWorkerClient.js';
+import { homeTaste, keepHomeTaste, readHomeTaste } from '../services/homeTaste.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useCoverColour } from '../hooks/useCoverColour.js';
@@ -143,32 +144,33 @@ function SpotlightCard({ song, label, isPlaying, onPlay, onOpen }) {
   );
 }
 
-// Kept across visits to Home, so coming back shows the last answer at once.
-let lastDeck = null; // { inputs, deck }
 const sameInputs = (a, b) => Boolean(a) && a.every((value, index) => Object.is(value, b[index]));
 
-// The first answer is worked out in place, so Home never opens empty. After that the worker does it
-// and the page keeps showing the previous one until the new one is ready.
+// The worker does it, one at a time and only for the newest inputs. Until it answers, Home shows the previous answer:
+// from this visit, or the one kept on the device.
+let turn = Promise.resolve();
 function useTasteDeck(songs, playbackEvents, gemmaVectors, likedSongKeys) {
-  const [answer, setAnswer] = useState(() => lastDeck);
-  const hasAnswer = Boolean(answer?.inputs[0].length) || !songs.length;
-  const first = useMemo(() => (hasAnswer ? null : buildTasteDeck({ songs, playbackEvents, gemmaVectors, likedSongKeys })),
-    [hasAnswer, songs, playbackEvents, gemmaVectors, likedSongKeys]);
+  const [answer, setAnswer] = useState(() => homeTaste.last);
+  const kept = useMemo(() => (answer || !songs.length ? null : readHomeTaste(songs)), [answer, songs]);
+  const shown = answer?.deck || kept;
+  // The sound vectors load a moment after the songs; an answer without them would only flash past.
+  const waitForSound = Boolean(shown?.usesAudio && !gemmaVectors?.size);
   useEffect(() => {
     const current = [songs, playbackEvents, gemmaVectors, likedSongKeys];
-    if (!songs.length) lastDeck = null; // signed out: never show the last person's songs
-    if (!songs.length || sameInputs(lastDeck?.inputs, current)) return undefined;
+    if (!songs.length) homeTaste.last = null; // signed out: never show the last person's songs
+    if (!songs.length || sameInputs(homeTaste.last?.inputs, current)) return undefined;
     let active = true;
-    const keep = deck => {
-      if (!active) return;
-      lastDeck = { inputs: current, deck };
-      setAnswer(lastDeck);
-    };
-    if (first) keep(first);
-    else computeTasteDeckAsync({ songs, playbackEvents, gemmaVectors, likedSongKeys }).then(keep);
-    return () => { active = false; };
-  }, [first, songs, playbackEvents, gemmaVectors, likedSongKeys]);
-  return (songs.length && (first || answer?.deck)) || EMPTY_DECK;
+    const timer = setTimeout(() => {
+      turn = turn.then(() => (active ? computeTasteDeckAsync({ songs, playbackEvents, gemmaVectors, likedSongKeys }) : null)).then(deck => {
+        if (!deck || !active) return;
+        homeTaste.last = { inputs: current, deck };
+        setAnswer(homeTaste.last);
+        keepHomeTaste(deck);
+      }).catch(error => console.warn('Your taste could not be worked out:', error));
+    }, waitForSound ? 5000 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [songs, playbackEvents, gemmaVectors, likedSongKeys, waitForSound]);
+  return (songs.length && shown) || EMPTY_DECK;
 }
 
 // It waits a few seconds after the last play is logged, so it never runs at the moment one song hands over to the next.
@@ -251,7 +253,7 @@ export function TasteDeckHud({
                 </ul>
               </>
             ) : (
-              <p className="taste-card__empty">{hasSignal ? 'Play a few more songs to see your sides.' : 'Play or like a few songs and the sounds you return to show up here.'}</p>
+              (telemetry !== EMPTY_DECK || !songs.length) && <p className="taste-card__empty">{hasSignal ? 'Play a few more songs to see your sides.' : 'Play or like a few songs and the sounds you return to show up here.'}</p>
             )}
             {trajectory && (
               <figure className="taste-card__trend">

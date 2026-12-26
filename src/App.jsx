@@ -119,8 +119,11 @@ import {
   isOffline,
   setActiveOfflineSong,
   subscribeOffline,
+  formatOfflineBytes,
 } from './services/offlineService.js';
 import { broadcastTabMessage, subscribeStorageKey, subscribeTabMessages } from './services/tabSync.js';
+import { useSteadySongs } from './hooks/useSteadySongs.js';
+import { useScrollPlace } from './hooks/useScrollPlace.js';
 import { useHashRoute, metadataPath } from './hooks/useHashRoute.js';
 import { ConfirmDialog } from './components/ConfirmDialog.jsx';
 import './theme.css';
@@ -250,20 +253,6 @@ function isSyncRetryReady(operation) {
 
 function syncRetryDelayMs(attempts) {
   return Math.min(5 * 60 * 1000, 30 * 1000 * (2 ** Math.max(0, attempts - 1)));
-}
-
-function formatBytes(bytes) {
-  const num = parseFiniteNumber(bytes);
-  if (num === null) return '—';
-  if (num <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let value = num;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex++;
-  }
-  return `${value >= 10 || unitIndex < 2 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`;
 }
 
 function timestampValue(value) {
@@ -502,6 +491,7 @@ function App() {
   const view = route.view;
   const selectedPlaylistKey = route.playlistKey;
   const searchQuery = route.params.get('q') || '';
+  const mainScroll = useScrollPlace(route.path, searchQuery);
   const setSearchQuery = useCallback(value => updateParams({ q: value }), [updateParams]);
   const [playlistFilterQuery, setPlaylistFilterQuery] = useState('');
   const [duplicatesFilterQuery, setDuplicatesFilterQuery] = useState('');
@@ -612,7 +602,6 @@ function App() {
   const [gemmaServiceStatus, setGemmaServiceStatus] = useState(null);
   const [gemmaConfigRevision, setGemmaConfigRevision] = useState(0);
   const [reviewBusy, setReviewBusy] = useState(false);
-  const [showPlaylistsDrawer, setShowPlaylistsDrawer] = useState(false);
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
   const [syncRetryTick, setSyncRetryTick] = useState(0);
   const [hasPendingJobs, setHasPendingJobs] = useState(false);
@@ -642,37 +631,8 @@ function App() {
   const fileInputRef = useRef(null);
   const gemmaFileInputRef = useRef(null);
   const autoGemmaSyncFailureToastRef = useRef(false);
-  const playlistsDrawerRef = useRef(null);
-  const mobileMoreTriggerRef = useRef(null);
   const storageDialogRef = useDialogFocus(showStoragePanel, () => setShowStoragePanel(false));
   const playlistDialogRef = useDialogFocus(Boolean(playlistPicker), () => setPlaylistPicker(null), { canClose: !playlistPicker?.busy });
-
-  useEffect(() => {
-    if (!showPlaylistsDrawer) return undefined;
-    const previousFocus = document.activeElement === document.body ? mobileMoreTriggerRef.current : document.activeElement;
-    playlistsDrawerRef.current?.querySelector('[data-drawer-autofocus]')?.focus();
-    const handleEscape = event => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.target?.closest?.('[aria-modal="true"]')) {
-        setShowPlaylistsDrawer(false);
-      }
-    };
-    const handlePointerDownOutside = event => {
-      if (!playlistsDrawerRef.current?.contains(event.target)
-        && !event.target?.closest?.('[data-playlists-drawer-trigger]')) {
-        setShowPlaylistsDrawer(false);
-      }
-    };
-    document.addEventListener('keydown', handleEscape);
-    document.addEventListener('pointerdown', handlePointerDownOutside);
-    const handleRouteChange = () => setShowPlaylistsDrawer(false);
-    window.addEventListener('hashchange', handleRouteChange);
-    return () => {
-      document.removeEventListener('keydown', handleEscape);
-      window.removeEventListener('hashchange', handleRouteChange);
-      document.removeEventListener('pointerdown', handlePointerDownOutside);
-      if (document.activeElement === document.body && previousFocus?.isConnected) previousFocus.focus();
-    };
-  }, [showPlaylistsDrawer]);
 
   const closeMobileMore = () => setIsMobileMoreOpen(false);
 
@@ -955,6 +915,9 @@ function App() {
     }
     return map;
   }, [safeLibraryData.downloadJobs]);
+  // Changes only when another download is done, not with every progress step.
+  const finishedJobKeys = useMemo(() => [...jobBySongKey.values()].filter(job => job.status === 'done').map(job => `${job.songKey} ${job.uploadedFileId}`).join('\n'), [jobBySongKey]);
+  const finishedJobs = useMemo(() => new Map([...jobBySongKey].filter(([, job]) => job.status === 'done')), [finishedJobKeys]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const allSongsByKey = useMemo(() => {
     const byKey = new Map(allSongs.map(song => [song.songKey, mergeJob(song, jobBySongKey)]));
@@ -980,11 +943,11 @@ function App() {
 
   const metadataSongs = useMemo(() => withStyles(safeLibraryData.metadataSongs, styles) || allSongs, [allSongs, safeLibraryData.metadataSongs, styles]);
 
-  const exploreLibrarySongs = useMemo(() => {
+  const exploreLibrarySongs = useSteadySongs(useMemo(() => {
     return [...allSongsByKey.values()]
       .filter(song => song?.songKey)
       .filter(song => !deletedSongKeySet.has(song.songKey) && !duplicateSongKeySet.has(song.songKey) && !song.isDeleted && !song.isDuplicate);
-  }, [allSongsByKey, deletedSongKeySet, duplicateSongKeySet]);
+  }, [allSongsByKey, deletedSongKeySet, duplicateSongKeySet]));
   const exploreLibrarySongsRef = useRef(exploreLibrarySongs);
   exploreLibrarySongsRef.current = exploreLibrarySongs;
 
@@ -1003,7 +966,7 @@ function App() {
     return new Set(effectiveDriveSongs.filter(song => song.driveFileId).map(song => song.songKey).filter(Boolean));
   }, [effectiveDriveSongs]);
 
-  const driveReadySongs = useMemo(() => (
+  const driveReadySongs = useSteadySongs(useMemo(() => (
     dedupeReadySongs(effectiveDriveSongs, {
       allSongsByKey,
       jobBySongKey,
@@ -1013,7 +976,7 @@ function App() {
       normalizeSong: asSongRecord,
       collator: TRACK_COLLATOR,
     })
-  ), [allSongsByKey, deletedSongKeySet, duplicateSongKeySet, effectiveDriveSongs, jobBySongKey]);
+  ), [allSongsByKey, deletedSongKeySet, duplicateSongKeySet, effectiveDriveSongs, jobBySongKey]));
 
   const readySongKeySet = useMemo(() => (
     new Set(driveReadySongs.map(song => song.songKey).filter(Boolean))
@@ -1021,12 +984,12 @@ function App() {
 
   const availableSongs = driveReadySongs;
 
-  const duplicateSongs = useMemo(() => {
+  const duplicateSongs = useSteadySongs(useMemo(() => {
     return dedupeDuplicateSongs(driveDuplicateSongs, { deletedSongKeys: deletedSongKeySet })
       .map(entry => mergeJob(allSongsByKey.get(entry.songKey) || asSongRecord(entry), jobBySongKey))
       .map(song => ({ ...song, isDuplicate: true }))
       .sort((a, b) => TRACK_COLLATOR.compare(a.track || '', b.track || ''));
-  }, [allSongsByKey, deletedSongKeySet, driveDuplicateSongs, jobBySongKey]);
+  }, [allSongsByKey, deletedSongKeySet, driveDuplicateSongs, jobBySongKey]));
 
   const removableDuplicateSongs = useMemo(() => (
     duplicateSongs.filter(song => song.driveFileId)
@@ -1055,13 +1018,13 @@ function App() {
 
   const playlistVisibleSongs = useMemo(() => (
     buildPlaylistVisibleSongs({
-      songsByKey: allSongsByKey,
+      songs: exploreLibrarySongs,
       playlists: rawVisiblePlaylists,
       deletedSongKeys: deletedSongKeySet,
       duplicateSongKeys: duplicateSongKeySet,
       collator: TRACK_COLLATOR,
     })
-  ), [allSongsByKey, deletedSongKeySet, duplicateSongKeySet, rawVisiblePlaylists]);
+  ), [deletedSongKeySet, duplicateSongKeySet, exploreLibrarySongs, rawVisiblePlaylists]);
 
   const visiblePlaylists = useMemo(() => (
     rawVisiblePlaylists.map(playlist => ({
@@ -1218,7 +1181,7 @@ function App() {
     for (const song of metadataSongs) {
       if (!song?.songKey) continue;
       if (deletedSongKeySet.has(song.songKey) || duplicateSongKeySet.has(song.songKey)) continue;
-      byKey.set(song.songKey, mergeJob(song, jobBySongKey));
+      byKey.set(song.songKey, mergeJob(song, finishedJobs));
     }
     for (const indexedSong of driveIndexSongs) {
       const normalized = asSongRecord(indexedSong);
@@ -1228,15 +1191,15 @@ function App() {
         ...normalized,
         ...local,
         driveFileId: indexedSong.driveFileId || local?.driveFileId || null,
-      }, jobBySongKey));
+      }, finishedJobs));
     }
     if (!catalogue.length && !driveIndexSongs.length) return [...byKey.values()];
     for (const catalogueSong of catalogue) {
       if (deletedSongKeySet.has(catalogueSong.songKey) || duplicateSongKeySet.has(catalogueSong.songKey)) continue;
-      if (!byKey.has(catalogueSong.songKey)) byKey.set(catalogueSong.songKey, mergeJob(catalogueSong, jobBySongKey));
+      if (!byKey.has(catalogueSong.songKey)) byKey.set(catalogueSong.songKey, mergeJob(catalogueSong, finishedJobs));
     }
     return [...byKey.values()].sort((a, b) => TRACK_COLLATOR.compare(String(a.track || ''), String(b.track || '')));
-  }, [catalogue, deletedSongKeySet, driveIndexSongs, duplicateSongKeySet, jobBySongKey, metadataSongs]);
+  }, [catalogue, deletedSongKeySet, driveIndexSongs, duplicateSongKeySet, finishedJobs, metadataSongs]);
 
   const songInfo = rawSongInfo ? { ...rawSongInfo, ...(allSongsByKey.get(rawSongInfo.songKey) || catalogueByKey.get(rawSongInfo.songKey) || (!rawSongInfo.songKey ? player.currentSong : null) || {}) } : null;
   const songInfoKeyRef = useRef('');
@@ -1343,9 +1306,10 @@ function App() {
           if (cancelled) return;
         }
         const [result, myHistory] = await Promise.all([
-          driveService.loadDriveIndexes(DRIVE_FOLDER_ID),
-          perUser ? loadMyPlaybackEvents({ driveService, folderId: DRIVE_FOLDER_ID }) : null,
-          perUser ? bringInMyPlaylists() : null,
+          driveService.loadDriveIndexes(DRIVE_FOLDER_ID, { perUser }),
+          perUser ? loadMyPlaybackEvents({ driveService, folderId: DRIVE_FOLDER_ID })
+            .catch(error => { console.warn('Playback history could not be loaded:', error); return null; }) : null,
+          perUser ? bringInMyPlaylists().catch(error => console.warn('Playlists could not be brought in:', error)) : null,
         ]);
         if (cancelled) return;
         await syncDownloadJobsToDb(result.jobs || [], { replaceSnapshot: true });
@@ -1354,7 +1318,8 @@ function App() {
         setDriveIndexSongs(prev => selectCanonicalDriveSongs(prev, result.songs, { isDev: import.meta.env.DEV }));
         setDriveDeletedSongs(result.deleted || []);
         setDriveDuplicateSongs(result.duplicates || []);
-        setDrivePlaybackEvents(myHistory ? myHistory.events : (result.playbackEventsWithSummaries || result.playbackEvents || []));
+        if (!perUser) setDrivePlaybackEvents(result.playbackEventsWithSummaries || result.playbackEvents || []);
+        else if (myHistory) setDrivePlaybackEvents(myHistory.events);
         setDriveQuota(result.quota || null);
         setHasPendingJobs((result.jobs || []).some(job => job.status === 'queued' || job.status === 'downloading'));
         setDriveIndexesLoaded(true);
@@ -2731,7 +2696,7 @@ function App() {
   const cardInfo = useEventCallback(setSongInfo);
   const cardReview = useEventCallback(setReviewSong);
   const cardSimilar = useEventCallback(setRecommendationTarget);
-  const cardModels = useMemo(() => ({ deleted: deletedSongKeySet, duplicates: duplicateSongKeySet, jobs: jobBySongKey, cache: new WeakMap() }), [deletedSongKeySet, duplicateSongKeySet, jobBySongKey]);
+  const cardModels = useRef(new WeakMap()).current;
 
   const activeLibraryQuery = (selectedPlaylist || route.filter) ? playlistFilterQuery : searchQuery;
   const setActiveLibraryQuery = (selectedPlaylist || route.filter) ? setPlaylistFilterQuery : setSearchQuery;
@@ -2754,10 +2719,10 @@ function App() {
   const libraryTab = view === VIEWS.LIBRARY && !selectedPlaylistKey && !route.filter ? route.libraryTab : null;
   const libraryGroups = useMemo(() => {
     if (!libraryTab) return [];
-    const groups = libraryTab === 'albums' ? groupAlbums(driveReadySongs) : groupArtists(driveReadySongs);
+    const groups = libraryTab === 'playlists' ? visiblePlaylists : libraryTab === 'albums' ? groupAlbums(driveReadySongs) : groupArtists(driveReadySongs);
     const query = normalizeText(deferredLibraryQuery);
     return query ? groups.filter(group => normalizeText(`${group.name} ${group.artist || ''}`).includes(query)) : groups;
-  }, [deferredLibraryQuery, driveReadySongs, libraryTab]);
+  }, [deferredLibraryQuery, driveReadySongs, libraryTab, visiblePlaylists]);
 
   const getLibrarySongList = useEventCallback(() => (trimmedLibraryQuery ? null : filteredLibrarySongs));
   const getDuplicateSongList = useEventCallback(() => (trimmedDuplicatesQuery ? null : filteredDuplicateSongs));
@@ -2866,12 +2831,12 @@ function App() {
     { id: VIEWS.DOWNLOADS, icon: Download, label: 'Downloads' },
   ];
   const mobilePrimaryNavItems = navItems.filter(item => item.id !== VIEWS.DOWNLOADS);
-  const mobileMoreActive = view === VIEWS.DOWNLOADS || isTasteProfileOpen || isEqOpen || showPlaylistsDrawer;
-  const goTo = nextView => {
-    setView(nextView);
+  const mobileMoreActive = view === VIEWS.DOWNLOADS || isTasteProfileOpen || isEqOpen;
+  const goTo = (nextView, tab) => {
+    if (tab) navigate(`/${nextView}/${tab}`);
+    else setView(nextView);
     setSelectedPlaylistKey(null);
     setSearchQuery('');
-    setShowPlaylistsDrawer(false);
   };
   const isCurrentNav = item => (item.id === VIEWS.LIBRARY && view === VIEWS.DUPLICATES)
     || (view === item.id && !selectedPlaylistKey && !route.filter);
@@ -2897,7 +2862,7 @@ function App() {
             className="playlist-list__open"
             aria-current={selectedPlaylistKey === playlist.playlistKey ? 'page' : undefined}
             title={playlist.name}
-            onClick={() => { setSelectedPlaylistKey(playlist.playlistKey); setPlaylistFilterQuery(''); setShowPlaylistsDrawer(false); }}
+            onClick={() => { setSelectedPlaylistKey(playlist.playlistKey); setPlaylistFilterQuery(''); }}
           >
             {playlist.name}
           </button>
@@ -2912,7 +2877,7 @@ function App() {
   );
   const libraryTabs = (
     <div className="tabs" role="tablist" aria-label="Group library">
-      {[['', 'Songs'], ['albums', 'Albums'], ['artists', 'Artists'], ['duplicates', 'Duplicates']].map(([tab, label]) => {
+      {[['', 'Songs'], ['playlists', 'Playlists'], ['albums', 'Albums'], ['artists', 'Artists'], ['duplicates', 'Duplicates']].map(([tab, label]) => {
         const selected = view === VIEWS.DUPLICATES ? tab === 'duplicates' : (libraryTab || '') === tab;
         return (
           <button
@@ -2930,7 +2895,7 @@ function App() {
     </div>
   );
   const formatQuota = value => {
-    if (value !== null) return formatBytes(value);
+    if (value !== null) return formatOfflineBytes(value);
     return driveIndexesLoaded ? 'Unknown' : 'Loading…';
   };
   const soundMatch = getSoundMatchDisplay({ model: activeVectorModel, dimensions: activeVectorDimensions, vectorCount: libraryStats.analysed, readyCount: libraryStats.ready });
@@ -2940,13 +2905,13 @@ function App() {
 
   const streamKey = stream && getSongKey(stream.songs[stream.index]);
   const renderSongCard = (song, list, options = {}) => {
-    let model = cardModels.cache.get(song);
-    if (!model) {
-      const isDeleted = cardModels.deleted.has(song.songKey);
-      // Songs from outside the library carry no request of their own; show the one that was made for them.
-      const downloadJob = song.downloadJob || (!song.driveFileId && cardModels.jobs.get(song.songKey)) || null;
-      model = { ...song, downloadJob, isDeleted, isDuplicate: cardModels.duplicates.has(song.songKey), status: playableStatus({ ...song, downloadJob, isDeleted }) };
-      cardModels.cache.set(song, model);
+    const isDeleted = deletedSongKeySet.has(song.songKey);
+    const isDuplicate = duplicateSongKeySet.has(song.songKey);
+    const downloadJob = jobBySongKey.get(song.songKey) || song.downloadJob || null;
+    let model = cardModels.get(song);
+    if (!model || model.isDeleted !== isDeleted || model.isDuplicate !== isDuplicate || model.downloadJob !== downloadJob) {
+      model = { ...song, downloadJob, isDeleted, isDuplicate, status: playableStatus({ ...song, downloadJob, isDeleted }) };
+      cardModels.set(song, model);
     }
     return (
       <SongCard
@@ -3007,16 +2972,14 @@ function App() {
               {item.id === VIEWS.DOWNLOADS && activeDownloads > 0 && <small className="nav-item__count" title={`${activeDownloads} in progress`}>{activeDownloads.toLocaleString()}</small>}
             </button>
           ))}
-          <button type="button" className={`nav-item${isTasteProfileOpen ? ' is-current' : ''}`} onClick={() => { setShowPlaylistsDrawer(false); setIsTasteProfileOpen(true); }}>
+          <button type="button" className={`nav-item${isTasteProfileOpen ? ' is-current' : ''}`} onClick={() => setIsTasteProfileOpen(true)}>
             <UserRound size={20} />
             <span>Taste</span>
           </button>
           <button
             type="button"
-            data-playlists-drawer-trigger="true"
-            className={`nav-item nav-item--rail-only${showPlaylistsDrawer || selectedPlaylistKey ? ' is-current' : ''}`}
-            onClick={() => setShowPlaylistsDrawer(open => !open)}
-            aria-expanded={showPlaylistsDrawer}
+            className={`nav-item nav-item--rail-only${libraryTab === 'playlists' || selectedPlaylistKey ? ' is-current' : ''}`}
+            onClick={() => goTo(VIEWS.LIBRARY, 'playlists')}
           >
             <ListMusic size={20} />
             <span>Playlists</span>
@@ -3046,20 +3009,7 @@ function App() {
         </footer>
       </aside>
 
-      {showPlaylistsDrawer && (
-        <aside ref={playlistsDrawerRef} className="playlists-drawer" aria-label="Playlists">
-          <header className="panel-header">
-            <h2>Playlists</h2>
-            <div className="panel-header__tools">
-              <button type="button" className="icon-btn" onClick={() => { openPlaylistPicker(null); setShowPlaylistsDrawer(false); }} aria-label="Create playlist" title="Create playlist"><Plus size={20} /></button>
-              <button type="button" className="icon-btn" data-drawer-autofocus onClick={() => setShowPlaylistsDrawer(false)} aria-label="Close playlists"><X size={20} /></button>
-            </div>
-          </header>
-          {playlistRows}
-        </aside>
-      )}
-
-      <main className={`main-view ${view === VIEWS.CONSTELLATION ? 'main-view--constellation' : ''}`} onDragOver={event => event.preventDefault()} onDrop={handleDrop}>
+      <main {...mainScroll} className={`main-view ${view === VIEWS.CONSTELLATION ? 'main-view--constellation' : ''}`} onDragOver={event => event.preventDefault()} onDrop={handleDrop}>
         <StudioTopBar
           isAuthenticated={isAuthenticated}
           isSyncing={isSyncing}
@@ -3121,7 +3071,7 @@ function App() {
               <CompactShelf
                 title="Your playlists"
                 action={visiblePlaylists.length > 4 ? (
-                  <button type="button" className="text-btn" data-playlists-drawer-trigger="true" onClick={() => setShowPlaylistsDrawer(true)}>
+                  <button type="button" className="text-btn" onClick={() => goTo(VIEWS.LIBRARY, 'playlists')}>
                     See all {visiblePlaylists.length}
                   </button>
                 ) : null}
@@ -3194,10 +3144,8 @@ function App() {
               </header>
               <dl className="facts">
                 <div><dt>Ready to play</dt><dd>{libraryStats.ready.toLocaleString()} {libraryStats.ready === 1 ? 'song' : 'songs'}</dd></div>
-                <div><dt>Music folder</dt><dd>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
+                <div><dt>Music folder</dt><dd>{driveIndexesLoaded ? formatOfflineBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
                 <div><dt>Free in Drive</dt><dd>{formatQuota(quotaFree)}</dd></div>
-                <div><dt>Playlist songs not in Drive</dt><dd>{missingRequiredSongs.length.toLocaleString()}</dd></div>
-                <div><dt>Deleted songs</dt><dd>{driveDeletedSongs.length.toLocaleString()}</dd></div>
               </dl>
             </section>
           </>
@@ -3282,6 +3230,9 @@ function App() {
                         <Trash2 size={18} />
                       </button>
                     )}
+                    {libraryTab === 'playlists' && (
+                      <button type="button" className="panel-action-btn" onClick={() => openPlaylistPicker(null)}><Plus size={18} /> New playlist</button>
+                    )}
                     {!libraryTab && !isYouTubeLink && filteredLibrarySongs.length > 0 && (
                       <button type="button" className="btn-primary" onClick={() => handlePlaySong(filteredLibrarySongs[0], filteredLibrarySongs)} aria-label="Play all">
                         <Play size={16} fill="currentColor" /> <span>Play all</span>
@@ -3297,8 +3248,14 @@ function App() {
                 <>
                   <VirtualSongGrid
                     songs={libraryGroups}
-                    keyExtractor={group => group.key}
-                    renderSong={group => (
+                    keyExtractor={group => group.playlistKey || group.key}
+                    renderSong={group => (libraryTab === 'playlists' ? (
+                      <PlaylistTile
+                        playlist={group}
+                        songs={playlistPreviewSongs.get(group.playlistKey) || []}
+                        onOpen={() => { setSelectedPlaylistKey(group.playlistKey); setPlaylistFilterQuery(''); }}
+                      />
+                    ) : (
                       <PlaylistTile
                         playlist={{ playlistKey: group.key, name: group.name, count: group.songs.length }}
                         songs={group.songs.slice(0, 4)}
@@ -3307,7 +3264,7 @@ function App() {
                           ? metadataPath('album', { artist: group.routeArtist, album: group.routeAlbum })
                           : metadataPath('artist', { artist: group.name }))}
                       />
-                    )}
+                    ))}
                   />
                 </>
               ) : isMissingPlaylist ? (
@@ -3433,16 +3390,16 @@ function App() {
             </div>
             <div className="panel-body">
               <dl className="facts">
-                <div><dt>Music folder in Drive</dt><dd>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
+                <div><dt>Music folder in Drive</dt><dd>{driveIndexesLoaded ? formatOfflineBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
                 <div><dt>Drive used</dt><dd>{formatQuota(quotaUsed)}</dd></div>
                 <div><dt>Drive free</dt><dd>{formatQuota(quotaFree)}</dd></div>
                 <div>
                   <dt>Saved on this device</dt>
-                  <dd>{offlineStorageSummary ? `${formatBytes(offlineStorageSummary.offlineBytes)} of ${formatBytes(offlineStorageSummary.budget)}, ${offlineStorageSummary.songCount} ${offlineStorageSummary.songCount === 1 ? 'song' : 'songs'}` : 'Loading…'}</dd>
+                  <dd>{offlineStorageSummary ? `${formatOfflineBytes(offlineStorageSummary.offlineBytes)} of ${formatOfflineBytes(offlineStorageSummary.budget)}, ${offlineStorageSummary.songCount} ${offlineStorageSummary.songCount === 1 ? 'song' : 'songs'}` : 'Loading…'}</dd>
                 </div>
                 <div><dt>Songs in no playlist</dt><dd>{readyFolderSongs.length.toLocaleString()}</dd></div>
                 <div><dt>Playlist songs not in Drive</dt><dd>{missingRequiredSongs.length.toLocaleString()}</dd></div>
-                <div><dt>Playlist songs you deleted</dt><dd>{deletedRequiredSongs.length.toLocaleString()}</dd></div>
+                <div><dt>Songs you deleted</dt><dd>{driveDeletedSongs.length.toLocaleString()}{deletedRequiredSongs.length > 0 && `, ${deletedRequiredSongs.length.toLocaleString()} in playlists`}</dd></div>
                 <div><dt>Duplicates</dt><dd>{libraryStats.duplicates.toLocaleString()}</dd></div>
                 <div><dt>Songs analysed for matching</dt><dd title={soundMatch.title}>{libraryStats.analysed.toLocaleString()} of {libraryStats.ready.toLocaleString()}</dd></div>
               </dl>
@@ -3456,7 +3413,7 @@ function App() {
                 {largestReadySongs.map(song => (
                   <button key={song.songKey} type="button" className="storage-list__row" onClick={() => setSongInfo(song)}>
                     <span className="track-row__name"><strong>{displayTrackTitle(song.track)}</strong><small>{song.artist}</small></span>
-                    <em>{formatBytes(song.size)}</em>
+                    <em>{formatOfflineBytes(song.size)}</em>
                   </button>
                 ))}
               </div>
@@ -3827,7 +3784,6 @@ function App() {
         ))}
         <button
           type="button"
-          ref={mobileMoreTriggerRef}
           className={`mobile-nav__btn${mobileMoreActive ? ' is-current' : ''}`}
           onClick={() => setIsMobileMoreOpen(true)}
           aria-expanded={isMobileMoreOpen}
@@ -3842,11 +3798,9 @@ function App() {
       <PhoneSheet open={isMobileMoreOpen} title="More" onClose={closeMobileMore}>
         <div className="more-list">
           {[
-            { icon: ListMusic, label: 'Playlists', note: visiblePlaylists.length.toLocaleString(), run: () => setShowPlaylistsDrawer(true) },
             { icon: Download, label: 'Downloads', note: activeDownloads ? `${activeDownloads.toLocaleString()} in progress` : '', run: () => goTo(VIEWS.DOWNLOADS) },
             { icon: UserRound, label: 'Your taste', run: () => setIsTasteProfileOpen(true) },
             { icon: Sliders, label: 'Equalizer', note: player.eqEnabled ? 'On' : 'Off', run: () => setIsEqOpen(true) },
-            { icon: Copy, label: 'Duplicates', note: libraryStats.duplicates ? libraryStats.duplicates.toLocaleString() : '', run: () => goTo(VIEWS.DUPLICATES) },
             { icon: HardDrive, label: 'Storage', run: () => setShowStoragePanel(true) },
             { icon: FolderPlus, label: isImporting ? 'Importing…' : 'Import music', disabled: isImporting, run: () => fileInputRef.current?.click() },
             { icon: RefreshCw, label: 'Refresh', note: 'Get the newest version', disabled: isImporting, run: handleRefreshApp },

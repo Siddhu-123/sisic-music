@@ -1,5 +1,6 @@
 import { createDrivePack } from './drivePack.js';
 import { filterExploreSongs, rankedExploreSearch } from './exploreService.js';
+import { dot } from './tasteInterests.js';
 import { displayTrackTitle } from './titleClean.js';
 import { normalizeText } from '../songIdentity.js';
 
@@ -73,7 +74,6 @@ function decode(base64) {
   const length = Math.sqrt(sum) || 1;
   return vector.map(value => value / length);
 }
-const dot = (a, b) => { let sum = 0; for (let i = 0; i < a.length && i < b.length; i += 1) sum += a[i] * b[i]; return sum; };
 const byScore = (songs, score) => songs.map(song => ({ song, score: score(song) })).filter(item => Number.isFinite(item.score)).sort((a, b) => b.score - a.score).map(item => item.song);
 const yearOf = song => Number(song.year || String(song.releaseDate || '').slice(0, 4)) || 0;
 

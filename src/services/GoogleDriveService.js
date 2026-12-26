@@ -13,6 +13,7 @@ import { getKnownDurationSeconds } from './downloadPolicy.js';
 import { getDriveAudioStreamUrl } from './driveStream.js';
 import { sanitizeRhythm } from './djBeatMath.js';
 import { mergeDriveIndexes } from './driveIndexMerge.js';
+import { forgetHomeTaste } from './homeTaste.js';
 import { clearIndexCopies, keepIndexCopy, packText, readIndexCopy, unpackText } from './indexCopies.js';
 import { canActOnJob, jobNeedsRequesterDecision } from './jobOwnership.js';
 import {
@@ -559,6 +560,7 @@ export class GoogleDriveService {
     this.hasAuthorizedSession = false;
     this.requireAuthentication(new Error('User signed out.'));
     clearIndexCopies();
+    forgetHomeTaste();
 
     if (!tokenToRevoke && !isAuthBackendAvailable()) {
       return { signedOut: true, revoked: false, warning: '' };
@@ -1589,15 +1591,16 @@ export class GoogleDriveService {
     return entry;
   }
 
-  async loadDriveIndexes(folderId) {
+  /** With `perUser`, plays and playlists come from the account's own data, so the shared Drive files stay unread. */
+  async loadDriveIndexes(folderId, { perUser = false } = {}) {
     const [songs, queue, deleted, duplicates, playlists, quota, playback] = await Promise.all([
       this.readSongIndex(folderId),
       this.readQueueIndex(folderId),
       this.readDeletedIndex(folderId),
       this.readDuplicateIndex(folderId),
-      this.readPlaylistIndex(folderId),
+      perUser ? {} : this.readPlaylistIndex(folderId),
       this.fetchStorageQuota(),
-      this.readPlaybackLog(folderId),
+      perUser ? {} : this.readPlaybackLog(folderId),
     ]);
     return {
       songs: songs.songs || [],
@@ -1607,13 +1610,9 @@ export class GoogleDriveService {
       playlists: playlists.playlists || [],
       playbackEvents: playback.events || [],
       playbackSummaries: playback.dailySummaries || {},
-      playbackEventsWithSummaries: driveLogToEvents(playback),
+      playbackEventsWithSummaries: perUser ? [] : driveLogToEvents(playback),
       quota,
     };
-  }
-
-  async syncDriveIndexes(folderId) {
-    return await this.loadDriveIndexes(folderId);
   }
 
   async getAudioFileMetadata(fileId) {

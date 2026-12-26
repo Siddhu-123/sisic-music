@@ -97,6 +97,48 @@ test('API history is used without reading the shared Drive log', async () => {
   assert.equal(requests[1].credentials, 'same-origin');
 });
 
+test('a later start asks only for the last days and adds the kept rows', async () => {
+  const DAY = 86400000, now = row.created_at + DAY;
+  const rows = Array.from({ length: 30 }, (_, i) => ({ ...row, id: `e${i}`, created_at: row.created_at - i * DAY }));
+  let kept = null;
+  const copy = { read: async () => kept, write: async value => { kept = value; } };
+  const server = [...rows];
+  const asked = [];
+  globalThis.fetch = async url => {
+    const target = new URL(url, 'https://app.test');
+    if (target.pathname.endsWith('/taste')) return new Response('null', { headers: { 'Content-Type': 'application/json' } });
+    const since = Number(target.searchParams.get('since') || 0);
+    const events = server.filter(item => item.created_at >= since).sort((a, b) => b.created_at - a.created_at);
+    asked.push(events.length);
+    return new Response(JSON.stringify({ events }), { headers: { 'Content-Type': 'application/json' } });
+  };
+  const load = at => loadMyPlaybackEvents({ ...options(fakeDrive()), copy, now: at });
+  assert.equal((await load(now)).events.length, 30);
+  server.push({ ...row, id: 'new', created_at: now }, { ...row, id: 'late', created_at: now - 1.5 * DAY });
+  const second = await load(now + 1);
+  assert.deepEqual(asked, [30, 6], 'the second time only three days');
+  assert.deepEqual(second.events.map(event => event.id).slice(0, 4), ['new', 'e0', 'late', 'e1']);
+  assert.equal(second.events.length, 32);
+  await load(now + 8 * DAY);
+  assert.equal(asked.at(-1), 32, 'everything once a week');
+  // Another account signed in on this device: nothing of the kept copy may show.
+  server.splice(0, server.length, { ...row, id: 'theirs', created_at: now + 9 * DAY });
+  assert.deepEqual((await load(now + 9 * DAY)).events.map(event => event.id), ['theirs']);
+});
+
+test('once the API has answered, a bad moment never falls back to the shared Drive log', async () => {
+  fakeApi();
+  await loadMyPlaybackEvents(options(fakeDrive()));
+  for (const fetchImpl of [async () => { throw new TypeError('offline'); }, async () => new Response('', { status: 503 })]) {
+    resetUserDataApiAvailabilityCache();
+    globalThis.fetch = fetchImpl;
+    const drive = fakeDrive();
+    await assert.rejects(loadMyPlaybackEvents(options(drive)));
+    await assert.rejects(writePlaybackEvent({ ...options(drive), event: rowToPlaybackEvent(row) }));
+    assert.deepEqual([drive.calls.reads.length, drive.calls.writes.length], [0, 0]);
+  }
+});
+
 test('unavailable API falls back to Drive history', async () => {
   fakeApi({ available: false });
   const drive = fakeDrive();

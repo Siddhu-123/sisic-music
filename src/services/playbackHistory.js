@@ -1,4 +1,5 @@
 import { fetchMyEvents, isUserDataApiAvailable, postMyEvents } from './userDataApi.js';
+import { keepIndexCopy, packText, readIndexCopy, unpackText } from './indexCopies.js';
 
 const MIGRATION_KEY = 'sisic_history_migrated_v1';
 let migrationInFlight = null;
@@ -50,10 +51,33 @@ export function playbackEventToApi(event) {
   };
 }
 
-export async function loadMyPlaybackEvents({ driveService, folderId }) {
+const MOST = 2000; // server cap: newest 2,000 events keeps the free-tier CPU budget safe
+const DAY = 24 * 60 * 60 * 1000;
+const deviceCopy = {
+  read: async () => { const packed = await readIndexCopy('my-play-events', 1); return packed ? JSON.parse(await unpackText(packed)) : null; },
+  write: async copy => keepIndexCopy('my-play-events', 1, await packText(JSON.stringify(copy))),
+};
+
+// The newest rows, of which this device mostly has all but a few. Three days are asked for again, for what another device
+// sent late, and once a week everything. Its own newest row must be in the answer, or the copy is not of this account.
+async function newestRows(copy, now) {
+  const kept = await copy.read().catch(() => null);
+  if (kept?.rows?.length && now - kept.fullAt < 7 * DAY) {
+    const fresh = await fetchMyEvents({ limit: MOST, since: Math.max(0, kept.rows[0].created_at - 3 * DAY) });
+    if (fresh.some(row => row.id === kept.rows[0].id)) {
+      const known = new Set(fresh.map(row => row.id));
+      const rows = [...fresh, ...kept.rows.filter(row => !known.has(row.id))].sort((a, b) => b.created_at - a.created_at).slice(0, MOST);
+      return { rows, fullAt: kept.fullAt };
+    }
+  }
+  return { rows: (await fetchMyEvents({ limit: MOST })).slice(0, MOST), fullAt: now };
+}
+
+export async function loadMyPlaybackEvents({ driveService, folderId, copy = deviceCopy, now = Date.now() }) {
   if (await isUserDataApiAvailable()) {
-    const rows = await fetchMyEvents({ limit: 2000 }); // server cap: newest 2,000 events keeps the free-tier CPU budget safe
-    return { events: rows.slice(0, 2000).map(rowToPlaybackEvent), source: 'api' };
+    const newest = await newestRows(copy, now);
+    copy.write(newest).catch(() => {}); // only costs the saving next time
+    return { events: newest.rows.map(rowToPlaybackEvent), source: 'api' };
   }
   const { events } = await driveService.readPlaybackLog(folderId);
   return { events, source: 'drive' };

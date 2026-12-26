@@ -103,10 +103,20 @@ function restoreEqualizer(parsed) {
   };
 }
 
-export function restoreQueueState(raw) {
+// The queue changes once a song, the place in it all the time: `rawPlace` is the small record with everything but the
+// songs. It counts only for the very queue it was written for.
+function withPlace(parsed, rawPlace) {
   try {
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!parsed || !Array.isArray(parsed.queue)) return null;
+    const place = JSON.parse(rawPlace || 'null');
+    return place?.queueStamp && place.queueStamp === parsed.queueStamp ? { ...parsed, ...place } : parsed;
+  } catch { return parsed; }
+}
+
+export function restoreQueueState(raw, rawPlace = null) {
+  try {
+    const stored = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!stored || !Array.isArray(stored.queue)) return null;
+    const parsed = withPlace(stored, rawPlace);
     if (parsed.version === 2 && parsed.records && typeof parsed.records === 'object') {
       const expand = value => Array.isArray(value) ? value.map(key => parsed.records[key] || { songKey: key }) : [];
       parsed.queue = expand(parsed.queue);
@@ -148,6 +158,7 @@ export function restoreQueueState(raw) {
       loudnessLevelling: parsed.loudnessLevelling !== false,
       reverbPreset: typeof parsed.reverbPreset === 'string' ? parsed.reverbPreset : 'off',
       queueId: typeof parsed.queueId === 'string' ? parsed.queueId : '',
+      queueStamp: typeof parsed.queueStamp === 'string' ? parsed.queueStamp : '',
       sourceType: typeof parsed.sourceType === 'string' ? parsed.sourceType : '',
       sourceId: typeof parsed.sourceId === 'string' ? parsed.sourceId : '',
       sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : '',

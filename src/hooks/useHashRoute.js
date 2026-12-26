@@ -31,7 +31,7 @@ export function parseHashRoute(hash = '') {
   let filter = null;
   let libraryTab = null;
   if (kind === 'library' && first === 'playlist' && segments.length === 3 && second) playlistKey = second;
-  else if (kind === 'library' && ['albums', 'artists'].includes(first) && segments.length === 2) libraryTab = first;
+  else if (kind === 'library' && ['playlists', 'albums', 'artists'].includes(first) && segments.length === 2) libraryTab = first;
   else if (['artist', 'genre'].includes(kind) && segments.length === 2 && first) { view = 'library'; filter = { type: kind, name: first }; }
   else if (kind === 'album' && segments.length === 3 && first && second) { view = 'library'; filter = { type: kind, artist: first, name: second }; }
   else if (!view || segments.length !== 1) view = 'home';

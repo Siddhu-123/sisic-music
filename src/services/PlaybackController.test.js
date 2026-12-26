@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PlaybackController, QUEUE_STORAGE_KEY } from './PlaybackController.js';
+import { PlaybackController, QUEUE_STORAGE_KEY, readStoredQueue } from './PlaybackController.js';
 import { MAX_FOLLOW_RATE_STEP, incomingStartPosition, phaseErrorSeconds } from './djBeatMath.js';
 
 const songs = ['a', 'b', 'c', 'd'].map(songKey => ({ songKey, track: songKey, artist: 'Artist', driveFileId: songKey }));
@@ -69,7 +69,7 @@ test('playback events include persisted source, queue, and rolling session ident
   const rolled = c.event('test-event');
   assert.notEqual(rolled.sessionId, first.sessionId);
   c.persist({ flush: true });
-  const saved = JSON.parse(storage.getItem(QUEUE_STORAGE_KEY));
+  const saved = readStoredQueue(storage);
   assert.equal(saved.queueId, first.queueId);
   assert.equal(saved.sessionId, rolled.sessionId);
   const restored = new PlaybackController({ storage, now: () => now });
@@ -370,7 +370,7 @@ test('StrictMode cleanup and activation replace disposed native engines and rest
 test('saved shuffle, volume, mute and crossfade settings survive restoration', async t => {
   const { c, storage } = fixture(t); c.setQueueAndPlay(songs); await settle(); c.toggleShuffle(); c.changeVolume(.4); c.toggleMute(); c.setCrossfade(4);
   c.persist({ flush: true });
-  const saved = JSON.parse(storage.getItem(QUEUE_STORAGE_KEY));
+  const saved = readStoredQueue(storage);
   assert.equal(saved.volume, .4); assert.equal(saved.muted, true); assert.equal(saved.crossfadeSeconds, 4); assert.equal(saved.shuffleMode, 'shuffle'); assert.equal(saved.originalQueue.length, 4);
 });
 
@@ -1697,18 +1697,59 @@ test('progress ticks notify leaf subscribers without rendering the App snapshot 
   unsubscribeApp(); unsubscribeLeaf();
 });
 
-test('structural queue changes write immediately while unchanged snapshots are skipped', t => {
-  let writes = 0;
-  const storage = { getItem: () => null, setItem: () => { writes++; } };
+test('the songs are stored only when the queue changes, the place in it as a small record of its own', async t => {
+  const entries = new Map(), writes = [];
+  const storage = { getItem: key => entries.get(key) ?? null, setItem: (key, value) => { writes.push(key); entries.set(key, value); } };
   const { c } = fixture(t, { storage });
-  c.persist({ flush: true });
-  const initial = writes;
-  c.persist({ flush: true });
-  assert.equal(writes, initial);
+  const songWrites = () => writes.filter(key => key === QUEUE_STORAGE_KEY).length;
   for (let i = 1; i <= 5; i++) {
     c.update({ queue: songs.slice(0, i % 4 + 1), queueRevision: i });
     c.persist();
-    assert.equal(writes, initial + i);
+    assert.equal(songWrites(), i, 'at once, without waiting for the timer');
+  }
+  const all = writes.length;
+  c.persist({ flush: true });
+  assert.equal(writes.length, all, 'nothing changed, nothing written');
+  c.setQueueAndPlay(songs, 0); await settle(); c.select(1); await settle(); c.persist({ flush: true });
+  const before = songWrites();
+  c.audio.currentTime = 42; c.changeVolume(0.4); c.persist({ flush: true });
+  assert.equal(songWrites(), before, 'position and volume leave the songs alone');
+  const saved = readStoredQueue(storage);
+  assert.deepEqual([saved.positionSeconds, saved.volume, saved.queueIndex, saved.queue.length], [42, 0.4, 1, 4]);
+  const restored = new PlaybackController({ storage });
+  assert.deepEqual([restored.state.resumePosition, restored.state.volume, restored.state.queueIndex], [42, 0.4, 1]);
+  restored.dispose();
+});
+
+test('the next song costs a small record; a song picked here takes the stored queue back from another tab', async t => {
+  const storage = sharedStorage();
+  const { c: a } = fixture(t, { storage });
+  a.setQueueAndPlay(songs, 0); await settle(); a.persist({ flush: true });
+  const text = storage.getItem(QUEUE_STORAGE_KEY);
+  await a.playNext({ reason: 'user-next' }); await settle(); a.persist({ flush: true });
+  assert.equal(storage.getItem(QUEUE_STORAGE_KEY), text, 'the songs are not written again');
+  assert.equal(readStoredQueue(storage).queueIndex, 1);
+  const { c: b } = fixture(t, { storage });
+  b.setQueueAndPlay([songs[3], songs[2]], 0, { sourceType: 'playlist', sourceId: 'theirs' }); await settle(); b.persist({ flush: true });
+  const { queueId, sourceId, positionSeconds } = readStoredQueue(storage);
+  a.audio.currentTime = 50; a.changeVolume(0.3); a.persist({ flush: true });
+  let saved = readStoredQueue(storage);
+  assert.deepEqual([saved.queue.map(song => song.songKey), saved.queueIndex, saved.volume], [['d', 'c'], 0, 0.3], "volume leaves the other tab's queue");
+  assert.deepEqual([saved.queueId, saved.sourceId, saved.positionSeconds], [queueId, sourceId, positionSeconds], 'and where it came from and stands');
+  await a.playNext({ reason: 'ended' }); await settle(); a.persist({ flush: true });
+  assert.deepEqual(readStoredQueue(storage).queue.map(song => song.songKey), ['d', 'c'], 'moving on by itself leaves it too');
+  a.select(2); await settle(); a.persist({ flush: true });
+  saved = readStoredQueue(storage);
+  assert.deepEqual([saved.queue.map(song => song.songKey), saved.queueIndex], [['a', 'b', 'c', 'd'], 2]);
+});
+
+test('a place written for another queue is ignored', () => {
+  const store = (queue, place) => ({ getItem: key => (key === QUEUE_STORAGE_KEY ? JSON.stringify(queue) : JSON.stringify(place)) });
+  const queue = { queue: songs, queueIndex: 2, positionSeconds: 7, queueStamp: 'new' };
+  assert.equal(readStoredQueue(store(queue, { queueStamp: 'new', queueIndex: 1, positionSeconds: 9 })).positionSeconds, 9);
+  for (const place of [{ queueStamp: 'old', queueIndex: 0, positionSeconds: 9 }, {}, null]) {
+    const saved = readStoredQueue(store(queue, place));
+    assert.deepEqual([saved.queueIndex, saved.positionSeconds], [2, 7]);
   }
 });
 
@@ -1827,9 +1868,9 @@ test('structural edits persist immediately and survive another tab sync', async 
   const { c: b } = fixture(t, { storage });
   await settle();
   a.addToQueue(songs[1]);
-  assert.equal(JSON.parse(storage.getItem(QUEUE_STORAGE_KEY)).queue.length, 2);
+  assert.equal(readStoredQueue(storage).queue.length, 2);
   b.toggleRepeat(); b.persist({ flush: true });
-  assert.equal(JSON.parse(storage.getItem(QUEUE_STORAGE_KEY)).queue.length, 2, 'repeat keeps edit');
+  assert.equal(readStoredQueue(storage).queue.length, 2, 'repeat keeps edit');
   a.syncFromStorage();
   assert.deepEqual(a.state.queue.map(x => x.songKey), ['a', 'b']);
 });
@@ -1843,7 +1884,7 @@ test('advancing to the next song persists the new queue index', async t => {
   await settle();
   c.persist({ flush: true });
   assert.equal(c.state.queueIndex, 1);
-  assert.equal(JSON.parse(storage.getItem(QUEUE_STORAGE_KEY)).queueIndex, 1);
+  assert.equal(readStoredQueue(storage).queueIndex, 1);
 });
 
 test('picking another queued song persists its index without a queue change', async t => {
@@ -1856,7 +1897,7 @@ test('picking another queued song persists its index without a queue change', as
   await settle();
   c.persist({ flush: true });
   assert.equal(c.state.queue, queueBefore);
-  assert.equal(JSON.parse(storage.getItem(QUEUE_STORAGE_KEY)).queueIndex, 2);
+  assert.equal(readStoredQueue(storage).queueIndex, 2);
 });
 
 test('a DJ fade in the end-of-song window is logged as a completed play', async () => {

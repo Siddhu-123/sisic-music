@@ -11,7 +11,8 @@ import {
 import { GEMMA2_MODEL, queryTextVector } from './gemmaVectors.js';
 import { computeAffinities, createSessionSteer, outcomeWeight } from './behaviourLearning.js';
 
-const GENRE_RULES = [
+const withPlainTerms = rules => rules.map(([label, terms]) => [label, terms.map(normalizeText)]);
+const GENRE_RULES = withPlainTerms([
   ['Pop', ['pop', 'dance pop', 'synthpop']],
   ['Electronic', ['electronic', 'edm', 'house', 'techno', 'trance', 'synth', 'drum and bass']],
   ['Hip-hop', ['hip hop', 'hip-hop', 'rap', 'trap', 'drill']],
@@ -22,9 +23,9 @@ const GENRE_RULES = [
   ['Country', ['country', 'folk', 'americana']],
   ['Latin', ['latin', 'reggaeton', 'salsa', 'afrobeats']],
   ['Ambient', ['ambient', 'lofi', 'lo-fi', 'chillhop']],
-];
+]);
 
-const MOOD_RULES = [
+const MOOD_RULES = withPlainTerms([
   ['Chill', ['chill', 'lofi', 'lo-fi', 'slowed', 'reverb', 'ambient', 'calm', 'soft', 'rain']],
   ['Energy', ['energy', 'energetic', 'club', 'dance', 'workout', 'bass', 'phonk', 'party']],
   ['Focus', ['focus', 'instrumental', 'study', 'piano', 'soundtrack', 'theme']],
@@ -32,7 +33,7 @@ const MOOD_RULES = [
   ['Romantic', ['love', 'heart', 'romance', 'valentine']],
   ['Melancholic', ['sad', 'melancholy', 'blue', 'rainy', 'lonely']],
   ['Uplifting', ['sun', 'summer', 'happy', 'uplifting', 'morning', 'bright']],
-];
+]);
 
 // Fallback labels mean "no match", so they never name a mix or a filter chip.
 const GENERIC_FACETS = new Set(['Open format', 'Discovery']);
@@ -60,7 +61,7 @@ function matchedLabels(song, rules, fallback) {
   const text = songText(song);
   const labels = [];
   for (const [label, terms] of rules) {
-    if (terms.some(term => text.includes(normalizeText(term)))) labels.push(label);
+    if (terms.some(term => text.includes(term))) labels.push(label);
   }
   return labels.length ? [...new Set(labels)] : fallback;
 }
@@ -168,9 +169,18 @@ export function rankedExploreSearch(query = '', songs = []) {
 }
 
 export function filterExploreSongs(songs = [], { genre = '', mood = '', availability = 'all' } = {}) {
+  const plain = new Map(); // a handful of labels, thousands of songs
+  const isLabel = wanted => {
+    const target = normalizeText(wanted);
+    return value => {
+      if (!plain.has(value)) plain.set(value, normalizeText(value));
+      return plain.get(value) === target;
+    };
+  };
+  const isGenre = isLabel(genre), isMood = isLabel(mood);
   return songs.filter(song => {
-    if (genre && !getSongGenres(song).some(value => normalizeText(value) === normalizeText(genre))) return false;
-    if (mood && !getSongMoods(song).some(value => normalizeText(value) === normalizeText(mood))) return false;
+    if (genre && !getSongGenres(song).some(isGenre)) return false;
+    if (mood && !getSongMoods(song).some(isMood)) return false;
     if (availability === 'ready' && !isStreamableSong(song)) return false;
     return true;
   });

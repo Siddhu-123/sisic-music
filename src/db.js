@@ -6,7 +6,8 @@ import { parseDurationSeconds } from './services/downloadPolicy.js';
 import { sanitizeRhythm } from './services/djBeatMath.js';
 import { activeDeletedPlaylistKeys, buildDrivePlaylistSnapshot } from './services/playlistSyncPolicy.js';
 import { formatStorageError, runWithQuotaGuard } from './services/storageQuota.js';
-import { createNewestPlaybackEventsReader, getPlaybackSummaries, newestPlaybackEvents, schedulePlaybackRetention } from './services/playbackRetention.js';
+import { createNewestPlaybackEventsReader, getPlaybackSummaries, schedulePlaybackRetention } from './services/playbackRetention.js';
+import { useSteadySongs } from './hooks/useSteadySongs.js';
 
 export const db = new Dexie('SisicMusicDB');
 
@@ -242,8 +243,6 @@ db.version(12).stores({
 
 db.version(13).stores({ playbackSummaries: '[day+songKey], day' });
 
-export const getLocalPlaybackSummaries = () => getPlaybackSummaries(db);
-
 function errorMessage(error) {
   return formatStorageError(error, 'Unknown IndexedDB error.');
 }
@@ -390,19 +389,6 @@ export async function requestPersistentStorage() {
     return granted;
   }
   return false;
-}
-
-export async function getStorageEstimate() {
-  if (navigator.storage?.estimate) {
-    const est = await navigator.storage.estimate();
-    return {
-      usedBytes: est.usage || 0,
-      quotaBytes: est.quota || 0,
-      usedMB: ((est.usage || 0) / 1024 / 1024).toFixed(1),
-      quotaMB: ((est.quota || 0) / 1024 / 1024).toFixed(0),
-    };
-  }
-  return null;
 }
 
 export async function upsertSongToDb(input, playlistName = '') {
@@ -703,24 +689,6 @@ export async function recordPlaybackEvent(event = {}) {
   const row = { eventId: event.id, ...event };
   await runWithQuotaGuard(() => db.playbackEvents.put(row));
   return row;
-}
-
-export async function getDjTransitionScores(sourceSongKey) {
-  if (!sourceSongKey || !db?.djTransitionScores) return [];
-  return await db.djTransitionScores.where('sourceSongKey').equals(sourceSongKey).toArray();
-}
-
-export async function cacheDjTransitionScores(scores = []) {
-  if (!Array.isArray(scores) || !scores.length || !db?.djTransitionScores) return;
-  const updatedAt = new Date().toISOString();
-  const rows = scores
-    .filter(score => score?.cacheKey && score.sourceSongKey && score.candidateSongKey)
-    .map(score => ({ ...score, updatedAt }));
-  await db.transaction('rw', db.djTransitionScores, async () => {
-    await db.djTransitionScores.bulkPut(rows);
-    const excess = await db.djTransitionScores.count() - 2000;
-    if (excess > 0) await db.djTransitionScores.orderBy('updatedAt').limit(excess).delete();
-  });
 }
 
 export async function syncLibraryToDb(songs) {
@@ -1225,7 +1193,7 @@ export function useLibrarySnapshot() {
     [songs],
   );
   // Playlist-independent song rows stay referentially identical across Like/playlist writes.
-  const metadataSongs = useMemo(
+  const metadataSongs = useSteadySongs(useMemo(
     () => (songs && jobs && embeddings
       ? buildLibraryRows(
         sortedSongsRaw,
@@ -1237,7 +1205,7 @@ export function useLibrarySnapshot() {
       ).songs
       : EMPTY_ROWS),
     [songs, sortedSongsRaw, jobs, embeddings],
-  );
+  ));
   // Update playlist membership incrementally by songKey so playlistSongs/Like writes keep object identity for unchanged songs.
   const rows = useMemo(() => {
     if (!songs || !playlists || !links) return EMPTY_SNAPSHOT_ROWS;
@@ -1263,41 +1231,6 @@ export function useLibrarySnapshot() {
   }, [songs, playlists, links, jobs, embeddings, imports, embeddingJobs, outbox, events, summaries, rows, metadataSongs, importRows, embeddingRows, outboxRows, eventRows, summaryRows]);
 }
 
-export async function getLibrarySnapshot() {
-  try {
-    const [songsRaw, playlistsRaw, links, jobsRaw, embeddingRows, importJobs, embeddingJobs, syncOutbox, playback] = await Promise.all([
-      db.songs.toArray(),
-      db.playlists.toArray(),
-      db.playlistSongs.toArray(),
-      db.downloadJobs.toArray(),
-      db.songEmbeddings.toArray(),
-      db.importJobs.toArray(),
-      db.embeddingJobs.toArray(),
-      db.syncOutbox.toArray(),
-      db.transaction('r', db.playbackEvents, db.playbackSummaries, async () => ({
-        events: await newestPlaybackEvents(db.playbackEvents), summaries: await getPlaybackSummaries(db),
-      })),
-    ]);
-
-    const { songs, playlists } = buildLibraryRows(songsRaw, playlistsRaw, links, jobsRaw, embeddingRows);
-
-    return {
-      songs,
-      playlists,
-      downloadJobs: jobsRaw,
-      importJobs: importJobs.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
-      embeddingJobs: embeddingJobs.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
-      syncOutbox: syncOutbox.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
-      playbackEvents: playback.events,
-      playbackSummaries: playback.summaries,
-      error: '',
-    };
-  } catch (error) {
-    console.error('Local library read failed:', error);
-    return { songs: [], playlists: [], downloadJobs: [], importJobs: [], embeddingJobs: [], syncOutbox: [], playbackEvents: [], playbackSummaries: {}, error: `Local library is unavailable: ${errorMessage(error)}` };
-  }
-}
-
 export async function resetLocalDatabase() {
   await db.delete();
   await db.open();
@@ -1321,12 +1254,6 @@ export async function saveSongEmbedding(songKey, embeddingData = {}) {
     provider: embeddingData.provider || embeddingData.embeddingProvider || (isLearned ? 'local-mac-worker' : 'sisic-client'),
     updatedAt: new Date().toISOString(),
   }));
-}
-
-export async function saveSongVector(songKey, embeddingModel, row = {}) {
-  if (!songKey || !embeddingModel || !db?.songVectors) return;
-  const updatedAt = row.updatedAt || new Date().toISOString();
-  await runWithQuotaGuard(() => db.songVectors.put({ ...row, songKey, embeddingModel, updatedAt }));
 }
 
 export async function saveSongVectors(rows = [], { chunkSize = 500 } = {}) {

@@ -65,10 +65,6 @@ let embeddingProvider = defaultSisicEmbeddingProvider;
 let audioEmbeddingProvider = null;
 let audioEmbeddingMeta = null;
 
-export function setEmbeddingProvider(provider) {
-  embeddingProvider = provider || defaultSisicEmbeddingProvider;
-}
-
 export function getEmbeddingProvider() {
   return embeddingProvider;
 }
@@ -89,13 +85,6 @@ export function registerAudioEmbeddingProvider(providerFn, meta = {}) {
     status: meta.status || (meta.error ? 'failed' : 'ready'),
     error: meta.error || null,
   };
-}
-
-export function reportAudioEmbeddingFailure(error) {
-  if (audioEmbeddingMeta) {
-    audioEmbeddingMeta.status = 'failed';
-    audioEmbeddingMeta.error = error instanceof Error ? error.message : String(error);
-  }
 }
 
 export function registerDefaultAudioEmbeddingProvider(options = {}) {
@@ -149,10 +138,6 @@ export function getAudioEmbeddingStatus() {
     dimensions: audioEmbeddingMeta.dimensions,
     provider: audioEmbeddingMeta.provider,
   };
-}
-
-export function getAudioEmbeddingProvider() {
-  return audioEmbeddingProvider ? { provider: audioEmbeddingProvider, meta: audioEmbeddingMeta } : null;
 }
 
 export async function loadLearnedAudioEmbeddings(records = [], librarySongs = []) {

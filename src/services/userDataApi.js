@@ -1,3 +1,9 @@
+// Once the account's own data has answered here, a bad moment (offline, a server error) must not send plays and
+// playlists to the shared Drive files instead: they wait and are tried again.
+const ANSWERED_KEY = 'sisic_user_data_answered';
+const hasAnswered = () => { try { return globalThis.localStorage?.getItem(ANSWERED_KEY) === '1'; } catch { return false; } };
+const rememberAnswer = () => { try { globalThis.localStorage?.setItem(ANSWERED_KEY, '1'); } catch { /* private mode */ } };
+
 let cachedAvailability = null;
 let availabilityProbePromise = null;
 
@@ -45,6 +51,7 @@ export async function isUserDataApiAvailable({ fetchImpl = globalThis.fetch, bas
         method: 'GET',
         credentials: 'same-origin',
       });
+      if (response.status >= 500 && hasAnswered()) return true;
       if (response.status === 404 || response.status >= 500) {
         cachedAvailability = false;
         return false;
@@ -56,8 +63,10 @@ export async function isUserDataApiAvailable({ fetchImpl = globalThis.fetch, bas
       }
       const available = response.status === 401 || response.status === 403 || response.ok;
       cachedAvailability = available;
+      if (available) rememberAnswer();
       return available;
     } catch {
+      if (hasAnswered()) return true;
       cachedAvailability = false;
       return false;
     } finally {

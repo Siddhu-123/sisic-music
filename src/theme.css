@@ -148,6 +148,11 @@ body {
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
 }
+/* Held on a touch screen, a song opens its menu; Safari would also select the text nearest to the finger. */
+@media (hover: none) and (pointer: coarse) {
+  body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+}
+input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; }
 h1, h2, h3, h4, p, dl, dd, ol, ul { margin: 0; }
 h1, h2, h3, h4 { font-weight: 700; line-height: 1.2; letter-spacing: -.012em; text-wrap: balance; }
 img { display: block; }
@@ -237,7 +242,7 @@ input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14p
 input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--text); }
 
 /* --- Choice chips and tabs ------------------------------------------------ */
-.explore-chip, .download-status-tab, .preset-button {
+.explore-chip, .preset-button {
   display: inline-flex; align-items: center; gap: 6px;
   min-height: 36px; padding: 0 14px;
   border-radius: var(--r-pill);
@@ -245,9 +250,9 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
   font-size: var(--fs-13); font-weight: 600; white-space: nowrap;
   transition: background-color .15s, color .15s;
 }
-.explore-chip:hover, .download-status-tab:hover, .preset-button:hover { background: var(--raised-hover); color: var(--text); }
-.explore-chip.is-active, .download-status-tab--active, .preset-button--active { background: var(--text); color: var(--bg); }
-.explore-chip.is-active:hover, .download-status-tab--active:hover, .preset-button--active:hover { background: var(--text); color: var(--bg); }
+.explore-chip:hover, .preset-button:hover { background: var(--raised-hover); color: var(--text); }
+.explore-chip.is-active, .preset-button--active { background: var(--text); color: var(--bg); }
+.explore-chip.is-active:hover, .preset-button--active:hover { background: var(--text); color: var(--bg); }
 
 /* --- Dialogs ---------------------------------------------------------------- */
 .modal-backdrop, .modal-overlay {
@@ -274,7 +279,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 }
 .panel-header h2, .modal-title { font-size: var(--fs-20); font-weight: 800; }
 .modal-subtitle, .song-review-panel__subtitle { margin-top: 2px; color: var(--muted); font-size: var(--fs-13); }
-.modal-footer, .panel-actions { display: flex; flex-wrap: wrap; gap: var(--s2); padding: var(--s4) var(--s5) var(--s5); }
+.modal-footer { display: flex; flex-wrap: wrap; gap: var(--s2); padding: var(--s4) var(--s5) var(--s5); }
 .navigation-confirm { z-index: 20000; }
 .navigation-confirm__dialog { width: min(440px, 100%); }
 .navigation-confirm__message { padding: 0 var(--s5); white-space: pre-wrap; color: var(--muted); font-size: var(--fs-15); overflow-wrap: anywhere; }
@@ -299,7 +304,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
     border-radius: var(--r-lg) var(--r-lg) 0 0;
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
-  .explore-chip, .download-status-tab, .preset-button { min-height: 44px; }
+  .explore-chip, .preset-button { min-height: 44px; }
   /* On a phone a tap anywhere on a tile plays it; the hold menu opens the artist or album. */
   .tile-face .song-metadata-link { pointer-events: none; }
   /* A finger-sized target around each artist and album link, without moving the text. */
@@ -339,7 +344,6 @@ select {
 
 .async-boundary { display: grid; gap: var(--s3); justify-items: start; max-width: 480px; margin: var(--s6) auto; padding: var(--s5); border-radius: var(--r-lg); background: var(--surface); }
 .async-boundary--modal { margin: 0; box-shadow: var(--lift); }
-.async-boundary__eyebrow { color: var(--muted); font-size: var(--fs-13); }
 .async-boundary__title { font-size: var(--fs-20); }
 .async-boundary__message { color: var(--muted); overflow-wrap: anywhere; }
 .async-boundary__actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
