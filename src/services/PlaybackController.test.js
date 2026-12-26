@@ -177,6 +177,28 @@ test('end of queue stops UI state, repeat all replays a single track, previous r
   c.audio.currentTime = 20; c.playPrev(); assert.equal(c.audio.currentTime, 0);
 });
 
+test('a record changed by hand goes back a song however far this one has played', async t => {
+  const { c } = fixture(t); c.setQueueAndPlay(songs, 1); await settle();
+  c.audio.currentTime = 100; c.playPrev({ restart: false }); await settle();
+  assert.equal(c.state.queueIndex, 0);
+});
+
+test('a record changed by hand plays the song it showed, also in smart shuffle', async t => {
+  const { c } = fixture(t); c.setQueueAndPlay(songs, 0); await settle();
+  c.update({ shuffleMode: 'smart' }); c.smartNextKey = 'c';
+  c.playNext({ reason: 'user-next', index: 1 }); await settle();
+  assert.equal(c.state.currentSong.songKey, 'b');
+});
+
+test('clearing what comes next leaves the song that is playing', async t => {
+  const { c } = fixture(t); c.setQueueAndPlay(songs, 0); await settle(); c.playNext(); await settle();
+  assert.equal(c.clearUpcoming(), true); await settle();
+  assert.deepEqual(c.state.queue.map(song => song.songKey), ['a', 'b']);
+  assert.equal(c.state.currentSong.songKey, 'b');
+  assert.equal(c.desiredPlaying, true);
+  assert.equal(c.clearUpcoming(), false);
+});
+
 test('previous logs a neutral user-prev event without incrementing skips', async t => {
   const { c } = fixture(t);
   c.setQueueAndPlay(songs.slice(0, 3)); await settle();

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ListOrdered, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { displayTrackTitle } from '../services/titleClean.js';
+import { QueueList } from './QueueList.jsx';
+import { queueEdits } from '../services/queueEdits.js';
 
-const SHOWN = 100;             // the list itself holds the rest
 const LEAVE_MS = 260;
 const EDGE_PX = 28;           // at the screen's right edge a swipe always means the drawer
 // Places where a sideways drag already means something.
-const BUSY = '.turntable__vinyl, .turntable__tonearm, .pitch, input, [role="slider"], .putaway, .playback-settings';
+const BUSY = '.turntable__vinyl, .turntable__tonearm, .pitch, input, [role="slider"], .putaway, .turnover, .playback-settings, .queue-drag-handle';
 
 /** The records that come next, standing at the right edge as big as the one that plays. */
 export function NextRecords({ upNext, onOpen }) {
@@ -21,13 +22,14 @@ export function NextRecords({ upNext, onOpen }) {
 
 /**
  * Up next: records in their sleeves, in a drawer that slides in from the right. Swipe left anywhere on the player
- * to open it, tap a record to play it.
+ * to open it, tap a record to play it, press Edit to move or remove records.
  */
-export function RecordDrawer({ pageRef, upNext, open, onOpenChange, onPlayItem, onEditList }) {
+export function RecordDrawer({ pageRef, upNext, open, onOpenChange, onPlayItem, player, tools }) {
   const layerRef = useRef(null);
   const boxRef = useRef(null);
   const [leaving, setLeaving] = useState(null); // the position being taken out
   const [visible, setVisible] = useState(open); // stays drawn while it slides shut
+  const [editing, setEditing] = useState(false);
 
   if (open && !visible) setVisible(true);
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
@@ -46,7 +48,7 @@ export function RecordDrawer({ pageRef, upNext, open, onOpenChange, onPlayItem, 
     };
     const onStart = event => {
       const touch = event.touches[0];
-      const free = open || !event.target.closest(BUSY) || touch.clientX > window.innerWidth - EDGE_PX;
+      const free = (open && !event.target.closest('.queue-drag-handle')) || !event.target.closest(BUSY) || touch.clientX > window.innerWidth - EDGE_PX;
       start = event.touches.length === 1 && free ? { x: touch.clientX, y: touch.clientY, at: event.timeStamp, moving: false } : null;
     };
     const onMove = event => {
@@ -73,7 +75,7 @@ export function RecordDrawer({ pageRef, upNext, open, onOpenChange, onPlayItem, 
       settle(far && event.type === 'touchend' ? !open : open);
     };
     const onWheel = event => {
-      if (Math.abs(event.deltaX) <= Math.abs(event.deltaY) || event.target.closest('.putaway__folders')) return;
+      if (Math.abs(event.deltaX) <= Math.abs(event.deltaY) || event.target.closest('.putaway, .turnover')) return;
       event.preventDefault(); // or the browser would go back a page
       if (event.timeStamp - rested > 250) turned = 0;
       rested = event.timeStamp;
@@ -118,19 +120,13 @@ export function RecordDrawer({ pageRef, upNext, open, onOpenChange, onPlayItem, 
       <button type="button" className="drawer-layer__shade" onClick={close} aria-label="Close up next" tabIndex={-1} />
       <section className="drawer" aria-label="Up next">
         <header className="drawer__top">
-          <h3>Up next{upNext.length > 0 && <small>{upNext.length}</small>}</h3>
-          <button type="button" className="icon-btn" onClick={onEditList} aria-label="Edit the list" title="Edit the list"><ListOrdered size={20} /></button>
+          <h3>Up next{upNext.length > 0 && <small>{upNext.length.toLocaleString()}</small>}</h3>
+          {editing && upNext.length > 0 && <button type="button" className="text-btn" onClick={queueEdits(player, tools?.addToast).clearNext}>Clear</button>}
+          {upNext.length > 0 && <button type="button" className="text-btn" aria-pressed={editing} onClick={() => setEditing(on => !on)}>{editing ? 'Done' : 'Edit'}</button>}
           <button type="button" className="icon-btn" onClick={close} aria-label="Close up next" title="Close"><X size={22} /></button>
         </header>
         <div ref={boxRef} className="drawer__box" tabIndex={-1}>
-          {upNext.slice(0, SHOWN).map(({ song, position }, index) => (
-            <button key={`${song.songKey || song.id}:${position}`} type="button" className={`drawer__record${index ? '' : ' drawer__record--next'}${leaving === position ? ' is-leaving' : ''}`} onClick={() => take(position)}>
-              <span className="drawer__sleeve"><span className="disc" /><AsyncArtworkImage song={song} size={index ? 96 : 500} alt="" /></span>
-              <span className="drawer__song"><strong>{displayTrackTitle(song.track)}</strong><span>{song.artist}</span></span>
-            </button>
-          ))}
-          {!upNext.length && <p className="drawer__empty">Nothing queued. Similar songs follow when this one ends.</p>}
-          {upNext.length > SHOWN && <button type="button" className="drawer__more" onClick={onEditList}>All {upNext.length} songs</button>}
+          <QueueList player={player} jobBySongKey={tools?.jobBySongKey} onRetry={tools?.onRetry} addToast={tools?.addToast} onPlayItem={take} editing={editing} lead leaving={leaving} />
         </div>
       </section>
     </div>

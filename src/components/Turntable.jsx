@@ -5,32 +5,40 @@ import { PitchFader } from './PitchFader.jsx';
 import { DeckDisplay } from './DeckDisplay.jsx';
 import { formatTime } from './componentUtils.jsx';
 import { DISC } from '../vinyl/disc.js';
-import { angleForPlace, createArm, placeOfRadius, placeUnderNeedle, radiusOfPlace } from '../vinyl/arm.js';
+import { alignedLength, angleForPlace, createArm, placeOfRadius, placeUnderNeedle, radiusOfPlace } from '../vinyl/arm.js';
 import { PlatterVoice, TURN_SECONDS } from '../vinyl/PlatterVoice.js';
 import { createRenderer } from '../vinyl/grooveRenderer.js';
 import { readGroovePicture } from '../services/groovePictures.js';
+import { displayTrackTitle } from '../services/titleClean.js';
+import { SleeveDisc } from './RecordSleeve.jsx';
 
 const DEG = 180 / Math.PI, TAU = Math.PI * 2;
 const TAP_MS = 180;           // a still finger for longer than this holds the record
+const LIFT_MS = 420;          // held this long without turning, the record comes off the platter
+const SWAP_MS = 260;          // the old record leaving and the next one arriving
 const LANDING_MS = 150;       // the arm coming down
-const REST_RADIUS = 1.24;     // the arm on its rest, beside the record
+const REST_RADIUS = 1.16;     // the arm on its rest, beside the record
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 /**
  * The deck. The groove's place under the needle comes from the audio clock, and both the arm and the turn of the
  * record follow from it, so the note being heard is the one the needle stands on.
+ *
+ * `display` draws the phone's lit panel, which stands on the deck between the record and the keys. `before` and `after`
+ * are the songs a lifted record makes room for; `swappedRef` tells the page that a hand has already changed the record.
  */
-export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleLyrics, children }) {
+export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleLyrics, display, before, after, swappedRef }) {
   const { audioRef, progressStore, isPlaying, isBuffering, isPlayRequested, rpm, pitchModifier, pitchRange, shuffleMode, repeatMode } = player;
   const songId = song.songKey || song.id || '';
   const deckRef = useRef(null);
   const vinylRef = useRef(null);
+  const carryRef = useRef(null);
   const armRef = useRef(null);
   const [grooveReady, setGrooveReady] = useState(false);
   const [canvasRound, setCanvasRound] = useState(0);
   const [hasLength, setHasLength] = useState(false);
-  const [mode, setMode] = useState(null); // null | record | arm
+  const [mode, setMode] = useState(null); // null | record | arm | swap
   const [note, setNote] = useState('');   // what the hand is doing, for the display
   const playerRef = useRef(player);
   useEffect(() => { playerRef.current = player; }, [player]);
@@ -81,7 +89,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
         const wanted = engine.isPlaying ? engine.targetMotorRate / TURN_SECONDS : 0;
         deck.spin += clamp(wanted - deck.spin, -dt, dt);
         speed = deck.spin; busy = true;
-        if (!deck.still) deck.angle += speed * dt;
+        if (!deck.still && deck.needle !== 'off') deck.angle += speed * dt;
       } else {
         const actual = engine.currentTime / TURN_SECONDS, guess = deck.place + (speed * dt), off = actual - guess;
         // The clock of an <audio> element ticks unevenly, so it steers the record rather than moving it.
@@ -92,11 +100,11 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
       }
 
       // In the groove the arm stands exactly at the note; it swings over only after a jump.
-      const wanted = deck.grip ? deck.grip.bearing : arm.bearingAt(turns ? radiusOfPlace(deck.place, turns) : REST_RADIUS);
+      const wanted = deck.grip ? deck.grip.bearing : arm.bearingAt(turns && deck.needle !== 'off' ? radiusOfPlace(deck.place, turns) : REST_RADIUS);
       const gap = wanted - (deck.bearing ?? wanted);
-      const jump = Math.abs(gap) > 0.004 && !deck.grip && !deck.hand;
+      const jump = Math.abs(gap) > 0.004 && !deck.grip && !deck.hand?.holding;
       deck.bearing = jump ? deck.bearing + (gap * (1 - Math.exp(-dt * 11))) : wanted;
-      armRef.current?.classList.toggle('turntable__tonearm--lifted', deck.needle === 'held' || !turns || (jump && Math.abs(gap) > 0.02));
+      armRef.current?.classList.toggle('turntable__tonearm--lifted', deck.needle === 'held' || deck.needle === 'off' || !turns || (jump && Math.abs(gap) > 0.02));
       busy ||= jump;
 
       paint(speed);
@@ -142,9 +150,10 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
       };
       plinth.style.removeProperty('--tonearm-width');
       let arm = read();
-      // A rigid arm cannot reach closer to the middle than this; make it just long enough for the last groove.
-      const short = Math.hypot(arm.pivot.x - arm.centre.x, arm.pivot.y - arm.centre.y) - (DISC.inner * arm.radius) - arm.length;
-      if (short > 0.5) { plinth.style.setProperty('--tonearm-width', `${armRef.current.offsetWidth * (1 + ((short + 2) / arm.length))}px`); arm = read(); }
+      // Cut the arm to the length at which the needle follows the groove, wherever the stylesheet puts the pivot.
+      const reach = alignedLength(Math.hypot(arm.pivot.x - arm.centre.x, arm.pivot.y - arm.centre.y), arm.radius);
+      if (Math.abs(reach - arm.length) > 0.5) { plinth.style.setProperty('--tonearm-width', `${armRef.current.offsetWidth * reach / arm.length}px`); arm = read(); }
+      plinth.style.setProperty('--rest-angle', `${(arm.bearingAt(REST_RADIUS) - deck.armLead) * DEG}deg`);
       deck.arm = arm; deck.bearing = null;
       const size = Math.round(arm.radius * 2 * Math.min(2, window.devicePixelRatio || 1));
       if (deck.grooves && deck.grooves.width !== size) { deck.grooves.width = size; deck.grooves.height = size; }
@@ -196,7 +205,11 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
 
   const letGo = useCallback(() => {
     const deck = moving.current, now = playerRef.current;
-    if (deck.hand) { clearTimeout(deck.hand.timer); if (deck.hand.holding) now.endScratch(); deck.hand = null; }
+    if (deck.hand) { clearTimeout(deck.hand.timer); clearTimeout(deck.hand.lift); if (deck.hand.holding) now.endScratch(); deck.hand = null; }
+    clearTimeout(deck.swap);
+    carryRef.current?.style.removeProperty('--carry-x');
+    carryRef.current?.style.removeProperty('--carry-y');
+    carryRef.current?.classList.remove('is-settling');
     if (deck.needle !== 'down') { clearTimeout(deck.landing); deck.needle = 'down'; now.setNeedleLifted(false); }
     deck.grip = null;
     setMode(null); setNote('');
@@ -207,6 +220,14 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
     return () => { document.removeEventListener('visibilitychange', onVisibility); letGo(); };
   }, [letGo, songId, wake]);
 
+  // Without this iOS answers a hold on the deck with its text loupe, selects the page and never reports the finger lifting.
+  useEffect(() => {
+    const plinth = deckRef.current;
+    const keepHold = event => { if (event.cancelable && event.target.closest('.turntable__vinyl, .turntable__tonearm')) event.preventDefault(); };
+    plinth.addEventListener('touchstart', keepHold, { passive: false });
+    return () => plinth.removeEventListener('touchstart', keepHold);
+  }, []);
+
   /* ---- Hands ---- */
   // The pointer from the plinth's corner, which is what the measurements use.
   const at = event => { const box = deckRef.current.getBoundingClientRect(); return { x: event.clientX - box.left, y: event.clientY - box.top }; };
@@ -216,12 +237,13 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
 
   const grabRecord = event => {
     const deck = moving.current;
-    if (event.button || !lengthInTurns() || deck.grip) return;
+    if (event.button || !lengthInTurns() || deck.grip || deck.hand || deck.needle !== 'down') return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     // A tap must not catch the record, or it would stop dead instead of running down.
-    const hand = { id: event.pointerId, around: aroundRecord(event), place: 0, travel: 0, holding: false };
+    const hand = { id: event.pointerId, around: aroundRecord(event), x: event.clientX, y: event.clientY, place: 0, travel: 0, holding: false };
     hand.timer = setTimeout(() => holdRecord(hand), TAP_MS);
+    hand.lift = setTimeout(() => liftRecord(hand), LIFT_MS);
     deck.hand = hand;
   };
   const holdRecord = hand => {
@@ -233,10 +255,51 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
     now.beginScratch(now.isPlaying);
     wake();
   };
+  // Held still, the record comes off the platter and follows the finger. The needle goes to its rest and the song waits.
+  const liftRecord = hand => {
+    const deck = moving.current, now = playerRef.current;
+    if (deck.hand !== hand) return;
+    if (hand.holding) { now.endScratch(); hand.holding = false; }
+    hand.lifted = true;
+    deck.needle = 'off';
+    now.setNeedleLifted(true);
+    navigator.vibrate?.(14);
+    setMode('swap');
+    setNote('Drag aside to change the record');
+    wake();
+  };
+  const carryRecord = (hand, event) => {
+    const across = event.clientX - hand.x, wide = moving.current.arm.radius, wanted = across < 0 ? after : before;
+    hand.to = wanted && Math.abs(across) > wide * 0.5 ? Math.sign(across) : 0;
+    // With nothing to come in from that side the record only gives a little.
+    carryRef.current.style.setProperty('--carry-x', `${wanted ? across : across * 0.25}px`);
+    carryRef.current.style.setProperty('--carry-y', `${clamp((event.clientY - hand.y) * 0.3, -wide * 0.3, wide * 0.3)}px`);
+    setNote(!wanted ? (across < 0 ? 'Nothing comes after this one' : 'Nothing came before this one') : hand.to ? `${across < 0 ? 'Next' : 'Back to'}: ${displayTrackTitle(wanted.song.track)}` : 'Drag aside to change the record');
+  };
+  const putRecordDown = (hand, cancelled) => {
+    const deck = moving.current, to = cancelled ? 0 : hand.to || 0, carry = carryRef.current;
+    deck.hand = null;
+    carry.classList.add('is-settling');
+    // The neighbours stand one record and a gap away, so this brings one of them to the spindle.
+    carry.style.setProperty('--carry-x', to ? `${to * 84}cqw` : '0px');
+    carry.style.setProperty('--carry-y', '0px');
+    if (to) setNote(displayTrackTitle((to < 0 ? after : before).song.track));
+    deck.swap = setTimeout(() => {
+      if (!to) { letGo(); wake(); return; }
+      if (swappedRef) swappedRef.current = true;
+      // The song on the old record must not stay muted: the player may keep that voice for later.
+      playerRef.current.setNeedleLifted(false);
+      deck.needle = 'down';
+      if (to < 0) playerRef.current.playNext({ reason: 'user-next', index: after.position }); else playerRef.current.playPrev({ restart: false });
+      deck.swap = setTimeout(() => { letGo(); wake(); }, 900); // the new song puts everything back before this
+    }, SWAP_MS);
+  };
   const turnRecord = event => {
     const deck = moving.current;
     const { hand } = deck;
     if (hand?.id !== event.pointerId) return;
+    if (hand.lifted) { carryRecord(hand, event); return; }
+    if (Math.hypot(event.clientX - hand.x, event.clientY - hand.y) > 9) clearTimeout(hand.lift);
     const around = aroundRecord(event);
     let moved = around - hand.around;
     moved -= Math.round(moved);
@@ -255,6 +318,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
     const deck = moving.current;
     const { hand } = deck;
     if (hand?.id !== event.pointerId) return;
+    if (hand.lifted) { putRecordDown(hand, event.type !== 'pointerup'); return; }
     const tap = event.type === 'pointerup' && !hand.holding;
     letGo();
     if (tap) player.togglePlay();
@@ -263,13 +327,13 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
 
   const liftArm = event => {
     const deck = moving.current;
-    if (event.button || !lengthInTurns() || deck.hand) return;
+    if (event.button || !lengthInTurns() || deck.hand || deck.needle === 'off') return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     clearTimeout(deck.landing);
     const bearing = deck.arm.bearingAt(radiusOfPlace(deck.place, lengthInTurns()));
-    deck.grip = { id: event.pointerId, bearing, lead: bearing - aroundPivot(event), moved: false };
+    deck.grip = { id: event.pointerId, bearing, lead: bearing - aroundPivot(event), from: deck.place };
     deck.needle = 'held';
     player.setNeedleLifted(true);
     setMode('arm');
@@ -287,6 +351,8 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
   const lowerArm = event => {
     const deck = moving.current;
     if (deck.grip?.id !== event.pointerId) return;
+    // A finger the system took away has chosen nothing: the needle goes back to where it was.
+    if (event.type !== 'pointerup') { deck.place = deck.grip.from; letGo(); wake(); return; }
     deck.grip = null;
     deck.needle = 'landing';
     setMode(null); setNote('');
@@ -317,7 +383,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
 
   return (
     <div className="turntable-shell" onPointerDownCapture={() => audioRef.current?.platter?.prepare()}>
-      <div className={`turntable${mode ? ` turntable--${mode}` : ''}${grooveReady ? ' turntable--cut' : ''}`}>
+      <div ref={carryRef} className={`turntable${mode ? ` turntable--${mode}` : ''}${grooveReady ? ' turntable--cut' : ''}`}>
         <div className="turntable__top" ref={deckRef}>
           <div className="turntable__platter-bed" style={{ '--label-size': `${DISC.label * 100}%` }}>
             <div
@@ -325,7 +391,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
               className="turntable__vinyl"
               role="slider"
               tabIndex={0}
-              aria-label="Record. Drag to turn it by hand, tap to start or stop"
+              aria-label="Record. Tap to start or stop, turn it by hand, or hold it and drag aside to change the song"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={0}
@@ -340,6 +406,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
                 <RecordSurface labelRatio={DISC.label} />
                 <div className="turntable__label">{artwork}</div>
               </div>
+              {mode === 'swap' && [['before', before], ['after', after]].map(([side, item]) => item && <SleeveDisc key={side} song={item.song} size={500} className={`turntable__waiting turntable__waiting--${side}`} />)}
             </div>
             {/* The lamp stays put while the record turns under it. */}
             <span className="turntable__light" aria-hidden="true" />
@@ -364,20 +431,22 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
             onLostPointerCapture={lowerArm}
             onKeyDown={event => stepWithKeys(event, 10)}
           >
+            {/* Needle at 48,60 and pivot at 470,60. The headshell is set at 24.3 degrees to the line between them, see arm.js. */}
             <svg viewBox="0 0 560 120" aria-hidden="true" focusable="false">
-              <path className="turntable__arm-grab" d="M470 60H340C270 60 240 88 180 88C150 88 130 82 112 74L36 44" />
-              <path className="turntable__arm-tube" d="M470 60H340C270 60 240 88 180 88C150 88 130 82 108 72" />
-              <path className="turntable__arm-shine" d="M470 57H340C268 57 240 85 180 85C151 85 131 79 109 69.5" />
-              <g transform="translate(112 74) rotate(21.5)">
-                <rect className="turntable__arm-collar" x="-12" y="-9" width="16" height="18" rx="3" />
-                <path className="turntable__headshell" d="M-12 -14H-62C-72 -14 -80 -9 -80 0S-72 14 -62 14H-12Z" />
-                <path className="turntable__finger" d="M-52 -14L-60 -34" />
-                <rect className="turntable__cartridge" x="-74" y="-8" width="34" height="16" rx="2" />
-                <circle className="turntable__stylus" cx="-68" cy="0" r="3" />
+              <path className="turntable__arm-grab" d="M470 60H335C262 60 240 106 184 106C160 106 142 102 118 92L48 60" />
+              <path className="turntable__arm-tube" d="M470 60H335C262 60 240 106 184 106C160 106 142 102 118 91.6" />
+              <path className="turntable__arm-shine" d="M470 57.5H335C260 57.5 238 103.5 184 103.5C161 103.5 143 99.5 119 89.2" />
+              <g transform="translate(117.3 91.3) rotate(24.3)">
+                <rect className="turntable__arm-collar" x="-10" y="-8.5" width="17" height="17" rx="3" />
+                <path className="turntable__finger" d="M-54 11C-56 22 -60 27 -70 30" />
+                <path className="turntable__headshell" d="M-9 -9L-28 -13H-74C-82 -13 -87 -8 -87 0S-82 13 -74 13H-28L-9 9Z" />
+                <path className="turntable__headshell-slots" d="M-30 -5H-48M-30 5H-48" />
+                <rect className="turntable__cartridge" x="-84" y="-9" width="26" height="18" rx="2.5" />
+                <circle className="turntable__stylus" cx="-76" cy="0" r="3.2" />
               </g>
-              <rect className="turntable__counterweight" x="497" y="36" width="44" height="48" rx="6" />
-              <path className="turntable__counterweight-line" d="M508 38V82M514 38V82" />
-              <path className="turntable__arm-tube" d="M470 60H500" />
+              <path className="turntable__arm-tube" d="M470 60H506" />
+              <rect className="turntable__counterweight" x="498" y="37" width="42" height="46" rx="6" />
+              <path className="turntable__counterweight-line" d="M508 38.5V81.500M514 38.5V81.5" />
               <circle className="turntable__gimbal" cx="470" cy="60" r="25" />
               <circle className="turntable__gimbal-cap" cx="470" cy="60" r="11" />
             </svg>
@@ -385,7 +454,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
 
         </div>
 
-        {children}
+        {display?.({ status, busy: Boolean(note) || !isPlaying })}
 
         <div className="turntable__front" role="group" aria-label="Turntable controls">
           <button type="button" className={`turntable__start${running ? ' is-on' : ''}`} onClick={player.togglePlay} aria-label={running ? 'Pause' : 'Play'} title={running ? 'Stop' : 'Start'}>
@@ -395,7 +464,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
             <button type="button" onClick={() => player.playPrev({ reason: 'user-prev' })} aria-label="Previous" title="Previous"><SkipBack fill="currentColor" /></button>
             <button type="button" onClick={() => player.playNext({ reason: 'user-next' })} aria-label="Next" title="Next"><SkipForward fill="currentColor" /></button>
           </div>
-          <DeckDisplay player={player} status={status} busy={Boolean(note) || !isPlaying} lyrics={lyrics} open={lyricsOpen} onToggle={onToggleLyrics} />
+          {!display && <DeckDisplay player={player} status={status} busy={Boolean(note) || !isPlaying} lyrics={lyrics} open={lyricsOpen} onToggle={onToggleLyrics} />}
           <div className="turntable__keys turntable__keys--order">
             <button type="button" className={shuffleMode !== 'off' ? 'is-active' : ''} onClick={player.toggleShuffle} aria-label={`Shuffle: ${shuffleMode}`} title={`Shuffle: ${shuffleMode}`}><Shuffle /></button>
             <button type="button" className={repeatMode !== 'off' ? 'is-active' : ''} onClick={player.toggleRepeat} aria-label={`Repeat: ${repeatMode}`} title={`Repeat: ${repeatMode}`}>{repeatMode === 'one' ? <Repeat1 /> : <Repeat />}</button>

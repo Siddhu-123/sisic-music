@@ -2,6 +2,20 @@
 // the groove radius. Lengths are in pixels as measured from the drawn deck; radii are shares of the record.
 import { DISC } from './disc.js';
 
+// The two grooves at which the needle lies exactly along the groove (Löfgren A, as real cartridges are set up).
+// Their sum fixes the headshell's angle and their product how far the needle must reach past the spindle.
+const near = 2 / (((1 + Math.SQRT1_2) / DISC.inner) + ((1 - Math.SQRT1_2) / DISC.outer));
+const far = 2 / (((1 - Math.SQRT1_2) / DISC.inner) + ((1 + Math.SQRT1_2) / DISC.outer));
+/** Pivot to needle for a pivot `distance` from the spindle, so the needle follows the groove all the way in. */
+export const alignedLength = (distance, radius) => Math.sqrt((distance * distance) + (near * far * radius * radius));
+/** The angle between the headshell and the line from pivot to needle, in radians. */
+export const headshellAngle = (length, radius) => Math.asin((near + far) * radius / (2 * length));
+/** How far the needle lies off the groove's direction at a groove radius, in radians. */
+export const trackingError = (distance, length, radius, share, angle) => {
+  const r = share * radius;
+  return Math.asin(((r * r) + (length * length) - (distance * distance)) / (2 * r * length)) - angle;
+};
+
 const limit = (value, low, high) => Math.max(low, Math.min(high, value));
 
 /**

@@ -1306,8 +1306,8 @@ export class PlaybackController {
     this.preloadNext();
     this.persist();
   };
-  playNext = ({ reason = 'auto-next' } = {}) => {
-    const index = this.nextIndex();
+  /** `index` names the song when the listener was shown which one comes; otherwise the queue decides. */
+  playNext = ({ reason = 'auto-next', index = this.nextIndex() } = {}) => {
     if (index < 0) return false;
     if (reason.startsWith('user')) {
       this.update({ skipsInQueue: this.state.skipsInQueue + 1 });
@@ -1317,9 +1317,10 @@ export class PlaybackController {
     const startedBy = reason.startsWith('user') ? 'user-next' : reason === 'error' ? 'error-skip' : 'auto-advance';
     return this.select(index, { startedBy });
   };
-  playPrev = () => {
+  /** Within the first seconds the song before; later the start of this one, unless `restart` is false. */
+  playPrev = ({ restart = true } = {}) => {
     if (!this.state.queue.length) return false;
-    if (this.audio?.currentTime > 3) { this.seek(0); return true; }
+    if (restart && this.audio?.currentTime > 3) { this.seek(0); return true; }
     const { queue, queueIndex, repeatMode } = this.state;
     for (let step = 1; step <= queue.length; step++) {
       const raw = queueIndex - step;
@@ -1504,6 +1505,15 @@ export class PlaybackController {
     this.stop(); this.cancelPreload(); this.originalQueue = []; this.failed.clear(); this.played.clear();
     this.recommendationAbort?.abort();
     this.update({ queue: [], manualQueue: [], queueIndex: 0, queueRevision: this.state.queueRevision + 1 }); this.persist();
+  };
+  /** Takes out everything after the song that is playing, which plays on. */
+  clearUpcoming = () => {
+    const queue = this.state.queue.slice(0, this.state.queueIndex + 1);
+    if (!queue.length || queue.length === this.state.queue.length) return false;
+    const kept = new Set(queue.map(keyOf));
+    this.update({ manualQueue: [] });
+    this.editQueue(queue, this.originalQueue.filter(song => kept.has(keyOf(song))));
+    return true;
   };
   fetchRecommendations = async (currentSong = this.state.currentSong) => {
     if (!this.active || !this.getRecommendations || !currentSong) return;

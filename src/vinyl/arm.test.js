@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { angleForPlace, createArm, placeOfRadius, placeUnderNeedle, radiusOfPlace } from './arm.js';
+import { alignedLength, angleForPlace, createArm, headshellAngle, placeOfRadius, placeUnderNeedle, radiusOfPlace, trackingError } from './arm.js';
 import { DISC } from './disc.js';
 
 const arm = createArm({ pivot: { x: 835, y: 215 }, centre: { x: 395, y: 390 }, length: 500, radius: 333 });
@@ -26,5 +26,15 @@ test('a lowered needle meets the groove that is passing under it', () => {
     assert.ok(Math.abs(place - 60) <= 0.51);
     const off = angleForPlace(arm, place, 180) - angle;
     assert.ok(Math.abs(off - Math.round(off)) < 0.002);
+  }
+});
+
+test('an aligned needle lies along the groove from the first note to the last', () => {
+  // The spindle and pivot as drawn on the wide deck and on a phone's, in shares of the record.
+  for (const distance of [1.422, 1.513]) {
+    const length = alignedLength(distance, 1), drawn = 24.3 * Math.PI / 180;
+    assert.ok(length > distance, 'the needle reaches past the spindle, as on a real arm');
+    assert.ok(Math.abs(headshellAngle(length, 1) - drawn) < 0.02);
+    for (let share = DISC.inner; share <= DISC.outer; share += 0.01) assert.ok(Math.abs(trackingError(distance, length, 1, share, drawn)) < 0.04);
   }
 });

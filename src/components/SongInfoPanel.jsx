@@ -1,27 +1,15 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { songLinkProps } from './songActions.js';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Play, SkipForward, Download, ListMusic, Plus, Trash2, RefreshCw, X, Copy, FolderOpen, Heart, Sparkles, Pencil } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { statusDetails } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { clockLabel } from '../services/memoryView.js';
-import {
-  cancelOffline,
-  formatOfflineBytes,
-  getOfflineState,
-  getOfflineStorageSummary,
-  isOffline,
-  offlineStateAfterError,
-  offlineStatusDetails,
-  sameOfflineState,
-  subscribeOffline,
-  toggleOfflineAction,
-} from '../services/offlineService.js';
+import { cancelOffline, formatOfflineBytes } from '../services/offlineService.js';
+import { useOfflineSong } from '../hooks/useOfflineSong.js';
+import { SongEditForm } from './SongEditForm.jsx';
 import { SongDetails } from './SongDetails.jsx';
-
-// The form opens under the buttons, often below the fold.
-const showEditForm = form => form?.scrollIntoView({ block: 'nearest' });
 
 export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue, onAddToPlaylist, onReview, onDelete, onMarkDuplicate, onRestoreDuplicate, onSave, onPrepare, onGoToArtist, onGoToAlbum, onGoToGenre, onToggleLike, isLiked = false, onMoreLikeThis, isDownloading = false, listeningMemory = null, library = [], songsByKey }) {
   const dialogRef = useDialogFocus(true, onClose);
@@ -33,77 +21,9 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
     return `Resting from autoplay until ${clockLabel(entry.cooldownUntil)}${skips ? ` — ${skips}` : ''}. Tapping it still plays.`;
   })();
   const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [offlineState, setOfflineState] = useState(() => getOfflineState(song));
-  const [offlineSummary, setOfflineSummary] = useState(null);
-  useEffect(() => {
-    let active = true;
-    const apply = () => {
-      const next = getOfflineState(song);
-      if (active) setOfflineState(prev => (sameOfflineState(prev, next) ? prev : next));
-      return next;
-    };
-    const refreshSummary = () => {
-      if (!song?.driveFileId || song?.isDeleted) return;
-      getOfflineStorageSummary().then(summary => {
-        if (active) setOfflineSummary(summary);
-      }).catch(() => {});
-    };
-    const refresh = (changedFileId = '', revalidateSaved = false) => {
-      if (!changedFileId || changedFileId === song?.driveFileId) {
-        const next = apply();
-        if ((next.status === 'idle' || (revalidateSaved && next.status === 'saved')) && song?.driveFileId) {
-          isOffline(song).then(() => { if (active) apply(); }).catch(() => {});
-        }
-        if (next.status !== 'saving') refreshSummary();
-      } else {
-        refreshSummary();
-      }
-    };
-    refresh('', true);
-    const unsubscribe = subscribeOffline(changedFileId => refresh(changedFileId, true));
-    return () => { active = false; unsubscribe(); };
-  }, [song]);
-  const offlineUi = offlineStatusDetails(offlineState);
-  const toggleOffline = async () => {
-    try {
-      await toggleOfflineAction(song, offlineState.status);
-    } catch (error) {
-      if (error?.name === 'AbortError') return;
-      const next = offlineStateAfterError(song, error);
-      setOfflineState(prev => (sameOfflineState(prev, next) ? prev : next));
-    }
-  };
-  const [form, setForm] = useState(() => ({
-      artist: song.artist || '',
-      track: song.track || '',
-      album: song.album || '',
-      genre: song.genre || '',
-      releaseDate: song.releaseDate || '',
-      description: song.description || '',
-      lyrics: song.lyrics || '',
-    }));
+  const offline = useOfflineSong(song);
+  const { state: offlineState, ui: offlineUi, summary: offlineSummary, toggle: toggleOffline } = offline;
   const unavailable = !song?.track && !song?.artist;
-  const toggleEditing = () => {
-    if (!editing) {
-      setForm({
-        artist: song.artist || '', track: song.track || '', album: song.album || '', genre: song.genre || '',
-        releaseDate: song.releaseDate || '', description: song.description || '', lyrics: song.lyrics || '',
-      });
-    }
-    setEditing(value => !value);
-  };
-
-  const setField = (field, value) => setForm(previous => ({ ...previous, [field]: value }));
-  const save = async () => {
-    setSaving(true);
-    try {
-      await onSave?.(song, form);
-      setEditing(false);
-    } finally {
-      setSaving(false);
-    }
-  };
 
   return (
     <div className="modal-backdrop modal-backdrop--side" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
@@ -157,29 +77,14 @@ export function SongInfoPanel({ song, onClose, onPlay, onPlayNext, onAddToQueue,
           )}
           {(!song.driveFileId || song.isDeleted) && <button type="button" className="panel-action-btn" onClick={() => onPrepare?.(song)} disabled={isDownloading}><Download size={16} /> Prepare on Drive</button>}
           <button type="button" className="panel-action-btn" onClick={() => onReview?.(song)}><RefreshCw size={16} /> Change source</button>
-          {onSave && <button type="button" className="panel-action-btn" onClick={toggleEditing} aria-expanded={editing}><Pencil size={16} /> {editing ? 'Cancel edit' : 'Edit details'}</button>}
+          {onSave && <button type="button" className="panel-action-btn" onClick={() => setEditing(value => !value)} aria-expanded={editing}><Pencil size={16} /> {editing ? 'Cancel edit' : 'Edit details'}</button>}
           {onMarkDuplicate && <button type="button" className="panel-action-btn" onClick={() => onMarkDuplicate(song)}><Copy size={16} /> Mark duplicate</button>}
           {onRestoreDuplicate && <button type="button" className="panel-action-btn" onClick={() => onRestoreDuplicate(song)}><FolderOpen size={16} /> Restore to library</button>}
           {onDelete && song.driveFileId && <button type="button" className="panel-action-btn panel-action-btn--danger" onClick={() => onDelete(song)}><Trash2 size={16} /> Delete</button>}
         </div>
         {offlineState.status === 'failed' && offlineState.error && <p role="alert" className="song-info-panel__note song-info-panel__note--error">{offlineState.error}</p>}
 
-        {editing && (
-          <div className="song-info-panel__edit-form" ref={showEditForm}>
-            <div className="song-info-panel__edit-grid">
-              <label>Artist<input value={form.artist} onChange={event => setField('artist', event.target.value)} /></label>
-              <label>Title<input value={form.track} onChange={event => setField('track', event.target.value)} /></label>
-              <label>Album<input value={form.album} onChange={event => setField('album', event.target.value)} /></label>
-              <label>Genre<input value={form.genre} onChange={event => setField('genre', event.target.value)} /></label>
-              <label>Release date<input value={form.releaseDate} onChange={event => setField('releaseDate', event.target.value)} placeholder="YYYY-MM-DD" /></label>
-            </div>
-            <label>Description<textarea rows="3" value={form.description} onChange={event => setField('description', event.target.value)} /></label>
-            <label>Lyrics<textarea rows="7" value={form.lyrics} onChange={event => setField('lyrics', event.target.value)} /></label>
-            <button className="btn-primary song-info-panel__save" onClick={save} disabled={saving || !form.artist?.trim() || !form.track?.trim()}>
-              {saving ? 'Saving…' : 'Save details to Drive'}
-            </button>
-          </div>
-        )}
+        {editing && <SongEditForm song={song} onSave={onSave} onDone={() => setEditing(false)} />}
 
         <SongDetails
           song={song} library={library} songsByKey={songsByKey} onPlay={onPlay} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onGoToGenre={onGoToGenre}

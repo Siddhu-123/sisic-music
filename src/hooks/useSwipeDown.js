@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 // Places where a downward drag already means something: the record, sliders and scrolling lists.
-const BUSY = '.turntable__top, .pitch, .sleeve, .putaway, .drawer-layer, input, [role="slider"], .expanded-player__lyrics, .playback-settings';
+const BUSY = '.turntable__top, .pitch, .deck-panel__words, .turnover, .sleeve, .putaway, .drawer-layer, input, [role="slider"], .expanded-player__lyrics, .playback-settings';
 const CLOSE_AFTER = 110;
 
 /** Touch: drag the full-screen page down from its top to close it. */

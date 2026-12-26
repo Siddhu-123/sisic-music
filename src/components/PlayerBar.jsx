@@ -36,6 +36,8 @@ export function PlayerBar({
   onOpenEqualizer,
   onMoreLikeThis,
   onSearchLibrary,
+  details,
+  queueTools,
 }) {
   const { progress, duration } = usePlaybackProgress(player);
   const { route, openPanel, closePanel } = useHashRoute();
@@ -183,8 +185,9 @@ export function PlayerBar({
               onGoToArtist={onGoToArtist}
               onGoToAlbum={onGoToAlbum}
               onClose={() => setIsExpanded(false)}
-              onToggleQueue={onToggleQueue}
-              onOpenSongInfo={onOpenSongInfo}
+              onPlay={onPlay}
+              details={details}
+              queueTools={queueTools}
               onAddToPlaylist={onAddToPlaylist}
               onFileInPlaylist={onFileInPlaylist}
               playlists={playlists}

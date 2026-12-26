@@ -2659,7 +2659,7 @@ function App() {
     const updated = { ...song, ...(localSong || {}), ...(remoteSong || {}), ...nextUpdates, songKey: song.songKey, syncStatus: queuedForDrive ? 'queued' : 'done' };
     setDriveIndexSongs(prev => prev.map(item => item.songKey === song.songKey ? { ...item, ...updated } : item));
     setDriveDuplicateSongs(prev => prev.map(item => item.songKey === song.songKey ? { ...item, ...updated } : item));
-    setSongInfo(updated);
+    if (songInfoKeyRef.current === song.songKey) setSongInfo(updated); // the open player saves from the back of its cover
     addToast(queuedForDrive
       ? `Saved “${displayTrackTitle(updated.track)}” on this device. Drive follows shortly.`
       : DRIVE_FOLDER_ID
@@ -3703,6 +3703,8 @@ function App() {
         onFileInPlaylist={handleFileInPlaylist}
         playlists={visiblePlaylists}
         playlistPreviews={playlistPreviewSongs}
+        details={{ library: effectiveDriveSongs, songsByKey: allSongsByKey, onSave: handleSaveSongMetadata, onMarkDuplicate: duplicateSongKeySet.has(player.currentSongKey) ? undefined : handleMarkDuplicate, onGoToGenre: song => goToMetadata('genre', song) }}
+        queueTools={{ jobBySongKey, onRetry: handlePrepare, addToast }}
         onDelete={handleDeleteReadySong}
         onReview={song => setReviewSong(allSongsByKey.get(song.songKey) || song)}
         onPrepare={handlePrepare}

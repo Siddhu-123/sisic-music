@@ -3,11 +3,13 @@ import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
 import { songLinkProps } from './songActions.js';
 import { ProgressSlider } from './ProgressSlider.jsx';
 import { LyricsPanel } from './LyricsPanel.jsx';
+import { DeckPanel } from './DeckDisplay.jsx';
+import { SleeveBack } from './SleeveBack.jsx';
 import { useSongLyrics } from '../services/syncedLyrics.js';
 import { useBestPartStart } from '../services/bestPart.js';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Flame, ListMusic, Search, Sliders, Sparkles } from 'lucide-react';
+import { ChevronDown, Flame, Search, Sliders, Sparkles } from 'lucide-react';
 import { Turntable } from './Turntable.jsx';
 import { formatTime } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
@@ -30,8 +32,7 @@ export function ExpandedPlayer({
   onClose,
   onToggleLike,
   isLiked = false,
-  onToggleQueue,
-  onOpenSongInfo,
+  onPlay,
   onAddToPlaylist,
   onFileInPlaylist,
   playlists,
@@ -42,12 +43,17 @@ export function ExpandedPlayer({
   onOpenEqualizer,
   onMoreLikeThis,
   onSearchLibrary,
+  details,
+  queueTools,
 }) {
   const { currentSong, queue, queueIndex, playQueueItem } = player;
   const [libraryQuery, setLibraryQuery] = useState('');
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [shelf, setShelf] = useState(null); // where the sleeve can go: null | dragging | open
+  const [turned, setTurned] = useState(null); // the song whose sleeve shows its back, also when the next one starts
+  const sleeveRef = useRef(null);
+  const swappedRef = useRef(false); // a hand has just put this record on
   const stacked = useCompactLayout('(max-width: 960px)');
   const lyrics = useSongLyrics(currentSong);
   const room = useCoverColour(currentSong);
@@ -68,7 +74,8 @@ export function ExpandedPlayer({
   const songId = currentSong?.songKey || currentSong?.id || '';
   const lastSongRef = useRef(songId);
   useEffect(() => {
-    const page = dialogRef.current, changed = lastSongRef.current && songId && lastSongRef.current !== songId;
+    const page = dialogRef.current, changed = lastSongRef.current && songId && lastSongRef.current !== songId && !swappedRef.current;
+    swappedRef.current = false;
     lastSongRef.current = songId;
     if (!page || !changed || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
     const disc = page.querySelector('.sleeve__disc'), sleeve = page.querySelector('.sleeve__cover'), platter = page.querySelector('.turntable__vinyl-surface');
@@ -93,11 +100,10 @@ export function ExpandedPlayer({
   if (!currentSong) return null;
 
   const upNext = selectUpcomingQueueItems({ queue, queueIndex, currentSong });
-  const openLyrics = () => {
-    if (stacked) dialogRef.current.querySelector('.expanded-player__lyrics').scrollIntoView({ behavior: 'smooth' });
-    else setLyricsOpen(open => !open);
-  };
-  // On a phone these stand between the record and its keys, on a wide screen under the sleeve and the deck.
+  // A lifted record makes room for songs that can be played, as the Next and Previous keys do.
+  const before = queue.slice(0, queueIndex).findLast(song => song.driveFileId), after = upNext.find(item => item.song.driveFileId);
+  const openLyrics = () => setLyricsOpen(open => !open);
+  // On a phone these stand in the deck's own display, on a wide screen under the sleeve and the deck.
   const about = (
     <div className="expanded-player__song">
       <div className="expanded-player__info">
@@ -154,25 +160,24 @@ export function ExpandedPlayer({
               <Sparkles size={20} />
             </button>
           )}
-          <button type="button" className="icon-btn" onClick={() => setDrawerOpen(true)} aria-label="Up next" title="Up next">
-            <ListMusic size={21} />
-          </button>
         </div>
       </header>
 
-      <RecordDrawer pageRef={dialogRef} upNext={upNext} open={drawerOpen} onOpenChange={setDrawerOpen} onPlayItem={playQueueItem} onEditList={() => { setDrawerOpen(false); onToggleQueue(); }} />
+      <RecordDrawer pageRef={dialogRef} upNext={upNext} open={drawerOpen} onOpenChange={setDrawerOpen} onPlayItem={playQueueItem} player={player} tools={queueTools} />
 
-      <div className={`expanded-player__body${lyricsOpen ? ' is-reading' : ''}`} inert={drawerOpen}>
+      <div className={`expanded-player__body${lyricsOpen && !stacked ? ' is-reading' : ''}`} inert={drawerOpen}>
         <div className="expanded-player__cover">
           <RecordSleeve
             key={songId}
+            coverRef={sleeveRef}
+            isAway={Boolean(turned) && (turned.songKey || turned.id || '') === songId}
             song={currentSong}
             isLiked={isLiked}
             playlists={playlists}
             previews={playlistPreviews}
             shelf={shelf}
             onShelf={setShelf}
-            onInfo={onOpenSongInfo}
+            onInfo={() => setTurned(currentSong)}
             onLike={onToggleLike}
             onFile={onFileInPlaylist}
             onNewPlaylist={onAddToPlaylist}
@@ -190,15 +195,18 @@ export function ExpandedPlayer({
             lyrics={lyrics}
             lyricsOpen={lyricsOpen}
             onToggleLyrics={openLyrics}
-          >
-            {stacked && <>{about}{time}</>}
-          </Turntable>
+            before={before && { song: before }}
+            after={after}
+            swappedRef={swappedRef}
+            display={stacked ? state => <DeckPanel {...state} player={player} song={currentSong} lyrics={lyrics} open={lyricsOpen} onToggle={openLyrics} title={about} time={time} /> : null}
+          />
           {!stacked && time}
         </div>
 
-        {(stacked || lyricsOpen) && <div className="expanded-player__words">{!stacked && about}<div className="expanded-player__lyrics"><LyricsPanel player={player} song={currentSong} /></div></div>}
+        {!stacked && lyricsOpen && <div className="expanded-player__words">{about}<div className="expanded-player__lyrics"><LyricsPanel player={player} song={currentSong} /></div></div>}
         <NextRecords upNext={upNext} onOpen={() => setDrawerOpen(true)} />
       </div>
+      {turned && <SleeveBack song={turned} sleeveRef={sleeveRef} onClose={() => setTurned(null)} onPlay={onPlay} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} {...details} />}
     </div>,
     document.body,
   );

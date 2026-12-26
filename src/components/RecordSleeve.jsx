@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FolderOpen, Heart, X } from 'lucide-react';
+import { FolderOpen, Heart, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { displayTrackTitle } from '../services/titleClean.js';
 
@@ -8,13 +8,12 @@ const DOUBLE_MS = 260;        // a second tap within this time is a double tap
 const EDGE_PX = 70;           // near the shelf's ends it scrolls by itself
 
 /**
- * The record's sleeve, as big as the record. Tap: song information. Double tap: like, a heart sticker. Hold and
- * drag: put it with a playlist, take it to the market for another copy, or bin it. `shelf` (null, dragging or
+ * The record's sleeve, as big as the record. Tap: turn it over and read its back. Double tap: like, a heart sticker. Hold and
+ * drag: put it with a playlist, swap it for another copy, or delete it. `shelf` (null, dragging or
  * open) is kept by the player, whose Put away button opens the same places for anyone who would rather press.
  */
-export function RecordSleeve({ song, isLiked, playlists, previews, shelf, onShelf: setShelf, onInfo, onLike, onFile, onNewPlaylist, onMarket, onBin }) {
+export function RecordSleeve({ coverRef: sleeveRef, isAway, song, isLiked, playlists, previews, shelf, onShelf: setShelf, onInfo, onLike, onFile, onNewPlaylist, onMarket, onBin }) {
   const ghostRef = useRef(null);
-  const sleeveRef = useRef(null);
   const shelfRef = useRef(null);
   const pressRef = useRef(null);
   const tapRef = useRef(null);
@@ -27,7 +26,7 @@ export function RecordSleeve({ song, isLiked, playlists, previews, shelf, onShel
     const keepStill = event => { if (pressRef.current?.lifted && event.cancelable) event.preventDefault(); };
     sleeve.addEventListener('touchmove', keepStill, { passive: false });
     return () => { sleeve.removeEventListener('touchmove', keepStill); clearTimeout(pressRef.current?.timer); clearTimeout(tapRef.current); setShelf(null); };
-  }, [setShelf]);
+  }, [setShelf, sleeveRef]);
   useEffect(() => {
     if (!shelf) return undefined;
     const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); pressRef.current = null; setShelf(null); setOver(''); } };
@@ -44,7 +43,7 @@ export function RecordSleeve({ song, isLiked, playlists, previews, shelf, onShel
       const press = pressRef.current, box = shelfRef.current?.getBoundingClientRect();
       if (press && box) {
         place(press);
-        if (press.y > box.top && press.x < box.right + EDGE_PX) shelfRef.current.scrollLeft += press.x < box.left + EDGE_PX ? -9 : press.x > box.right - EDGE_PX ? 9 : 0;
+        if (press.y > box.top - 20 && press.y < box.bottom) shelfRef.current.scrollTop += press.y < box.top + EDGE_PX ? -8 : press.y > box.bottom - EDGE_PX ? 8 : 0;
       }
       frame = requestAnimationFrame(roll);
     };
@@ -105,13 +104,13 @@ export function RecordSleeve({ song, isLiked, playlists, previews, shelf, onShel
   const spot = { over, onPick: act };
   return (
     <>
-      <div className={`sleeve${shelf === 'dragging' ? ' is-out' : ''}`}>
+      <div className={`sleeve${shelf === 'dragging' ? ' is-out' : ''}${isAway ? ' is-away' : ''}`}>
         <SleeveDisc song={song} className="sleeve__disc" />
         <button
           ref={sleeveRef}
           type="button"
           className="sleeve__cover"
-          aria-label={`Information about ${title}`}
+          aria-label={`Turn over the cover of ${title}`}
           onPointerDown={press}
           onPointerMove={move}
           onPointerUp={release}
@@ -127,18 +126,18 @@ export function RecordSleeve({ song, isLiked, playlists, previews, shelf, onShel
       {shelf && (
         <div className={`putaway putaway--${shelf}`} role="group" aria-label={`Put ${title} away`}>
           <button type="button" className="putaway__back" onClick={close} aria-label="Close" tabIndex={-1} />
-          <p className="putaway__hint" aria-live="polite">{over === 'market' ? 'Look for another copy' : over === 'bin' ? 'Delete this song' : over === 'new' ? 'Start a new playlist' : over ? `Put in ${playlists.find(item => `list:${item.playlistKey}` === over)?.name || ''}` : shelf === 'open' ? 'Where should it go?' : 'Drop it in a folder, the market or the bin'}</p>
-          <DropSpot {...spot} id="market" className="market" label={song.driveFileId ? 'Look for another copy' : 'Get this song'}>
-            <span className="market__awning" /><span className="market__stall"><strong>{song.driveFileId ? 'Swap the copy' : 'Get this song'}</strong><small>Fix source</small></span>
-          </DropSpot>
+          <p className="putaway__hint" aria-live="polite">{over === 'market' ? 'Look for another copy' : over === 'bin' ? 'Delete this song' : over === 'new' ? 'Start a new playlist' : over ? `Put in ${playlists.find(item => `list:${item.playlistKey}` === over)?.name || ''}` : shelf === 'open' ? 'Put this record away' : 'Drop it on a playlist'}</p>
           <div className="putaway__folders" ref={shelfRef}>
+            <DropSpot {...spot} id="new" className="folder folder--new" label="New playlist"><span className="folder__pile"><span className="folder__cover"><Plus size={30} aria-hidden="true" /></span></span><span className="folder__name"><strong>New playlist</strong></span></DropSpot>
             {playlists.map(playlist => <DropSpot {...spot} key={playlist.playlistKey} id={`list:${playlist.playlistKey}`} className="folder" label={`Add to ${playlist.name}`}>
               <FolderCovers songs={previews?.get(playlist.playlistKey)} />
               <span className="folder__name"><strong>{playlist.name}</strong><small>{playlist.count}</small></span>
             </DropSpot>)}
-            <DropSpot {...spot} id="new" className="folder folder--new" label="New playlist"><FolderCovers /><span className="folder__name"><strong>New playlist</strong></span></DropSpot>
           </div>
-          <DropSpot {...spot} id="bin" className="dustbin" label="Delete this song"><span className="dustbin__lid" /><span className="dustbin__can" /><small>Bin</small></DropSpot>
+          <div className="putaway__dock">
+            <DropSpot {...spot} id="market" className="dock-spot" label={song.driveFileId ? 'Look for another copy' : 'Get this song'}><RefreshCw aria-hidden="true" /><strong>{song.driveFileId ? 'Swap copy' : 'Get this song'}</strong></DropSpot>
+            <DropSpot {...spot} id="bin" className="dock-spot dock-spot--bin" label="Delete this song"><Trash2 aria-hidden="true" /><strong>Delete</strong></DropSpot>
+          </div>
           {shelf === 'open' && <button type="button" className="icon-btn putaway__close" onClick={close} aria-label="Close" autoFocus><X size={24} /></button>}
           {shelf === 'dragging' && <span ref={ghostRef} className="putaway__ghost"><SleeveDisc song={song} /><AsyncArtworkImage song={song} size={500} alt="" /></span>}
         </div>
@@ -158,8 +157,8 @@ export function SleeveTools({ song, isLiked, onLike, shelf, onShelf }) {
 }
 
 /** The record inside a sleeve. */
-export function SleeveDisc({ song, className = '' }) {
-  return <span className={`disc ${className}`} aria-hidden="true"><span className="disc__label"><AsyncArtworkImage song={song} size={96} alt="" /></span></span>;
+export function SleeveDisc({ song, className = '', size = 96 }) {
+  return <span className={`disc ${className}`} aria-hidden="true"><span className="disc__label"><AsyncArtworkImage song={song} size={size} alt="" /></span></span>;
 }
 
 /** A playlist as a pile of its covers: the first in full, two more showing behind it. */

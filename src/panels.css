@@ -60,7 +60,13 @@ body:has(.expanded-player) .queue-panel { z-index: 70; bottom: 0; }
 .queue-section:last-child .queue-section__label { padding-right: var(--s5); }
 .queue-list { position: relative; flex: 1; min-height: 0; padding: 0 var(--s3) var(--s5) 0; overflow-y: auto; overscroll-behavior: contain; }
 .queue-list > .load-more-btn { width: 100%; margin-top: var(--s3); }
-.queue-item { position: relative; display: flex; align-items: center; gap: var(--s3); min-height: 60px; padding: 6px var(--s2); border-radius: var(--r-sm); cursor: pointer; }
+.queue-item { position: relative; display: flex; align-items: center; gap: var(--s2); min-height: 64px; padding: 4px var(--s2); border-radius: var(--r-sm); }
+.queue-item__play { display: flex; flex: 1; align-items: center; gap: var(--s3); min-width: 0; min-height: 52px; color: inherit; text-align: left; }
+/* A sleeve with its record looking out. */
+.queue-item__sleeve { --disc-out: 24%; position: relative; display: block; flex: none; width: 48px; aspect-ratio: 1; margin-right: 10px; }
+.queue-item__sleeve .disc { translate: var(--disc-out) 0; transition: translate .24s var(--ease); box-shadow: 0 2px 6px rgba(0, 0, 0, .4); }
+.queue-item__sleeve img { position: relative; display: block; width: 100%; height: 100%; border-radius: 2px; object-fit: cover; box-shadow: 1px 0 5px rgba(0, 0, 0, .4); }
+.queue-item__play:is(:hover, :focus-visible) .disc { translate: calc(var(--disc-out) + 9%) 0; }
 .queue-item:hover { background: var(--raised); }
 .queue-item--active { background: var(--raised); }
 .queue-item--active .queue-item__title { color: var(--accent-text); }
@@ -72,9 +78,8 @@ body:has(.expanded-player) .queue-panel { z-index: 70; bottom: 0; }
 .queue-item__artist { color: var(--muted); font-size: var(--fs-13); }
 .queue-why { color: var(--muted); font-size: var(--fs-12); }
 .queue-why__text::before { content: ": "; }
-.queue-item .icon-btn { width: 32px; height: 32px; }
-.queue-drag-handle.icon-btn { flex: none; width: 24px; margin: 0 -6px 0 -8px; color: var(--faint); cursor: grab; touch-action: none; }
-.queue-item__actions { display: flex; flex: none; }
+.queue-item .icon-btn { flex: none; width: 40px; height: 40px; margin-right: -6px; }
+.queue-item .queue-drag-handle.icon-btn { width: 32px; height: 48px; margin: 0 -4px 0 -10px; color: var(--faint); cursor: grab; touch-action: none; }
 .queue-pill { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--muted); font-size: var(--fs-12); }
 .queue-pill--error { color: var(--danger); }
 .queue-pill__retry { min-height: 28px; padding: 0 6px; color: var(--accent-text); font-weight: 600; }
@@ -85,11 +90,6 @@ body:has(.expanded-player) .queue-panel { z-index: 70; bottom: 0; }
 .queue-item__bars--paused span { animation: none; transform: scaleY(.3); }
 @keyframes eq-bar { from { transform: scaleY(.3); } to { transform: scaleY(1); } }
 .queue-loading { position: fixed; right: 0; top: 0; bottom: var(--dock-h, 96px); z-index: 45; width: min(400px, 100vw); padding: var(--s7) var(--s6); background: var(--surface); color: var(--muted); }
-@media (hover: hover) and (min-width: 769px) {
-  .queue-item__actions { position: absolute; right: 4px; padding-left: var(--s2); background: var(--raised); border-radius: var(--r-sm); opacity: 0; }
-  .queue-item:hover .queue-item__actions, .queue-item:focus-within .queue-item__actions { opacity: 1; }
-}
-
 /* ---------- Song info ---------- */
 .modal-backdrop--side { padding: 0; background: transparent; z-index: 65; }
 .song-info-panel { position: absolute; bottom: var(--player-h, 88px); overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--s6); }
@@ -322,7 +322,6 @@ h3 + .taste-note { margin-top: calc(-1 * var(--s2)); }
   .queue-item .icon-btn { width: 44px; height: 44px; margin-right: -8px; }
   .queue-drag-handle.icon-btn { width: 36px; margin: 0 -10px; }
   /* Reordering is done with the handle here; the arrows stay for screen readers and keyboards. */
-  .queue-item__actions .icon-btn:not(:last-child):not(:focus-visible) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .song-review-candidate { grid-template-columns: minmax(0, 1fr); }
   .song-review-panel__actions .panel-action-btn { width: 100%; }
   .taste-artists { grid-template-columns: minmax(0, 1fr); }
