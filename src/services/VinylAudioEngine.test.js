@@ -109,6 +109,7 @@ test('play proceeds immediately without blocking on a suspended or interrupted A
     state: 'interrupted',
     resume: () => { resumeCalls += 1; return new Promise(() => {}); },
   };
+  engine.graph.isAttachedTo = () => true; // the equalizer is on, so the song sounds through the context
   await engine.play();
   assert.equal(resumeCalls, 1);
   assert.equal(engine.isPlaying, true);

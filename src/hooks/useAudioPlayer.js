@@ -12,7 +12,7 @@ import {
 import { subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.js';
 
 export const ACTIONS = ['loadAndPlay', 'configurePlayback', 'togglePlay', 'play', 'pause', 'seek', 'changeVolume', 'toggleMute', 'setRpm',
-  'setPitchModifier', 'setPitchRange', 'beginScratch', 'setScratchAngularVelocity', 'endScratch', 'setNeedleLifted', 'clearError',
+  'setPitchModifier', 'setPitchRange', 'beginScratch', 'scratchTo', 'endScratch', 'setNeedleLifted', 'clearError',
   'setPlayerError', 'stop', 'playNext', 'playPrev', 'enqueueNext', 'addToQueue', 'removeFromQueue', 'reorderQueue', 'clearQueue',
   'getQueueSnapshot', 'restoreQueueSnapshot',
   'setQueueAndPlay', 'playQueueItem', 'toggleShuffle', 'toggleRepeat', 'setEqPreset', 'setBandGain', 'setEqGains', 'setEqEnabled', 'setCrossfade', 'setLoudnessLevelling', 'setReverbPreset', 'setSleepTimer',

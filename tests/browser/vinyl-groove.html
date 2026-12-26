@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Sisic groove prototype</title><link rel="icon" href="data:,">
+</head>
+<body>
+<main class="lab">
+  <section class="lab__deck">
+    <div class="turntable-shell">
+      <div class="turntable" id="deck">
+        <div class="turntable__platter-bed" style="--label-size:40%">
+          <div class="turntable__vinyl" id="record" tabindex="0" role="slider" aria-label="Record. Drag to scratch" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="turntable__vinyl-surface">
+              <canvas class="turntable__grooves" id="grooves"></canvas>
+              <div class="turntable__label" id="label"><b id="label-title"></b><span>45 rpm</span><i id="label-time"></i></div>
+            </div>
+          </div>
+          <span class="turntable__spindle"></span>
+        </div>
+        <span class="turntable__armbase"></span><span class="turntable__armrest"></span>
+        <button type="button" class="turntable__tonearm" id="arm" aria-label="Tonearm. Hold to lift, let go to play from there">
+          <svg viewBox="0 0 560 120" aria-hidden="true">
+            <path class="turntable__arm-grab" d="M470 60H340C270 60 240 88 180 88C150 88 130 82 112 74L36 44"/>
+            <path class="turntable__arm-tube" d="M470 60H340C270 60 240 88 180 88C150 88 130 82 108 72"/>
+            <path class="turntable__arm-shine" d="M470 57H340C268 57 240 85 180 85C151 85 131 79 109 69.5"/>
+            <g transform="translate(112 74) rotate(21.5)">
+              <rect class="turntable__arm-collar" x="-12" y="-9" width="16" height="18" rx="3"/>
+              <path class="turntable__headshell" d="M-12 -14H-62C-72 -14 -80 -9 -80 0S-72 14 -62 14H-12Z"/>
+              <path class="turntable__finger" d="M-52 -14L-60 -34"/>
+              <rect class="turntable__cartridge" x="-74" y="-8" width="34" height="16" rx="2"/>
+              <circle class="turntable__stylus" cx="-68" cy="0" r="3"/>
+            </g>
+            <rect class="turntable__counterweight" x="497" y="36" width="44" height="48" rx="6"/>
+            <path class="turntable__counterweight-line" d="M508 38V82M514 38V82"/>
+            <path class="turntable__arm-tube" d="M470 60H500"/>
+            <circle class="turntable__gimbal" cx="470" cy="60" r="25"/><circle class="turntable__gimbal-cap" cx="470" cy="60" r="11"/>
+          </svg>
+        </button>
+      </div>
+      <div class="turntable__controls">
+        <button type="button" class="turntable__start" id="start" aria-label="Start or stop the platter"><span>Start<br>Stop</span></button>
+        <div class="turntable__rpm-control"><button type="button" data-rpm="33">33</button><button type="button" data-rpm="45" class="is-active">45</button></div>
+      </div>
+      <p class="turntable__readout" id="readout">Cutting the record…</p>
+    </div>
+  </section>
+
+  <aside class="lab__side">
+    <div class="lab__loupe"><canvas id="loupe" width="560" height="560"></canvas><span class="lab__tip" id="tip"></span></div>
+    <label class="lab__slider"><span>Magnifier</span><input type="range" id="zoom" min="1" max="60" step="0.5" value="24"><output id="zoom-out"></output></label>
+    <label class="lab__slider"><span>Time to stop</span><input type="range" id="stop" min="0.3" max="4" step="0.1" value="1.6"><output id="stop-out"></output></label>
+    <div class="lab__songs" id="songs"></div>
+    <dl class="lab__facts" id="facts"></dl>
+    <h2>Cost on this device</h2>
+    <dl class="lab__facts" id="costs"></dl>
+  </aside>
+</main>
+<style>
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  .lab { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 40px; align-items: start; max-width: 1360px; margin: 0 auto; padding: 32px; }
+  .lab__deck { display: grid; justify-items: center; }
+  .turntable-shell { width: min(100%, calc((100dvh - 120px) * 1.282)); }
+  .turntable__label { color: #1b1405; text-align: center; }
+  .turntable__label > * { position: absolute; left: 50%; translate: -50% 0; font-style: normal; font-weight: 600; font-size: 1.25cqw; }
+  .turntable__label b { bottom: 60%; width: 68%; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 1.6cqw; line-height: 1.15; }
+  .turntable__label span { top: 62%; } .turntable__label i { top: 72%; }
+  .lab__side { display: grid; gap: 16px; }
+  .lab__loupe { position: relative; width: 280px; height: 280px; margin: 0 auto; border-radius: 50%; overflow: hidden; background: #0d0e0e; box-shadow: 0 0 0 6px #a5aaa2, 0 14px 30px rgba(0,0,0,.4); }
+  .lab__loupe canvas { width: 100%; height: 100%; display: block; }
+  .lab__tip { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px; border-radius: 50%; border: 2px solid var(--accent); box-sizing: border-box; transition: transform .16s, opacity .16s; }
+  .lab__tip.is-up { transform: scale(2.4); opacity: .45; }
+  .lab__slider { display: grid; grid-template-columns: 96px 1fr 48px; align-items: center; gap: 12px; font-size: 14px; }
+  .lab__slider output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .lab__songs { display: flex; flex-wrap: wrap; gap: 8px; }
+  .lab__songs button, .lab__songs label { padding: 9px 14px; border-radius: 999px; background: var(--surface); color: var(--text); font-size: 14px; font-weight: 600; cursor: pointer; }
+  .lab__songs .is-active { background: var(--accent); color: #1b1405; }
+  .lab__songs input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  .lab__facts { display: grid; grid-template-columns: 1fr auto; gap: 7px 16px; margin: 0; font-size: 14px; }
+  .lab__facts dt { color: var(--muted); } .lab__facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .lab h2 { margin: 8px 0 -4px; font-size: 15px; }
+  @media (max-width: 960px) { .lab { grid-template-columns: minmax(0, 1fr); padding: 16px; } .turntable-shell { width: 100%; } }
+  @container (max-width: 520px) { .turntable__start { display: grid !important; position: relative; left: 0; bottom: 0; border-radius: 999px; width: 72px; height: 44px; font-size: 13px; background: var(--surface); box-shadow: none; } .turntable__controls .turntable__start { color: var(--text); } .turntable__start::after { display: none; } }
+</style>
+<script type="module" src="./vinyl-groove/main.js"></script>
+</body>
+</html>

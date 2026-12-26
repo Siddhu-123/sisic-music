@@ -1,22 +1,14 @@
 import { displayTrackTitle } from '../services/titleClean.js';
-import { createResultCache } from '../services/exploreCache.js';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, Pause, Play, Search, MessageCircle } from 'lucide-react';
-import { buildContextualTasteProfile, rankContextualSongs } from '../services/contextualRecommendationService.js';
-import { outcomeWeight } from '../services/behaviourLearning.js';
-import { chooseGalaxySpace, labelClusters } from '../services/galaxyService.js';
-import { RECS_V4_MODEL } from '../services/gemmaVectors.js';
-import { EMBEDDING_DIMENSIONS } from '../services/tasteEmbeddingService.js';
+import { buildTasteDeck, songCosine } from '../services/tasteDeck.js';
+import { computeTasteDeckAsync } from '../services/recsWorkerClient.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
-import { dot } from '../services/tasteInterests.js';
-import { getSongKey } from '../songIdentity.js';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useCoverColour } from '../hooks/useCoverColour.js';
 import { calibrateMatchCosine } from '../services/matchCalibration.js';
 import { getDriveChipLabel, getPrecisionTracklist, getSearchShortcutLabel } from './studioDisplay.js';
 
-const CLUSTER_PALETTE = ['var(--ink-1)', 'var(--ink-3)', 'var(--ink-2)', 'var(--ink-4)'];
-const CHILL_ENERGY_THRESHOLD = 0.58; // 0..1 audio energy scale
 const COMPACT_SEARCH_QUERY = '(max-width: 768px), (pointer: coarse), (hover: none)';
 
 function subscribeToCompactSearch(callback) {
@@ -93,69 +85,10 @@ export function StudioTopBar({
   );
 }
 
-function songCosine(vecA, vecB) {
-  if (!vecA || !vecB || vecA.length !== vecB.length) return null;
-  return dot(vecA, vecB);
-}
-
-/**
- * Computes real chronological listening & energy trajectory points directly from
- * `playbackEvents` + song `energy` (returns null when there are fewer than 2 events).
- */
-function buildRealTrajectory(playbackEvents = [], songByKey = new Map()) {
-  const ordered = playbackEvents
-    .filter(evt => evt && (evt.songKey || evt.track))
-    .map(evt => ({
-      ...evt,
-      ts: Date.parse(evt.createdAt || evt.timestamp || '') || 0,
-    }))
-    .sort((a, b) => a.ts - b.ts);
-
-  if (ordered.length < 2) return null;
-
-  const bucketCount = Math.min(18, ordered.length);
-  const bucketSize = ordered.length / bucketCount;
-  const engagementPts = [];
-  const energyPts = [];
-
-  for (let b = 0; b < bucketCount; b++) {
-    const start = Math.floor(b * bucketSize);
-    const end = Math.max(start + 1, Math.floor((b + 1) * bucketSize));
-    const slice = ordered.slice(start, end);
-    let netOutcome = 0;
-    let energySum = 0;
-    let energyCount = 0;
-    for (const evt of slice) {
-      netOutcome += outcomeWeight(evt);
-      const song = songByKey.get(evt.songKey);
-      if (song && song.energy != null && song.energy !== '' && Number.isFinite(Number(song.energy))) {
-        energySum += Number(song.energy);
-        energyCount++;
-      }
-    }
-    const meanOutcome = Math.max(-1, Math.min(1, netOutcome / slice.length));
-    const engagementNorm = (meanOutcome + 1) * 0.5; // [0..1]
-
-    const x = 6 + (b / Math.max(1, bucketCount - 1)) * 188;
-    const yCyan = 46 - engagementNorm * 38;
-    engagementPts.push(`${x.toFixed(1)},${yCyan.toFixed(1)}`);
-    if (energyCount > 0) {
-      const energyNorm = Math.max(0, Math.min(1, energySum / energyCount));
-      const yAmber = 46 - energyNorm * 38;
-      energyPts.push(`${x.toFixed(1)},${yAmber.toFixed(1)}`);
-    }
-  }
-
-  return {
-    cyan: engagementPts.join(' '),
-    amber: energyPts.length >= 2 ? energyPts.join(' ') : null,
-    sampleCount: ordered.length,
-  };
-}
-
 /** How close a song is to the nearest of the listener's tastes; someone who loves two styles has two. */
-function calibratedMatchPct(song, tasteVectors, gemmaVectors) {
-  const entry = gemmaVectors?.get?.(song?.songKey);
+function calibratedMatchPct(song, tasteVectors, gemmaVectors, packRevision) {
+  const row = gemmaVectors?.get?.(song?.songKey);
+  const entry = packRevision && row?.packRevision !== packRevision ? undefined : row;
   const vec = entry?.vector || song?.vector;
   if (!vec) return null;
   const cosines = tasteVectors.map(target => songCosine(vec, target)).filter(cos => cos != null);
@@ -210,12 +143,38 @@ function SpotlightCard({ song, label, isPlaying, onPlay, onOpen }) {
   );
 }
 
-const tasteTelemetryCache = createResultCache(4);
+// Kept across visits to Home, so coming back shows the last answer at once.
+let lastDeck = null; // { inputs, deck }
+const sameInputs = (a, b) => Boolean(a) && a.every((value, index) => Object.is(value, b[index]));
 
-// Reading a long history takes about a second. It waits a few seconds after the last play is logged,
-// so it never runs at the moment one song hands over to the next.
+// The first answer is worked out in place, so Home never opens empty. After that the worker does it
+// and the page keeps showing the previous one until the new one is ready.
+function useTasteDeck(songs, playbackEvents, gemmaVectors, likedSongKeys) {
+  const [answer, setAnswer] = useState(() => lastDeck);
+  const hasAnswer = Boolean(answer?.inputs[0].length) || !songs.length;
+  const first = useMemo(() => (hasAnswer ? null : buildTasteDeck({ songs, playbackEvents, gemmaVectors, likedSongKeys })),
+    [hasAnswer, songs, playbackEvents, gemmaVectors, likedSongKeys]);
+  useEffect(() => {
+    const current = [songs, playbackEvents, gemmaVectors, likedSongKeys];
+    if (!songs.length) lastDeck = null; // signed out: never show the last person's songs
+    if (!songs.length || sameInputs(lastDeck?.inputs, current)) return undefined;
+    let active = true;
+    const keep = deck => {
+      if (!active) return;
+      lastDeck = { inputs: current, deck };
+      setAnswer(lastDeck);
+    };
+    if (first) keep(first);
+    else computeTasteDeckAsync({ songs, playbackEvents, gemmaVectors, likedSongKeys }).then(keep);
+    return () => { active = false; };
+  }, [first, songs, playbackEvents, gemmaVectors, likedSongKeys]);
+  return (songs.length && (first || answer?.deck)) || EMPTY_DECK;
+}
+
+// It waits a few seconds after the last play is logged, so it never runs at the moment one song hands over to the next.
 const SETTLE_MS = 4000;
 const NO_EVENTS = [];
+const EMPTY_DECK = buildTasteDeck({});
 function useSettledEvents(events) {
   const [settled, setSettled] = useState(events);
   const isFirst = !settled?.length;
@@ -242,147 +201,7 @@ export function TasteDeckHud({
   onOpenTasteProfile,
 }) {
   const playbackEvents = useSettledEvents(latestEvents);
-  const telemetry = useMemo(() => {
-    const key = [songs, playbackEvents, gemmaVectors, likedSongKeys];
-    const cached = tasteTelemetryCache.get(key);
-    if (cached) return cached;
-    const cleanSongs = [];
-    const songByKey = new Map();
-    const playableSongs = [];
-    songs.forEach(song => {
-      if (!song || song.isDuplicate || song.isDeleted) return;
-      const key = song.songKey || getSongKey(song);
-      if (key) {
-        cleanSongs.push(song);
-        songByKey.set(key, song);
-        if (song.driveFileId) playableSongs.push(song);
-      }
-    });
-
-    const localSpace = chooseGalaxySpace(cleanSongs, { gemmaVectors });
-    const useAudioSpace = Boolean(
-      localSpace.mode === 'audio'
-      && localSpace.audio
-      && (localSpace.audio.model !== RECS_V4_MODEL || localSpace.audio.packRevision),
-    );
-    const activeVectors = useAudioSpace && localSpace.audio.packRevision && gemmaVectors instanceof Map
-      ? new Map([...gemmaVectors].filter(([, row]) => row.packRevision === localSpace.audio.packRevision))
-      : (useAudioSpace ? gemmaVectors : null);
-
-    const profile = buildContextualTasteProfile(cleanSongs, playbackEvents, {
-      likedSongKeys,
-      gemmaVectors: activeVectors,
-      ...(useAudioSpace
-        ? {
-            targetSpace: 'learned-audio',
-            targetModel: localSpace.audio.model,
-            targetDimensions: localSpace.audio.dimensions,
-          }
-        : {
-            targetSpace: 'metadata',
-            targetDimensions: EMBEDDING_DIMENSIONS,
-          }),
-      maxInterests: 4,
-    });
-
-    const profileInterests = profile.interests || [];
-    const songGroups = profileInterests.map(interest => (
-      (interest.songKeys || [])
-        .map(key => songByKey.get(key))
-        .filter(Boolean)
-    ));
-    const labels = labelClusters(songGroups);
-    const interests = profileInterests.map((interest, idx) => {
-      const weight = interest?.weight != null && Number.isFinite(Number(interest.weight))
-        ? Number(interest.weight)
-        : null;
-      return {
-        id: `interest-${idx}`,
-        label: labels[idx],
-        pct: weight !== null ? Math.round(weight * 100) : null,
-        size: interest.size || songGroups[idx].length,
-        color: CLUSTER_PALETTE[idx % CLUSTER_PALETTE.length],
-        weight: weight ?? 0,
-        vector: interest.vector,
-      };
-    });
-
-    const rankByVector = (candidates, targetVec, maxCount = 12) => {
-      if (!targetVec || !activeVectors?.size) return [];
-      return [...candidates]
-        .map(song => {
-          const vec = activeVectors.get(song.songKey)?.vector;
-          return { song, sim: vec ? (songCosine(vec, targetVec) ?? -2) : -2 };
-        })
-        .filter(item => item.sim > -1.5)
-        .sort((a, b) => b.sim - a.sim)
-        .slice(0, maxCount)
-        .map(item => item.song);
-    };
-
-    const focusMixes = [];
-    interests.slice(0, 2).forEach((cluster, idx) => {
-      const tracks = rankByVector(playableSongs, cluster.vector, 16);
-      if (tracks.length >= 2) {
-        focusMixes.push({
-          id: `mix-cluster-${idx}`,
-          title: cluster.label,
-          note: idx === 0 ? 'What you play most' : 'Your other side',
-          tracks,
-        });
-      }
-    });
-
-    // Mix 3: low-energy songs, if metadata has energy scores
-    const chillTracks = [...playableSongs]
-      .filter(s => s.energy != null && s.energy !== '' && Number.isFinite(Number(s.energy)) && Number(s.energy) <= CHILL_ENERGY_THRESHOLD)
-      .sort((a, b) => Number(a.energy) - Number(b.energy))
-      .slice(0, 16);
-    if (chillTracks.length >= 2) {
-      focusMixes.push({
-        id: 'mix-chill',
-        title: 'Late night',
-        note: 'Your quietest songs',
-        tracks: chillTracks,
-      });
-    }
-
-    // Mix 4: never-played songs matching active interests
-    const unexploredCandidates = playableSongs.filter(s => !(s.playCount > 0));
-    const unexploredMix = rankContextualSongs(unexploredCandidates, {
-      profile,
-      likedSongKeys,
-      gemmaVectors: activeVectors,
-      limit: 16,
-    });
-    if (unexploredMix.length >= 2) {
-      focusMixes.push({
-        id: 'mix-unexplored',
-        title: 'Never played',
-        note: 'In your library, still waiting',
-        tracks: unexploredMix,
-      });
-    }
-
-    const focusRanked = playableSongs.length
-      ? rankContextualSongs(playableSongs, {
-          profile,
-          likedSongKeys,
-          gemmaVectors: activeVectors,
-          limit: 5,
-        })
-      : [];
-
-    return tasteTelemetryCache.set(key, {
-      interests,
-      activeVectors,
-      hasSignal: profile.hasSignal,
-      tasteVectors: [...interests.map(interest => interest.vector), profile.vector].filter(Boolean),
-      focusMixes: focusMixes.slice(0, 4),
-      focusRanked,
-      trajectory: buildRealTrajectory(playbackEvents, songByKey),
-    });
-  }, [songs, playbackEvents, gemmaVectors, likedSongKeys]);
+  const telemetry = useTasteDeck(songs, playbackEvents, gemmaVectors, likedSongKeys);
   const upNext = useMemo(() => selectUpcomingQueueItems({ queue, queueIndex, currentSong })
     .map(entry => entry.song)
     .filter(song => song && !song.isDeleted && !song.isDuplicate)
@@ -390,7 +209,7 @@ export function TasteDeckHud({
 
   const getMatchPercent = song => (
     telemetry.hasSignal
-      ? calibratedMatchPct(song, telemetry.tasteVectors, telemetry.activeVectors)
+      ? calibratedMatchPct(song, telemetry.tasteVectors, telemetry.usesAudio ? gemmaVectors : null, telemetry.packRevision)
       : null
   );
 

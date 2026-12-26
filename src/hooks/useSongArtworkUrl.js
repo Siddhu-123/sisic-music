@@ -8,7 +8,8 @@ export function resizeArtworkUrl(url = '', size = 300) {
   if (/\/\d+x\d+bb\./i.test(url)) {
     return url.replace(/\/\d+x\d+bb\./i, `/${safeSize}x${safeSize}bb.`);
   }
-  if (url.includes('.dzcdn.net/')) return url.replace(/\/\d+x\d+-/, `/${safeSize}x${safeSize}-`);
+  // The same picture as WebP is about a third smaller.
+  if (url.includes('.dzcdn.net/')) return url.replace(/\/\d+x\d+-/, `/${safeSize}x${safeSize}-`).replace(/\.jpg$/, '.webp');
   if (url.includes('googleusercontent.com') || url.includes('drive.google.com')) {
     if (/=s\d+/i.test(url)) {
       return url.replace(/=s\d+/i, `=s${safeSize}`);

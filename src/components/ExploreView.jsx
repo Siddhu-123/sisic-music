@@ -5,7 +5,6 @@ import { CompactShelf, PhoneSheet } from './PhoneLayout.jsx';
 import { useCompactLayout } from '../hooks/useCompactLayout.js';
 import {
   EXPLORE_PAGE_SIZE,
-  buildExploreMixes,
   filterExploreSongs,
   getExploreFacets,
   pageExploreSongs,
@@ -16,6 +15,7 @@ import { readYouTubeLink } from '../services/discover.js';
 import { buildLongMix } from '../services/mixEngine.js';
 import { startRadio } from '../services/infiniteRadio.js';
 import { computeDevilMix } from '../services/devilMixClient.js';
+import { buildExploreMixesAsync } from '../services/recsWorkerClient.js';
 import { afterPaint, createResultCache, songRankingSignature } from '../services/exploreCache.js';
 
 const EMPTY_LIST = [];
@@ -93,13 +93,19 @@ export function ExploreView({
   const taste = cachedTaste || lastTaste;
   useEffect(() => {
     if (mixCache.get(mixKey)) return undefined;
-    return afterPaint(() => {
-      setLastTaste(mixCache.set(mixKey, buildExploreMixes(librarySongs, {
+    let active = true;
+    const cancel = afterPaint(() => {
+      buildExploreMixesAsync({
+        songs: librarySongs,
         playbackEvents,
         likedSongKeys,
         ...(gemmaForMixes ? { gemmaVectors: gemmaForMixes } : {}),
-      })));
+      }).then(result => {
+        mixCache.set(mixKey, result);
+        if (active) setLastTaste(result);
+      });
     });
+    return () => { active = false; cancel(); };
   }, [songSignature, outcomeSignature, likedSignature, gemmaForMixes]); // eslint-disable-line react-hooks/exhaustive-deps
   const activeMix = (!query && taste?.mixes.find(mix => mix.id === activeMixId)) || null;
   const isFiltering = Boolean(query || genre || mood || availability !== 'all' || activeMix);

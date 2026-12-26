@@ -330,8 +330,15 @@ export function buildContextualTasteProfile(songs = [], playbackEvents = [], opt
   let positiveSignalCount = 0;
   let negativeSignalCount = 0;
 
+  // A song comes back in many sessions; its vector is checked once.
+  const vectorBySong = new Map();
   function getCompatibleVector(song) {
     if (!song) return null;
+    if (!vectorBySong.has(song)) vectorBySong.set(song, readCompatibleVector(song));
+    return vectorBySong.get(song);
+  }
+
+  function readCompatibleVector(song) {
     const gemma = options.gemmaVectors?.get?.(song.songKey || getSongKey(song));
     if (targetSpace === 'gemma') {
       if (!gemma?.vector) return null;

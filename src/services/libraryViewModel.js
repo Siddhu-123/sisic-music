@@ -51,8 +51,21 @@ export function mergeExternalAndNativeEvents(externalEvents = [], nativeEvents =
   const safeExternal = Array.isArray(externalEvents) ? externalEvents : [];
   const safeNative = Array.isArray(nativeEvents) ? nativeEvents : [];
   if (!safeExternal.length) return safeNative;
-  return [...externalEvents, ...nativeEvents].sort((a, b) => Date.parse(a?.createdAt || 0) - Date.parse(b?.createdAt || 0));
+  // The imported history is long and never changes, so it is put in order once and the few native events are slotted in.
+  let external = orderedHistory.get(safeExternal);
+  if (!external) orderedHistory.set(safeExternal, external = inOrder(safeExternal));
+  const native = inOrder(safeNative);
+  const merged = [];
+  let next = 0;
+  for (const item of native) {
+    while (next < external.length && external[next].time <= item.time) merged.push(external[next++].event);
+    merged.push(item.event);
+  }
+  while (next < external.length) merged.push(external[next++].event);
+  return merged;
 }
+const orderedHistory = new WeakMap();
+const inOrder = events => events.map(event => ({ event, time: Date.parse(event?.createdAt || 0) || 0 })).sort((a, b) => a.time - b.time);
 
 const TRACK_COLLATOR = new Intl.Collator();
 

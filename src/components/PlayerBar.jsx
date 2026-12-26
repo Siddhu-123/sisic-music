@@ -7,7 +7,7 @@ import { songActions } from './songActions.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { Heart, Info, ListMusic, LoaderCircle, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, SlidersVertical, Volume2, VolumeX } from 'lucide-react';
 import { formatTime } from './componentUtils.jsx';
-import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
+import { BarDeck } from './BarDeck.jsx';
 import { ProgressSlider } from './ProgressSlider.jsx';
 import { PlaybackSettings } from './PlaybackSettings.jsx';
 import { AsyncBoundary } from './AsyncBoundary.jsx';
@@ -22,10 +22,12 @@ export function PlayerBar({
   isLiked,
   onGoToArtist,
   onGoToAlbum,
-  onGoToGenre,
   onToggleQueue,
   onOpenSongInfo,
   onAddToPlaylist,
+  onFileInPlaylist,
+  playlists,
+  playlistPreviews,
   onDelete,
   onReview,
   onPrepare,
@@ -34,8 +36,6 @@ export function PlayerBar({
   onOpenEqualizer,
   onMoreLikeThis,
   onSearchLibrary,
-  library,
-  songsByKey,
 }) {
   const { progress, duration } = usePlaybackProgress(player);
   const { route, openPanel, closePanel } = useHashRoute();
@@ -75,7 +75,7 @@ export function PlayerBar({
               onClick={() => setIsExpanded(true)}
               aria-label={`Open player for ${displayTrackTitle(currentSong.track)} by ${currentSong.artist}`}
             >
-              <AsyncArtworkImage song={currentSong} className="player-thumb" size={96} sizes="64px" priority alt="" />
+              <BarDeck song={currentSong} player={player} share={progress / 100} covered={isExpanded} />
               <span className="player-meta">
                 <span className="player-track">{displayTrackTitle(currentSong.track)}</span>
                 <span className="player-artist">{currentSong.artist}</span>
@@ -178,26 +178,23 @@ export function PlayerBar({
           <Suspense fallback={<div className="view-loading" role="status">Loading player…</div>}>
             <ExpandedPlayer
               player={player}
-              onPlay={onPlay}
               onToggleLike={onToggleLike}
               isLiked={isLiked}
               onGoToArtist={onGoToArtist}
               onGoToAlbum={onGoToAlbum}
-              onGoToGenre={onGoToGenre}
               onClose={() => setIsExpanded(false)}
               onToggleQueue={onToggleQueue}
               onOpenSongInfo={onOpenSongInfo}
               onAddToPlaylist={onAddToPlaylist}
+              onFileInPlaylist={onFileInPlaylist}
+              playlists={playlists}
+              playlistPreviews={playlistPreviews}
               onDelete={onDelete}
               onReview={onReview}
               onPrepare={onPrepare}
-              onPlayNext={onPlayNext}
-              onAddToQueue={onAddToQueue}
               onOpenEqualizer={onOpenEqualizer}
               onMoreLikeThis={onMoreLikeThis}
               onSearchLibrary={onSearchLibrary}
-              library={library}
-              songsByKey={songsByKey}
             />
           </Suspense>
         </AsyncBoundary>

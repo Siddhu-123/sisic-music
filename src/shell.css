@@ -86,6 +86,17 @@
 .player-song-info { display: flex; align-items: center; min-width: 0; }
 .player-song-info__open { display: flex; align-items: center; gap: var(--s3); min-width: 0; margin-right: var(--s2); border-radius: var(--r-sm); text-align: left; }
 .player-thumb { flex: none; width: 60px; height: 60px; border-radius: var(--r-sm); }
+/* The corner of the deck behind the cover */
+.bar-deck { --side: 60px; position: relative; flex: none; width: calc(var(--side) * 2.05); height: var(--side); }
+.bar-deck .player-thumb { position: relative; display: block; border-radius: 3px; box-shadow: 3px 0 6px rgba(0, 0, 0, .4); }
+.bar-deck__plinth { position: absolute; inset: 0 0 0 40%; overflow: hidden; border-radius: var(--r-sm); background: #c9ccc3; }
+/* Centred on the right edge of the cover, so half the record shows. */
+.bar-deck__record { position: absolute; left: calc(var(--side) * .18); top: 50%; display: grid; place-items: center; width: calc(var(--side) * 1.5); height: calc(var(--side) * 1.5); translate: -50% -50%; border-radius: 50%; background: conic-gradient(from 20deg, transparent 6%, rgba(255, 255, 255, .22) 12%, transparent 19% 56%, rgba(255, 255, 255, .22) 62%, transparent 69%), repeating-radial-gradient(#111 0 1px, #1c1c1c 1px 2.5px); box-shadow: 0 0 0 3px #6f756e; }
+.bar-deck__label { width: 40%; height: 40%; border-radius: 50%; overflow: hidden; }
+.bar-deck__label img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.bar-deck__arm { position: absolute; right: 9%; top: 12%; width: 2.5px; height: 62%; border-radius: 2px; background: #eceee8; box-shadow: 1px 1px 2px rgba(0, 0, 0, .4); transform-origin: 50% 0; rotate: calc(16deg + 26deg * var(--share, 0)); }
+.bar-deck__arm::before { content: ""; position: absolute; left: 50%; top: 0; width: 9px; height: 9px; translate: -50% -50%; border-radius: 50%; background: #848a88; }
+.bar-deck__arm::after { content: ""; position: absolute; left: 50%; bottom: -1px; width: 6px; height: 9px; translate: -50% 0; border-radius: 1.5px; background: #23282a; }
 .player-meta { display: grid; gap: 2px; min-width: 0; }
 .player-track, .player-artist { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player-track { font-size: var(--fs-15); font-weight: 600; }
@@ -167,6 +178,7 @@ input.volume-bar { --track: linear-gradient(to right, var(--text) var(--progress
   .player-song-info { grid-column: 1; }
   .player-song-info__open { flex: 1; min-height: 56px; margin: 0; }
   .player-thumb { width: 46px; height: 46px; }
+  .bar-deck { --side: 46px; }
   .player-info-btn, .player-btn--like, .player-btn--shuffle, .player-btn--prev, .player-btn--repeat, .player-dock-right { display: none; }
   .player-buttons { gap: 0; }
   .play-btn { margin: 0 var(--s1); }

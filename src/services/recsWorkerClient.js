@@ -1,5 +1,8 @@
 import { fitAndEvaluatePersonalRanker } from './personalRankerCompute.js';
 import { buildUpNextRecommendations } from './contextualRecommendationService.js';
+import { buildTasteDeck } from './tasteDeck.js';
+import { buildTastePassport } from './tastePassportService.js';
+import { buildExploreMixes } from './exploreService.js';
 
 let worker;
 let workerFactory;
@@ -48,7 +51,7 @@ function getWorker(createWorker) {
     if (!request) return;
     pending.delete(reply.requestId);
     if (reply.error) request.reject(new Error(reply.error));
-    else request.resolve(request.mode === 'fit-personal-ranker' ? reply.result : (reply.items || []));
+    else request.resolve(request.mode ? reply.result : (reply.items || []));
   };
   instance.onerror = event => {
     event.preventDefault?.();
@@ -86,15 +89,17 @@ export function prepareRecommendationPayload(params, previous = {}) {
   };
 }
 
-export async function fitPersonalRankerAsync(payload, { createWorker } = {}) {
+/** Learning from a long history takes many seconds, so it gets a worker of its own and nothing else waits behind it. */
+export async function fitPersonalRankerAsync(payload, { createWorker = defaultCreateWorker } = {}) {
+  let instance;
   try {
-    if (typeof Worker === 'undefined' && !createWorker) throw new Error('Worker unavailable');
-    const instance = getWorker(createWorker);
-    const requestId = nextRequestId++;
+    if (typeof Worker === 'undefined' && createWorker === defaultCreateWorker) throw new Error('Worker unavailable');
+    instance = createWorker();
     return await new Promise((resolve, reject) => {
-      pending.set(requestId, { resolve, reject, mode: 'fit-personal-ranker' });
-      try { instance.postMessage({ requestId, mode: 'fit-personal-ranker', payload }); }
-      catch (error) { failPending(error); }
+      instance.onmessage = ({ data }) => (data?.error ? reject(new Error(data.error)) : resolve(data?.result));
+      instance.onerror = event => { event.preventDefault?.(); reject(event.error || new Error(event.message || 'Recommendations worker failed')); };
+      instance.onmessageerror = () => reject(new Error('Could not read recommendations worker response'));
+      instance.postMessage({ mode: 'fit-personal-ranker', payload });
     });
   } catch {
     return new Promise((resolve, reject) => {
@@ -102,6 +107,8 @@ export async function fitPersonalRankerAsync(payload, { createWorker } = {}) {
       if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2000 });
       else setTimeout(run, 0);
     });
+  } finally {
+    instance?.terminate?.();
   }
 }
 
@@ -147,3 +154,35 @@ export async function computeUpNextRecommendationsAsync(params = {}, { createWor
     return buildUpNextRecommendations(params);
   }
 }
+
+// Runs one job on the songs, vectors and history the worker already holds; only what changed is sent again.
+async function runOnSyncedLibrary(mode, { songs = [], gemmaVectors, playbackEvents = [], ...payload }, runHere, createWorker) {
+  try {
+    if (typeof Worker === 'undefined' && !createWorker) throw new Error('Worker unavailable');
+    const instance = getWorker(createWorker);
+    const requestId = nextRequestId++;
+    return await new Promise((resolve, reject) => {
+      pending.set(requestId, { resolve, reject, mode });
+      try {
+        const { sync } = prepareRecommendationPayload({ librarySongs: songs, gemmaVectors, playbackEvents, libraryRevision: syncedRevision },
+          { library: syncedLibrary, vectors: syncedVectors, libraryRevision: syncedRevision, events: syncedEvents });
+        instance.postMessage({ requestId, mode, payload, sync });
+        syncedLibrary = songs;
+        syncedVectors = gemmaVectors;
+        syncedEvents = playbackEvents.slice();
+      } catch (error) { failPending(error); }
+    });
+  } catch {
+    return runHere();
+  }
+}
+
+/** What Home shows about your taste. */
+export const computeTasteDeckAsync = (inputs, { createWorker } = {}) =>
+  runOnSyncedLibrary('taste-deck', inputs, () => buildTasteDeck(inputs), createWorker);
+
+export const buildTastePassportAsync = (inputs, { createWorker } = {}) =>
+  runOnSyncedLibrary('taste-passport', inputs, () => buildTastePassport(inputs), createWorker);
+
+export const buildExploreMixesAsync = ({ songs, ...options }, { createWorker } = {}) =>
+  runOnSyncedLibrary('explore-mixes', { songs, ...options }, () => buildExploreMixes(songs, options), createWorker);

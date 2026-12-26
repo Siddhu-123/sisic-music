@@ -63,8 +63,9 @@ function putArtistsRight(songs, library) {
   });
 }
 
-/** Swaps in the library's own copy of a song when it has one, so it plays at once instead of being requested again. */
-export function matchLibrary(songs, library) {
+const titleIndexes = new WeakMap(); // library -> its songs by title, read once for all the lists on a page
+function songsByTitle(library) {
+  if (titleIndexes.has(library)) return titleIndexes.get(library);
   const byTitle = new Map();
   for (const song of library) {
     const key = titleKey(song);
@@ -72,6 +73,14 @@ export function matchLibrary(songs, library) {
     if (!byTitle.has(key)) byTitle.set(key, []);
     byTitle.get(key).push(song);
   }
+  titleIndexes.set(library, byTitle);
+  return byTitle;
+}
+
+/** Swaps in the library's own copy of a song when it has one, so it plays at once instead of being requested again. */
+export function matchLibrary(songs, library) {
+  if (!songs.length) return [];
+  const byTitle = songsByTitle(library);
   return putArtistsRight(songs, library).map(song => {
     const names = people(song);
     const from = film(song);

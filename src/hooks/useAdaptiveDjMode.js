@@ -25,7 +25,8 @@ import {
 const SET_MAX_PENALTY = 0.35;
 
 export function useAdaptiveDjMode(player, songs, playbackEvents, likedSongKeys, rankerWeights = null) {
-  const observations = useMemo(() => buildSkipObservations(playbackEvents), [playbackEvents]);
+  const { djModeEnabled } = player;
+  const observations = useMemo(() => (djModeEnabled ? buildSkipObservations(playbackEvents) : []), [djModeEnabled, playbackEvents]);
   const songByKey = useMemo(() => new Map(songs.map(song => [song.songKey || getSongKey(song), song])), [songs]);
   const latest = useRef(null);
   const djSetRef = useRef(null);

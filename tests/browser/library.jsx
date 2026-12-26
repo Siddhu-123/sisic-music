@@ -14,6 +14,7 @@ import { soundPack } from '../../src/services/assistant.js';
 import { packCoverFor, setCoversPack } from '../../src/services/covers.js';
 import { setStylesPack } from '../../src/services/songStyles.js';
 import { setLyricsPack } from '../../src/services/syncedLyrics.js';
+import { GROOVES_FILENAME, shortCode } from '../../src/services/groovePictures.js';
 import { asSongRecord } from '../../src/songIdentity.js';
 
 if (!import.meta.env.DEV) throw new Error('The fixture only runs in the development server.');
@@ -73,6 +74,22 @@ const tracks = await Promise.all(['sweet-sun', 'street-of-love', 'no-cadillac'].
 }));
 const trackFor = id => tracks[[...String(id)].reduce((sum, char) => sum + char.charCodeAt(0), 0) % tracks.length];
 
+// The groove file as it is on Drive, with the test music's own grooves. mac-app/build_groove_pack.py drew them.
+const grooves = await Promise.all(['sweet-sun', 'street-of-love', 'no-cadillac'].map(async name => {
+  const response = await localFetch(`/tests/browser/audio/${name}.groove`);
+  return response.ok && !response.headers.get('content-type')?.includes('html') ? response.blob() : null;
+}));
+const groovePack = () => {
+  const list = grooves.every(Boolean) ? ready : [], head = new DataView(new ArrayBuffer(8 + (list.length * 6)));
+  head.setUint32(0, 0x53475231); head.setUint32(4, list.length, true);
+  const pictures = list.map((song, i) => {
+    const picture = grooves[tracks.indexOf(trackFor(song.driveFileId))];
+    head.setUint32(8 + (i * 6), shortCode(song.driveFileId), true); head.setUint16(12 + (i * 6), picture.size, true);
+    return picture;
+  });
+  return new Blob([head, ...pictures]);
+};
+
 const snapshot = state === 'empty' || state === 'signin'
   ? { songs: [], playlists: [], playbackEvents: [] }
   : await fetch('/@sisic-dev-cache/snapshot').then(response => response.json());
@@ -117,6 +134,11 @@ Object.assign(driveService, {
   getCurrentDriveUser: async () => ({ permissionId: 'fixture-user', displayName: 'Fixture' }),
   refreshTokenSilently: async () => signedIn,
   getAudioStreamUrl: id => trackFor(id).url,
+  findJsonIndexFile: async (folder, name) => name === GROOVES_FILENAME && signedIn ? { id: 'grooves', modifiedTime: `${ready.length} ${ready[0]?.driveFileId} ${grooves.map(picture => picture?.size)}` } : null,
+  authorizedFetch: async (url, { headers } = {}) => {
+    const [from, to] = /\/files\/grooves\?/.test(url) ? headers.Range.slice(6).split('-').map(Number) : [];
+    return to ? new Response(groovePack().slice(from, to + 1), { status: 206 }) : new Response('{}', { status: 503 });
+  },
   getAudioFileMetadata: async id => ({ id, mimeType: trackFor(id).mimeType, size: trackFor(id).size }),
   loadDriveIndexes: async () => {
     if (state === 'drive-error') throw new Error('Google Drive did not answer. Check your connection and try again.');

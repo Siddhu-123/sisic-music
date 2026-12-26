@@ -425,22 +425,32 @@ export function dropShadowedSynthetic(events = []) {
   };
   const rawIds = new Set();
   const raw = [];
+  const represented = new Set();
+  // Raw plays only matter to summary counts of the same song, so the rest of a long history is never keyed.
+  const countedSongs = new Set();
+  let hasSynthetic = false;
   for (const event of events) {
-    if (!event || event.synthetic) continue;
+    if (!event) continue;
+    if (event.synthetic) {
+      hasSynthetic = true;
+      if (event.sourceEventId) represented.add(`${scope(event)}\0${event.sourceEventId}`);
+      else countedSongs.add(event.songKey);
+      continue;
+    }
     const id = event.id || event.eventId;
     const key = id && `${scope(event)}\0${id}`;
     if (key && rawIds.has(key)) continue;
     if (key) rawIds.add(key);
     raw.push(event);
   }
-  const represented = new Set(events.filter(e => e?.synthetic && e.sourceEventId)
-    .map(e => `${scope(e)}\0${e.sourceEventId}`));
+  if (!hasSynthetic) return raw;
   const available = new Map();
   for (const event of raw) {
+    if (!event.songKey || !countedSongs.has(event.songKey)) continue;
     const id = event.id || event.eventId;
     if (id && represented.has(`${scope(event)}\0${id}`)) continue;
     const type = category(event);
-    if (!type || !event.songKey || !utcDay(event.createdAt)) continue;
+    if (!type || !utcDay(event.createdAt)) continue;
     const key = `${scope(event)}\0${type}`;
     const rows = available.get(key) || [];
     rows.push(event);

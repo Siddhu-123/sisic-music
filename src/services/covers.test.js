@@ -8,7 +8,7 @@ const ID = 'c51f97e7fdfe58459d143e8e01c78358';
 
 test('pack covers turn into image addresses, resize, and ignore anything that is not an image id', () => {
   assert.match(packCoverFor({ driveFileId: 'a' }, { a: ID }), new RegExp(`/cover/${ID}/500x500-`));
-  assert.match(resizeArtworkUrl(coverUrl(ID), 96), /\/96x96-000000-80-0-0\.jpg$/);
+  assert.match(resizeArtworkUrl(coverUrl(ID), 96), /\/96x96-000000-80-0-0\.webp$/);
   assert.equal(packCoverFor({ driveFileId: 'b' }, { a: ID }), '');
   assert.equal(packCoverFor(null, { a: ID }), '');
   assert.equal(coverUrl('../x'), '');

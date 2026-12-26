@@ -13,6 +13,7 @@ import { getKnownDurationSeconds } from './downloadPolicy.js';
 import { getDriveAudioStreamUrl } from './driveStream.js';
 import { sanitizeRhythm } from './djBeatMath.js';
 import { mergeDriveIndexes } from './driveIndexMerge.js';
+import { clearIndexCopies, keepIndexCopy, packText, readIndexCopy, unpackText } from './indexCopies.js';
 import { canActOnJob, jobNeedsRequesterDecision } from './jobOwnership.js';
 import {
   isAuthBackendAvailable,
@@ -48,6 +49,12 @@ const DELETED_INDEX_FILENAME = 'sisic-deleted.json';
 const DUPLICATE_INDEX_FILENAME = 'sisic-duplicates.json';
 const PLAYLIST_INDEX_FILENAME = 'sisic-playlists.json';
 const PLAYBACK_LOG_FILENAME = 'sisic-playback-log.json';
+// What a start looks up on Drive: found with one listing instead of one each.
+const START_FILENAMES = new Set([
+  SONG_INDEX_FILENAME, QUEUE_INDEX_FILENAME, DELETED_INDEX_FILENAME, DUPLICATE_INDEX_FILENAME, PLAYLIST_INDEX_FILENAME, PLAYBACK_LOG_FILENAME,
+  'sisic-lyrics.json', 'sisic-best-part.json', 'sisic-covers.json', 'sisic-styles.json', 'sisic-sound.json', 'sisic-grooves.bin', 'vectors-v4.json',
+]);
+const START_LISTING_MS = 15000;
 const CLIENT_INSTANCE_STORAGE_KEY = 'sisic_client_instance_id';
 const JOB_FILE_FIELDS = 'files(id,name,modifiedTime,appProperties)';
 const AUDIO_FILE_FIELDS = 'files(id,name,mimeType,size,modifiedTime,appProperties)';
@@ -381,6 +388,7 @@ export class GoogleDriveService {
       if (storedToken) safeStorageSet(AUTH_HISTORY_STORAGE_KEY, 'true');
     }
     this.indexFileCache = new Map();
+    this.startListing = null;
     this.songIndexCache = null;
     this.authRequiredListeners = new Set();
     this.authRequired = false;
@@ -395,6 +403,7 @@ export class GoogleDriveService {
 
   clearVolatileCaches() {
     this.indexFileCache.clear();
+    this.startListing = null;
     this.songIndexCache = null;
   }
 
@@ -549,6 +558,7 @@ export class GoogleDriveService {
     safeStorageRemove(AUTH_HISTORY_STORAGE_KEY);
     this.hasAuthorizedSession = false;
     this.requireAuthentication(new Error('User signed out.'));
+    clearIndexCopies();
 
     if (!tokenToRevoke && !isAuthBackendAvailable()) {
       return { signedOut: true, revoked: false, warning: '' };
@@ -783,13 +793,32 @@ export class GoogleDriveService {
     const cached = this.indexFileCache.get(cacheKey);
     if (cached && !forceRefresh) return cached;
 
-    const escapedFolder = escapeDriveQuery(folderId);
-    const escapedName = escapeDriveQuery(filename);
-    const q = `name='${escapedName}' and '${escapedFolder}' in parents and trashed=false`;
-    const files = await this.driveList(q, 'files(id,name,modifiedTime,appProperties)', 10);
+    const listed = START_FILENAMES.has(filename);
+    const files = listed
+      ? (await this.listStartFiles(folderId)).filter(file => file.name === filename)
+      : await this.driveList(`name='${escapeDriveQuery(filename)}' and '${escapeDriveQuery(folderId)}' in parents and trashed=false`, 'files(id,name,modifiedTime,appProperties)', 10);
     const file = files[0] || null;
     if (file) this.indexFileCache.set(cacheKey, file);
     return file;
+  }
+
+  listStartFiles(folderId) {
+    const now = Date.now();
+    if (this.startListing?.folderId !== folderId || now - this.startListing.at > START_LISTING_MS) {
+      const names = [...START_FILENAMES].map(name => `name='${name}'`).join(' or ');
+      const files = this.driveList(`(${names}) and '${escapeDriveQuery(folderId)}' in parents and trashed=false`, 'files(id,name,modifiedTime,appProperties,version)', 100);
+      const listing = { folderId, at: now, files };
+      this.startListing = listing;
+      files.catch(() => { if (this.startListing === listing) this.startListing = null; });
+    }
+    return this.startListing.files;
+  }
+
+  /** The version the listing just gave, so a start does not ask again for each file. */
+  async listedVersion(folderId, fileId) {
+    if (this.startListing?.folderId !== folderId || Date.now() - this.startListing.at > START_LISTING_MS) return null;
+    const version = (await this.startListing.files).find(file => file.id === fileId)?.version;
+    return version ? { version: String(version) } : null;
   }
 
   async createJsonIndexFile(folderId, filename, body) {
@@ -804,13 +833,14 @@ export class GoogleDriveService {
     };
     const form = new FormData();
     form.append('metadata', new Blob([JSON.stringify(metadata)], { type: JOB_MIME_TYPE }));
-    form.append('file', new Blob([JSON.stringify(body, null, 2)], { type: JOB_MIME_TYPE }));
+    form.append('file', new Blob([JSON.stringify(body)], { type: JOB_MIME_TYPE }));
     const resp = await this.authorizedFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,appProperties', {
       method: 'POST',
       body: form,
     }, 'Drive index create');
     if (!resp.ok) throw new Error(`Drive index create failed: ${resp.status} ${await resp.text()}`);
     const file = await resp.json();
+    this.startListing = null;
     this.indexFileCache.set(`${folderId}:${filename}`, file);
     return file;
   }
@@ -840,13 +870,15 @@ export class GoogleDriveService {
   async readIndexContent(fileId, label) {
     const resp = await this.indexFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {}, label);
     if (!resp.ok) throw new Error(`Drive index read failed: ${resp.status} ${await resp.text()}`);
-    return await resp.json();
+    return await resp.text();
   }
 
   async updateJsonIndexFile(fileId, body) {
+    this.startListing = null;
+    const text = JSON.stringify(body);
     const params = new URLSearchParams({
       uploadType: 'media',
-      fields: 'id,name,modifiedTime,appProperties',
+      fields: 'id,name,modifiedTime,appProperties,version',
       supportsAllDrives: 'true',
     });
     const resp = await this.indexFetch(`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?${params.toString()}`, {
@@ -854,30 +886,46 @@ export class GoogleDriveService {
       headers: {
         'Content-Type': JOB_MIME_TYPE,
       },
-      body: JSON.stringify(body, null, 2),
+      body: text,
     }, 'Drive index update');
     if (!resp.ok) {
       const error = new Error(`Drive index update failed: ${resp.status} ${await resp.text()}`);
       error.status = resp.status;
       throw error;
     }
-    return await resp.json();
+    const { version, ...file } = await resp.json();
+    // Our own write need not be downloaded again.
+    if (version) packText(text).then(packed => keepIndexCopy(fileId, version, packed)).catch(() => {});
+    return file;
   }
 
   async readJsonIndex(folderId, filename, defaultBody = {}) {
     const file = await this.findJsonIndexFile(folderId, filename);
     if (!file) return defaultBody;
-    const metadata = await this.indexMetadata(file.id);
-    const body = await this.readIndexContent(file.id, filename);
+    const metadata = await this.listedVersion(folderId, file.id) || await this.indexMetadata(file.id);
+    let packed = await readIndexCopy(file.id, metadata.version);
+    let body = null;
+    if (packed) body = await unpackText(packed).then(JSON.parse).catch(() => null);
+    if (!body) {
+      const text = await this.readIndexContent(file.id, filename);
+      body = JSON.parse(text);
+      packed = await packText(text);
+      keepIndexCopy(file.id, metadata.version, packed);
+    }
     this.indexSnapshots ||= new WeakMap();
-    this.indexSnapshots.set(body, { ...metadata, fileId: file.id, body: structuredClone(body) });
+    // What Drive held when this was read, for merging later. Packed, because a second live copy costs tens of MB.
+    this.indexSnapshots.set(body, { ...metadata, fileId: file.id, ...(packed ? { packed } : { body: structuredClone(body) }) });
     this.latestIndexSnapshots ||= new Map();
     this.latestIndexSnapshots.set(`${folderId}:${filename}`, this.indexSnapshots.get(body));
     return body;
   }
 
   async writeJsonIndex(folderId, filename, body, source) {
-    const file = await this.findJsonIndexFile(folderId, filename);
+    let file = await this.findJsonIndexFile(folderId, filename);
+    if (!file) { // look again before making one: another device may have made it since the listing
+      this.startListing = null;
+      file = await this.findJsonIndexFile(folderId, filename);
+    }
     if (!file) {
       return await this.createJsonIndexFile(folderId, filename, body);
     }
@@ -887,8 +935,8 @@ export class GoogleDriveService {
     for (let attempt = 0; attempt < 3; attempt++) {
       const metadata = await this.indexMetadata(file.id);
       if (!snapshot || snapshot.fileId !== file.id || snapshot.version !== metadata.version) {
-        const remote = await this.readIndexContent(file.id, filename);
-        candidate = mergeDriveIndexes(remote, candidate, snapshot?.body);
+        const remote = JSON.parse(await this.readIndexContent(file.id, filename));
+        candidate = mergeDriveIndexes(remote, candidate, snapshot?.packed ? JSON.parse(await unpackText(snapshot.packed)) : snapshot?.body);
       }
       try {
         const updatedFile = await this.updateJsonIndexFile(file.id, candidate);

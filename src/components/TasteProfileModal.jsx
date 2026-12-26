@@ -1,10 +1,9 @@
 import { displayTrackTitle } from '../services/titleClean.js';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Download, Merge, Play, Upload, X } from 'lucide-react';
 import {
   blendTastePassports,
   binTasteVector,
-  buildTastePassport,
   parseTastePassport,
   scoreLibraryWithPassport,
   resolveListeningTime,
@@ -12,6 +11,7 @@ import {
   signedTasteBarHeight,
   TASTE_PASSPORT_MAX_BYTES,
 } from '../services/tastePassportService.js';
+import { buildTastePassportAsync } from '../services/recsWorkerClient.js';
 import { getPlaybackContext } from '../services/contextualRecommendationService.js';
 import { chooseGalaxySpace } from '../services/galaxyService.js';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
@@ -52,6 +52,8 @@ function downloadJson(data, filename) {
 
 const spaceLabel = space => (space.vectorType === 'learned-audio' ? `Sound · ${space.model}` : 'Title, artist & mood tags');
 
+let lastPassport = null; // reopening shows the last answer at once
+
 export function TasteProfileModal({
   isOpen,
   onClose,
@@ -80,10 +82,16 @@ export function TasteProfileModal({
   const activeAudioSpace = useMemo(() => chooseGalaxySpace(songs, { gemmaVectors }).audio, [songs, gemmaVectors]);
 
   // The same signals Explore ranks with: recency-weighted plays, skips and likes.
-  const passport = useMemo(
-    () => (isOpen ? buildTastePassport({ songs, playbackEvents: playbackEvents || [], likedSongKeys, gemmaVectors }) : null),
-    [isOpen, songs, playbackEvents, likedSongKeys, gemmaVectors],
-  );
+  const [passport, setPassport] = useState(() => (lastPassport?.songs === songs ? lastPassport.passport : null));
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    let active = true;
+    buildTastePassportAsync({ songs, playbackEvents: playbackEvents || [], likedSongKeys, gemmaVectors }).then(result => {
+      lastPassport = { songs, passport: result };
+      if (active) setPassport(result);
+    });
+    return () => { active = false; };
+  }, [isOpen, songs, playbackEvents, likedSongKeys, gemmaVectors]);
   const primary = passport?.spaces[0] || null;
   const tasteVector = primary?.longTerm || null;
   const tasteSignalCount = passport
@@ -105,7 +113,10 @@ export function TasteProfileModal({
   );
 
   // Real listens only (30 s or half the song): song.playCount, not raw starts, so skipped songs do not inflate an artist.
-  const rankedArtists = rankCoreArtists(songs, [...(playbackEvents || []), ...(externalHistoryPack?.events || [])]);
+  const rankedArtists = useMemo(
+    () => rankCoreArtists(songs, [...(playbackEvents || []), ...(externalHistoryPack?.events || [])]),
+    [songs, playbackEvents, externalHistoryPack],
+  );
   const coreArtistCount = rankedArtists.length;
   const topArtists = rankedArtists.slice(0, 8);
 
@@ -115,7 +126,7 @@ export function TasteProfileModal({
   );
   const numbers = useMemo(() => recommenderNumbers(), []);
 
-  const artistSongMap = (() => {
+  const artistSongMap = useMemo(() => {
     const map = new Map();
     for (const song of songs) {
       const artist = String(song.artist || '').split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0].trim();
@@ -124,14 +135,14 @@ export function TasteProfileModal({
       }
     }
     return map;
-  })();
+  }, [songs]);
 
-  const listeningTime = resolveListeningTime({
+  const listeningTime = useMemo(() => resolveListeningTime({
     events: playbackEvents,
     externalEvents: externalHistoryPack?.events,
     songs,
     fallbackMinutes: metrics.estimatedListeningMinutes,
-  });
+  }), [playbackEvents, externalHistoryPack, songs, metrics.estimatedListeningMinutes]);
 
   if (!isOpen) return null;
 

@@ -1425,7 +1425,8 @@ function App() {
 
   useEffect(() => {
     if (!isAuthenticated || !hasPendingJobs) return undefined;
-    const interval = window.setInterval(refreshDownloadJobs, isPlaying ? 60000 : 20000);
+    // While the worker runs, every answer is the whole queue (0.7 MB); nobody sees it on a hidden page.
+    const interval = window.setInterval(() => { if (!document.hidden) refreshDownloadJobs(); }, isPlaying ? 60000 : 20000);
     return () => {
       window.clearInterval(interval);
     };
@@ -1967,11 +1968,14 @@ function App() {
   }, [canonicalLikedKeys, canonicalPlaybackEvents, exploreLibrarySongs, gemmaVectors, activeVectorModel, activeVectorDimensions]);
 
   const memoryPanelOpen = showQueue || isTasteProfileOpen || Boolean(songInfo);
+  // Read on demand: a press logs several events in a row, and only the last one is worth reading.
   const listeningMemory = useMemo(() => {
     // Opening a panel refreshes time-decayed penalties even if no new events arrived.
     const now = Date.now();
-    return { panelOpen: memoryPanelOpen, now, memory: buildListeningMemory(canonicalPlaybackEvents, { now }) };
+    let memory;
+    return { panelOpen: memoryPanelOpen, now, get memory() { memory ??= buildListeningMemory(canonicalPlaybackEvents, { now }); return memory; } };
   }, [canonicalPlaybackEvents, memoryPanelOpen]);
+  useEffect(() => scheduleIdleWork(() => listeningMemory.memory, 3000), [listeningMemory]);
   const isBlockedForAppPick = useCallback(key => blockedForAppPick(listeningMemory.memory, key), [listeningMemory]);
   const hasLocalLibrary = allSongs.length > 0;
   useEffect(() => {
@@ -2311,6 +2315,28 @@ function App() {
       addToast(message);
     }
   }, [addToast, persistPlaylistIndex, selectedPlaylist]);
+
+  // A cover dropped into one playlist's folder in the open player.
+  const handleFileInPlaylist = useCallback(async (song, playlist) => {
+    const songKey = song.songKey || getSongKey(song), title = displayTrackTitle(song.track);
+    if (resolveSongPlaylistKeys(allSongsByKey.get(songKey) || song, visiblePlaylists).includes(playlist.playlistKey)) {
+      addToast(`"${title}" is already in "${playlist.name}"`);
+      return;
+    }
+    try {
+      const localSong = await ensureLocalSong(song, '');
+      await addSongToPlaylist(localSong, playlist.name, 'sisic');
+      await persistPlaylistIndex();
+      setActionError('');
+      broadcastTabMessage('library-updated', { reason: 'playlist-update' });
+      addToast(`Added "${title}" to "${playlist.name}"`);
+    } catch (error) {
+      console.error('Playlist update failed:', error);
+      const message = errorMessage(error);
+      setActionError(message);
+      addToast(message);
+    }
+  }, [addToast, allSongsByKey, ensureLocalSong, persistPlaylistIndex, visiblePlaylists]);
 
   const handlePlaylistPickerConfirm = useCallback(async () => {
     if (!playlistPicker || playlistPicker.busy) return;
@@ -3666,17 +3692,17 @@ function App() {
       )}
       <PlayerBar
         player={player}
-        library={effectiveDriveSongs}
-        songsByKey={allSongsByKey}
         onPlay={song => handlePlaySong(song, [song])}
         onToggleLike={handleToggleLike}
         isLiked={likedSongKeys.includes(player.currentSongKey)}
         onGoToArtist={song => goToMetadata('artist', song)}
         onGoToAlbum={song => goToMetadata('album', song)}
-        onGoToGenre={song => goToMetadata('genre', song)}
         onToggleQueue={() => setShowQueue(open => !open)}
         onOpenSongInfo={setSongInfo}
         onAddToPlaylist={openPlaylistPicker}
+        onFileInPlaylist={handleFileInPlaylist}
+        playlists={visiblePlaylists}
+        playlistPreviews={playlistPreviewSongs}
         onDelete={handleDeleteReadySong}
         onReview={song => setReviewSong(allSongsByKey.get(song.songKey) || song)}
         onPrepare={handlePrepare}

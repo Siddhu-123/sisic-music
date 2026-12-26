@@ -68,6 +68,8 @@ const shuffle = songs => {
   return result;
 };
 
+const pageHidden = () => typeof document !== 'undefined' && Boolean(document.hidden);
+
 // One synchronous owner for transport intent, async requests and queue identity.
 // React observes snapshots; no queue mutation waits for an effect to update a ref.
 // True when a DJ transition cuts the song early, rather than fading at its natural end.
@@ -1234,7 +1236,7 @@ export class PlaybackController {
     }
     const request = this.sequence;
     try {
-      await this.audio.play();
+      await this.audio.play({ spinUp: !pageHidden() });
       if (request !== this.sequence) return;
       this.event('playback-resume', undefined, { userInitiated: true, message: 'Playback resumed by the listener.' });
       this.update({ isPlaying: !this.audio.paused });
@@ -1253,8 +1255,8 @@ export class PlaybackController {
     this.finishFade();
     this.clearDjPlan({ persist: false });
     this.pendingAudio?.pause({ immediate: true });
-    this.audio?.pause({ immediate: true });
-    const hidden = typeof document !== 'undefined' && Boolean(document.hidden);
+    const hidden = pageHidden();
+    this.audio?.pause({ immediate: hidden });
     // A media-session pause while the page is hidden is usually iOS stopping playback on lock.
     this.event('playback-pause', undefined, {
       userInitiated: !(hidden && source === 'media-session'),
@@ -1725,7 +1727,7 @@ export class PlaybackController {
   setPitchModifier = value => { this.followLoop?.stop('finished'); this.followLoop = null; clearInterval(this.pitchGlide); this.pitchGlide = null; const pitchModifier = Math.max(1 - this.state.pitchRange, bounded(value, 1 + this.state.pitchRange, 1)); this.audio?.setPitchModifier(pitchModifier); this.update({ pitchModifier }); };
   setPitchRange = value => { this.update({ pitchRange: Number(value) >= 0.16 ? 0.16 : 0.08 }); this.setPitchModifier(this.state.pitchModifier); };
   beginScratch = resume => { this.finishFade(); this.lastObservedTime = null; this.audio?.beginScratch({ resume }); };
-  setScratchAngularVelocity = value => this.audio?.setScratchAngularVelocity(value);
+  scratchTo = seconds => this.audio?.scratchTo(seconds);
   endScratch = () => { this.audio?.endScratch(); this.lastObservedTime = Math.max(0, Number(this.audio?.currentTime) || 0); };
   setNeedleLifted = value => {
     this.finishFade();

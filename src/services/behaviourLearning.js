@@ -208,26 +208,28 @@ export function pairTransitionStats(events = []) {
   }
   const stats = new Map();
   for (const queueEvents of byQueue.values()) {
-    queueEvents.sort((a, b) => (asTime(a.createdAt) ?? 0) - (asTime(b.createdAt) ?? 0));
-    const starts = queueEvents.filter(event => event.eventType === 'playback-start' || event.eventType === 'playback-replay');
+    const ordered = queueEvents.map(event => ({ event, time: asTime(event.createdAt) })).sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+    const starts = ordered.filter(({ event }) => event.eventType === 'playback-start' || event.eventType === 'playback-replay');
+    const skipsBySong = new Map();
+    for (const item of ordered) {
+      if (item.event.eventType !== 'user-skip' || item.time === null) continue;
+      if (!skipsBySong.has(item.event.songKey)) skipsBySong.set(item.event.songKey, []);
+      skipsBySong.get(item.event.songKey).push(item);
+    }
     for (let index = 1; index < starts.length; index++) {
-      const from = starts[index - 1];
-      const to = starts[index];
+      const from = starts[index - 1].event;
+      const to = starts[index].event;
       if (from.songKey === to.songKey) continue;
       const key = `${from.songKey}=>${to.songKey}`;
       const row = stats.get(key) || { plays: 0, skips: 0, earlySkips: 0 };
       row.plays++;
-      const startTime = asTime(to.createdAt);
-      const endTime = index + 1 < starts.length ? asTime(starts[index + 1].createdAt) : null;
-      const outcomes = queueEvents.filter(event => event.songKey === to.songKey
-        && event.eventType === 'user-skip'
-        && startTime !== null
-        && asTime(event.createdAt) !== null
-        && asTime(event.createdAt) >= startTime
-        && (endTime === null || asTime(event.createdAt) < endTime));
-      if (outcomes.length) {
+      const startTime = starts[index].time;
+      const endTime = index + 1 < starts.length ? starts[index + 1].time : null;
+      const skip = startTime === null ? undefined : skipsBySong.get(to.songKey)
+        ?.find(({ time }) => time >= startTime && (endTime === null || time < endTime));
+      if (skip) {
         row.skips++;
-        if (eventPosition(outcomes[0]) < 60) row.earlySkips++;
+        if (eventPosition(skip.event) < 60) row.earlySkips++;
       }
       stats.set(key, row);
     }

@@ -83,11 +83,9 @@ const DEFAULT_ESTIMATED_TRACK_SECONDS = 180;
 
 function playbackSegments(...sources) {
   const deduped = dropShadowedSynthetic(sources.flat());
-  const ordered = deduped.map((event, index) => ({ event, index })).sort((a, b) => {
-    const aTime = Date.parse(a.event.createdAt || '');
-    const bTime = Date.parse(b.event.createdAt || '');
-    return Number.isFinite(aTime) && Number.isFinite(bTime) ? aTime - bTime || a.index - b.index : a.index - b.index;
-  });
+  const ordered = deduped.map((event, index) => ({ event, index, time: Date.parse(event.createdAt || '') })).sort((a, b) => (
+    Number.isFinite(a.time) && Number.isFinite(b.time) ? a.time - b.time || a.index - b.index : a.index - b.index
+  ));
   const active = new Map();
   const segments = [];
   for (const { event, index: row } of ordered) {

@@ -119,6 +119,18 @@ async function notifyDriveAuthFailure(message, failedVersion = driveTokenVersion
 
 const OFFLINE_CACHE = 'sisic-offline-fallback-v1';
 const AUDIO_CACHE = 'sisic-offline-audio-v1';
+// The songs heard last, in pieces, so a replay, a jump back or the record under a hand costs no data.
+const HEARD_CACHE = 'sisic-heard-audio-v1';
+const PIECE_BYTES = 256 * 1024;
+const PIECES_AT_ONCE = 4;       // 1 MB, about 26 seconds of a 320 kbps song
+const MAX_HEARD_PIECES = 480;   // 120 MB, about 16 songs
+const AHEAD_BYTES = 768 * 1024; // the next megabyte is fetched once the needle is this close to needing it
+const AHEAD_BYTES_SLOW = 6 * 1024 * 1024; // on a line that is hardly faster than the song
+const CRUMB_BYTES = 4 * 1024;
+const HOLD_MS = 4 * 60 * 1000;  // browsers give a service worker five minutes for an answer
+const needles = new Map();      // file id -> share of the song already played, told by the page
+const heldBack = new Set();
+let slowLine = false;
 const SHELL_PREFIX = 'sisic-app-shell-';
 function shellMarker() { return new URL('./__sisic_shell_version__', self.location.href).href; }
 let activeShellName = '';
@@ -276,10 +288,18 @@ self.addEventListener('message', event => {
       type: 'SISIC_DRIVE_TOKEN_READY',
       tokenVersion: driveTokenVersion,
     });
+  } else if (event.data?.type === 'SISIC_NEEDLE') {
+    const { fileId, share } = event.data;
+    if (typeof fileId !== 'string' || !(share >= 0)) return;
+    needles.delete(fileId);
+    needles.set(fileId, Math.min(1, share));
+    if (needles.size > 8) needles.delete(needles.keys().next().value);
+    heldBack.forEach(look => look());
   } else if (event.data?.type === 'SISIC_DRIVE_CLEAR_TOKEN') {
     driveAccessToken = '';
     driveTokenVersion = '';
     fileMetadataCache.clear();
+    if (typeof caches !== 'undefined') event.waitUntil?.(caches.delete(HEARD_CACHE).catch(() => {}));
     tokenWaiters.forEach(resolve => resolve(false));
   }
 });
@@ -438,8 +458,16 @@ async function streamDriveFile(fileId, request) {
   }
 
   try {
-    let metadata = await getFileMetadata(fileId, request.signal);
     const rangeHeader = request.headers.get('Range');
+    const pieceRange = heardRange(rangeHeader, request.url);
+    if (pieceRange) {
+      if (pieceRange.end === null && !await untilNeeded(fileId, pieceRange.start, request.signal)) {
+        // Still paused, and the browser will not wait longer: a few bytes keep the song open, and it asks again.
+        return await streamPieces(fileId, { start: pieceRange.start, end: pieceRange.start + CRUMB_BYTES - 1 });
+      }
+      return await streamPieces(fileId, pieceRange, new URL(request.url).searchParams.get('part') === 'kept');
+    }
+    const metadata = await getFileMetadata(fileId, request.signal);
     const range = requestedRange(rangeHeader, metadata.size);
     if (!range) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${metadata.size}`, 'Cache-Control': 'no-store' } });
     const { start, end } = range;
@@ -501,13 +529,218 @@ async function streamDriveFile(fileId, request) {
   }
 }
 
+// A player asking for "everything from here on" would be sent the whole song, and the whole next song too, even when
+// both are skipped after ten seconds. It gets the next megabyte instead and asks again when it needs more.
+// The record in the player asks for exact bytes with ?part. Other exact ranges (Safari) go straight to Drive.
+function heardRange(rangeHeader, url) {
+  if (typeof caches === 'undefined') return null;
+  const match = /^bytes=(\d+)-(\d*)$/i.exec(String(rangeHeader || '').trim());
+  if (!match || (match[2] && !new URL(url).searchParams.has('part'))) return null;
+  const start = Number(match[1]), end = match[2] ? Number(match[2]) : null;
+  return Number.isSafeInteger(start) && (end === null || end >= start) ? { start, end } : null;
+}
+
+// Browsers read a song as fast as the line allows. Holding the answer back keeps them about half a minute ahead of
+// the needle, and a song that is only waiting its turn at its first megabyte.
+async function untilNeeded(fileId, start, signal) {
+  const tooEarly = () => {
+    const share = needles.get(fileId), size = fileMetadataCache.get(fileId)?.size;
+    if (share === undefined || !size || start >= size - PIECE_BYTES * PIECES_AT_ONCE) return false; // the end holds the table of contents
+    return start > (share * size) + (slowLine ? AHEAD_BYTES_SLOW : AHEAD_BYTES);
+  };
+  if (!tooEarly()) return true;
+  let needed = true;
+  await new Promise(resolve => {
+    const finish = () => { clearTimeout(timer); heldBack.delete(look); signal?.removeEventListener('abort', finish); resolve(); };
+    const look = () => { if (!tooEarly()) finish(); };
+    const timer = setTimeout(() => { needed = false; finish(); }, HOLD_MS);
+    heldBack.add(look);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+  signal?.throwIfAborted();
+  return needed;
+}
+
+const pieceUrl = (fileId, piece) => new URL(`./heard/${encodeURIComponent(fileId)}/${piece}`, self.location.href).href;
+const piecesOnTheWay = new Map(); // piece URL -> settles once it is kept, or was given up
+
+async function readPiece(cache, fileId, piece) {
+  const url = pieceUrl(fileId, piece);
+  await piecesOnTheWay.get(url);
+  const kept = await cache.match(url);
+  if (!kept) return null;
+  const metadata = { size: Number(kept.headers.get('X-Song-Size')), version: kept.headers.get('X-Song-Version') || '', mimeType: kept.headers.get('Content-Type') };
+  const known = fileMetadataCache.get(fileId);
+  if (known && (known.size !== metadata.size || known.version !== metadata.version)) return null; // the song was replaced on Drive
+  return { metadata, bytes: await kept.arrayBuffer() };
+}
+
+function pieceResponse(body, start, end, metadata) {
+  return new Response(body, {
+    status: 206,
+    statusText: 'Partial Content',
+    headers: {
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+      'Content-Length': String(end - start + 1),
+      'Content-Range': partialContentRange(start, end, metadata.size),
+      'Content-Type': metadata.mimeType || 'audio/mpeg',
+    },
+  });
+}
+
+async function streamPieces(fileId, { start, end }, keptOnly = false) {
+  const cache = await caches.open(HEARD_CACHE);
+  const first = Math.floor(start / PIECE_BYTES);
+  const last = end === null ? first + PIECES_AT_ONCE - 1 : Math.floor(end / PIECE_BYTES);
+  const kept = [];
+  for (let piece = first; piece <= last; piece += 1) {
+    const found = await readPiece(cache, fileId, piece);
+    if (!found) break;
+    kept.push(found);
+    if ((piece + 1) * PIECE_BYTES >= found.metadata.size) break;
+  }
+  if (kept.length) {
+    // The first use after a pause also looks, on the side, whether Drive still has the same file.
+    if (!fileMetadataCache.has(fileId)) getFileMetadata(fileId).catch(() => {});
+    const { metadata } = kept[0];
+    const until = Math.min((first + kept.length) * PIECE_BYTES, metadata.size, end === null ? Infinity : end + 1);
+    if (start >= until) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${metadata.size}`, 'Cache-Control': 'no-store' } });
+    const offset = first * PIECE_BYTES;
+    return pieceResponse(new Blob(kept.map(piece => piece.bytes)).slice(start - offset, until - offset), start, until - 1, metadata);
+  }
+
+  if (keptOnly) return new Response(null, { status: 504, headers: { 'Cache-Control': 'no-store' } });
+  let final = first;
+  while (final < last && !(await cache.match(pieceUrl(fileId, final + 1)))) final += 1;
+  const from = first * PIECE_BYTES, to = ((final + 1) * PIECE_BYTES) - 1;
+  const stop = new AbortController();
+  // Size and sound are asked for together: waiting for the size first would delay every start by a round trip.
+  let requestVersion = driveTokenVersion;
+  const sizeRequest = getFileMetadata(fileId, stop.signal);
+  sizeRequest.catch(() => {});
+  let upstream = await fetchDriveRange(fileId, from, to, stop.signal);
+  if ((upstream.status === 401 || upstream.status === 403) && await refreshRejectedToken(requestVersion)) {
+    requestVersion = driveTokenVersion;
+    upstream = await fetchDriveRange(fileId, from, to, stop.signal);
+  }
+  const metadata = await sizeRequest.catch(error => { stop.abort(); throw error; });
+  if (start >= metadata.size) {
+    stop.abort();
+    return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${metadata.size}`, 'Cache-Control': 'no-store' } });
+  }
+  if (upstream.status !== 206 || !upstream.body) {
+    stop.abort();
+    const error = new Error(`Drive stream failed: ${upstream.status}`);
+    error.status = upstream.status;
+    if (upstream.status === 401) await notifyDriveAuthFailure('Google Drive access expired.', requestVersion);
+    throw error;
+  }
+  const until = Math.min(to + 1, metadata.size), wanted = Math.min(until, end === null ? Infinity : end + 1);
+  let wantedNow = true;
+  const body = new ReadableStream({
+    start(controller) {
+      // Not awaited: the bytes are taken in at once, so nothing is left open for the browser to cut off later.
+      keepPieces({ cache, fileId, metadata, upstream, from, until, stop,
+        stillWanted: () => wantedNow,
+        onBytes(bytes, at) {
+          if (!wantedNow || at >= wanted || at + bytes.length <= start) return;
+          controller.enqueue(bytes.slice(Math.max(0, start - at), Math.min(bytes.length, wanted - at)));
+          if (at + bytes.length >= wanted) { wantedNow = end !== null && 'rest'; controller.close(); }
+        },
+        onError(error) { if (wantedNow === true) controller.error(error); wantedNow = false; },
+      });
+    },
+    cancel() { wantedNow = false; },
+  });
+  return pieceResponse(body, start, wanted - 1, metadata);
+}
+
+/** Reads the answer to its end, handing the bytes on and keeping every finished piece. */
+async function keepPieces({ cache, fileId, metadata, upstream, from, until, stop, stillWanted, onBytes, onError }) {
+  const settle = new Map();
+  for (let at = from; at < until; at += PIECE_BYTES) {
+    const url = pieceUrl(fileId, at / PIECE_BYTES);
+    piecesOnTheWay.set(url, new Promise(resolve => settle.set(url, resolve)));
+  }
+  const done = url => { const resolve = settle.get(url); if (resolve) { settle.delete(url); piecesOnTheWay.delete(url); resolve(); } };
+  const begun = Date.now();
+  try {
+    let at = from, parts = [], held = 0;
+    for await (const value of withoutCover(upstream.body.getReader(), from, metadata.size)) {
+      onBytes(value, at);
+      let used = 0;
+      while (used < value.length) {
+        const room = Math.min(PIECE_BYTES, until - (Math.floor(at / PIECE_BYTES) * PIECE_BYTES)) - held;
+        const taken = value.subarray(used, used + room);
+        parts.push(taken); held += taken.length; used += taken.length; at += taken.length;
+        if (taken.length < room) continue;
+        const url = pieceUrl(fileId, Math.ceil(at / PIECE_BYTES) - 1);
+        await cache.put(url, new Response(new Blob(parts), { headers: { 'Content-Type': metadata.mimeType || 'audio/mpeg', 'X-Song-Size': String(metadata.size), 'X-Song-Version': metadata.version || '' } })).catch(() => {});
+        done(url);
+        parts = []; held = 0;
+      }
+      // Skipped: stop paying for it. The very first piece is finished, because a player that jumps to the end
+      // of the file for its table of contents comes back for it a moment later.
+      if (!stillWanted() && !(from === 0 && at < Math.min(PIECE_BYTES, until))) break;
+    }
+    if (at < until && stillWanted()) throw new Error('Drive ended the stream early.');
+    if (at - from >= PIECE_BYTES) slowLine = (at - from) / (Date.now() - begun) < 100; // under 0.8 Mbps
+  } catch (error) {
+    onError(error);
+  } finally {
+    stop.abort();
+    [...settle.keys()].forEach(done);
+    trimHeard(cache).catch(() => {});
+  }
+}
+
+// Chrome reads 2 to 3 MB before a song may start when a cover picture is stored inside the file, looking for a video.
+// Renaming that entry, without moving a byte, lets the song start from its first few KB.
+const COVER_MARK = 17;
+function hideCover(bytes) {
+  const says = (at, text) => { for (let i = 0; i < text.length; i += 1) if (bytes[at + i] !== text.charCodeAt(i)) return false; return true; };
+  for (let at = 0; at + 12 <= bytes.length; at += 1) {
+    if (bytes[at] === 0x63 && says(at, 'covr') && says(at + 8, 'data')) bytes.set([0x66, 0x72, 0x65, 0x65], at); // MP4: "free"
+    else if (bytes[at] === 0x41 && at + COVER_MARK <= bytes.length && says(at, 'APIC') && says(at + 11, 'image/')) bytes[at] = 0x58; // MP3: "XPIC"
+  }
+}
+/** The stream's chunks, covers hidden near the start and the end, where players look for the song's details. */
+async function* withoutCover(reader, from, size) {
+  let held = new Uint8Array(0), at = from;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const near = at < 2 * PIECE_BYTES || at + value.length > size - (4 * PIECE_BYTES);
+    at += value.length;
+    if (!near && !held.length) { yield value; continue; }
+    const bytes = new Uint8Array(held.length + value.length);
+    bytes.set(held); bytes.set(value, held.length);
+    hideCover(bytes);
+    const ready = near && at < size ? Math.max(0, bytes.length - COVER_MARK) : bytes.length; // a mark can lie across two chunks
+    held = bytes.slice(ready);
+    if (ready) yield bytes.subarray(0, ready);
+  }
+  if (held.length) yield held;
+}
+
+let trimming = false;
+async function trimHeard(cache) {
+  if (trimming) return;
+  trimming = true;
+  try {
+    const kept = await cache.keys(); // oldest first
+    if (kept.length > MAX_HEARD_PIECES) await Promise.all(kept.slice(0, kept.length - Math.floor(MAX_HEARD_PIECES * 0.9)).map(entry => cache.delete(entry)));
+  } finally { trimming = false; }
+}
+
 async function getFileMetadata(fileId, signal) {
   let requestVersion = driveTokenVersion;
   const cached = fileMetadataCache.get(fileId);
   if (cached) return rememberFileMetadata(fileId, cached);
 
   let response = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=size,mimeType`,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=size,mimeType,md5Checksum`,
     {
       cache: 'no-store',
       signal,
@@ -520,7 +753,7 @@ async function getFileMetadata(fileId, signal) {
   if ((response.status === 401 || response.status === 403) && await refreshRejectedToken(requestVersion)) {
     requestVersion = driveTokenVersion;
     response = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=size,mimeType`,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=size,mimeType,md5Checksum`,
       {
         cache: 'no-store',
         signal,
@@ -559,6 +792,7 @@ async function getFileMetadata(fileId, signal) {
   const normalized = {
     mimeType,
     size,
+    version: metadata.md5Checksum || '',
   };
   if (requestVersion === driveTokenVersion) rememberFileMetadata(fileId, normalized);
   return normalized;

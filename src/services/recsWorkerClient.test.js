@@ -59,3 +59,38 @@ test('explicit revision resyncs mutated library and vectors', () => {
   const sync = prepareRecommendationPayload({ librarySongs: library, gemmaVectors: vectors, libraryRevision: 2 }, { library, vectors, libraryRevision: 1 }).sync;
   assert.equal(sync.librarySongs, library); assert.equal(sync.gemmaVectors, vectors);
 });
+
+test('taste card, passport and Explore mixes are the same from the worker, and only changes are sent again', async () => {
+  const { buildExploreMixesAsync, buildTastePassportAsync, computeTasteDeckAsync } = await import('./recsWorkerClient.js');
+  const now = Date.now();
+  const songs = Array.from({ length: 12 }, (_, i) => ({ songKey: `s${i}`, track: `Track ${i}`, artist: `Artist ${i % 4}`, genres: [i % 2 ? 'Rock' : 'Jazz'], driveFileId: `f${i}`, playCount: i }));
+  const playbackEvents = songs.slice(0, 8).map((song, i) => ({ id: i, songKey: song.songKey, eventType: 'playback-complete', createdAt: new Date(now - (i * 3600000)).toISOString(), positionSeconds: 200, durationSeconds: 200 }));
+  const inputs = { songs, playbackEvents, gemmaVectors: new Map(), likedSongKeys: ['s1'] };
+  const previousSelf = globalThis.self;
+  const sent = [];
+  const page = {};
+  globalThis.self = { postMessage: data => queueMicrotask(() => page.worker.onmessage({ data: structuredClone(data) })) };
+  await import(`../workers/recsRanker.worker.js?deck`);
+  const { onmessage } = globalThis.self;
+  const createWorker = () => (page.worker = { postMessage(data) { sent.push(data); onmessage({ data: structuredClone(data) }); }, terminate() {} });
+  const steady = value => JSON.parse(JSON.stringify(value, (key, item) => (key === 'createdAt' ? undefined : typeof item === 'number' ? Number(item.toFixed(4)) : item)));
+  try {
+    const onPage = async job => [steady(await job(inputs)), steady(await job(inputs, { createWorker }))];
+    for (const job of [computeTasteDeckAsync, buildTastePassportAsync, buildExploreMixesAsync]) {
+      const [here, there] = await onPage(job);
+      assert.deepEqual(there, here);
+    }
+    assert.equal(sent.length, 3);
+    assert.equal('librarySongs' in sent[1].sync, false);
+    assert.equal(sent[1].sync.events.length, 0);
+    await computeTasteDeckAsync({ ...inputs, playbackEvents: [...playbackEvents, { ...playbackEvents[0], id: 99 }] }, { createWorker });
+    assert.equal(sent[3].sync.events.length, 1);
+  } finally { globalThis.self = previousSelf; }
+});
+
+test('taste card is worked out on the page when the worker fails', async () => {
+  const { computeTasteDeckAsync } = await import('./recsWorkerClient.js');
+  const { buildTasteDeck } = await import('./tasteDeck.js');
+  const createWorker = () => ({ postMessage() { this.onerror({ preventDefault() {}, message: 'gone' }); }, terminate() {} });
+  assert.deepEqual(await computeTasteDeckAsync({ songs: [], playbackEvents: [] }, { createWorker }), buildTasteDeck({ songs: [], playbackEvents: [] }));
+});

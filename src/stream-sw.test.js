@@ -106,3 +106,79 @@ test('rejected range refreshes once and retries the identical byte range', async
   assert.deepEqual(requests.map(item => item.range), ['bytes=200-299', 'bytes=200-299']);
   assert.deepEqual(requests.map(item => item.auth), ['Bearer old', 'Bearer renewed']);
 });
+
+function songWorker(song) {
+  const context = workerContext(), kept = new Map(), asked = [], timers = [];
+  const cache = {
+    match: async url => kept.get(url)?.clone(),
+    put: async (url, response) => { kept.set(url, response); },
+    delete: async url => kept.delete(url),
+    keys: async () => [...kept.keys()],
+  };
+  Object.assign(context, { Response, Headers, Request, Blob, ReadableStream, AbortController, Uint8Array, caches: { open: async () => cache },
+    setTimeout: (run, ms) => { if (ms > 60000) { timers.push(run); return 0; } return setTimeout(run, ms); } });
+  context.self.clients = { matchAll: async () => [] };
+  context.fetch = async (url, options) => {
+    if (String(url).includes('fields=size')) return Response.json({ size: String(song.length), mimeType: 'audio/mpeg', md5Checksum: 'v1' });
+    const [from, to] = options.headers.Range.slice(6).split('-').map(Number);
+    asked.push([from, to]);
+    return new Response(song.slice(from, to + 1), { status: 206 });
+  };
+  vm.runInContext("self.location.href = 'https://example.test/stream-sw.js'; driveAccessToken = 'token';", context);
+  const get = async (range, query = '') => {
+    context.request = new Request(`https://example.test/stream/file${query}`, { headers: { Range: range } });
+    const response = await vm.runInContext("streamDriveFile('file', request)", context);
+    return { status: response.status, range: response.headers.get('Content-Range'), bytes: new Uint8Array(await response.arrayBuffer()) };
+  };
+  return { context, get, asked, timers };
+}
+const MB = 1024 * 1024;
+const song = Uint8Array.from({ length: 3 * MB }, (_, i) => (i * 7) % 251);
+
+test('a player asking for the whole song gets the next megabyte, and hearing it again asks Drive for nothing', async () => {
+  const { get, asked } = songWorker(song);
+  const first = await get('bytes=0-');
+  assert.equal(first.range, `bytes 0-${MB - 1}/${song.length}`);
+  assert.deepEqual(first.bytes, song.slice(0, MB));
+  assert.deepEqual(asked, [[0, MB - 1]]);
+  const again = await get('bytes=300000-');
+  assert.deepEqual(again.bytes, song.slice(300000, MB));
+  assert.equal(asked.length, 1);
+});
+
+test('the record reads exact bytes, and can ask for only what is kept', async () => {
+  const { get, asked } = songWorker(song);
+  assert.equal((await get('bytes=0-999', '?part=kept')).status, 504);
+  assert.equal(asked.length, 0);
+  assert.deepEqual((await get('bytes=1000-1999', '?part=')).bytes, song.slice(1000, 2000));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual((await get('bytes=5000-5999', '?part=kept')).bytes, song.slice(5000, 6000));
+  assert.deepEqual(asked, [[0, (MB / 4) - 1]]);
+});
+
+test('the next megabyte waits for the needle; a long pause costs one small piece, not the song', async () => {
+  const { context, get, asked, timers } = songWorker(song);
+  await get('bytes=0-');
+  vm.runInContext("needles.set('file', 0)", context);
+  let answer = get(`bytes=${MB}-`);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(asked.length, 1);
+  timers.pop()(); // the longest a browser waits
+  assert.equal((await answer).bytes.length, 4096);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  answer = get(`bytes=${MB + 4096}-`);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  timers.pop()();
+  assert.deepEqual((await answer).bytes, song.slice(MB + 4096, MB + 8192));
+  assert.deepEqual(asked, [[0, MB - 1], [MB, (MB * 1.25) - 1]]);
+});
+
+test('a cover stored inside the song is renamed without moving a byte', async () => {
+  const withCover = song.slice();
+  const mark = new TextEncoder().encode('APIC\0\0\0\0\0\0\0image/');
+  withCover.set(mark, 40);
+  const { get } = songWorker(withCover);
+  const { bytes } = await get('bytes=0-');
+  assert.equal(String.fromCharCode(...bytes.slice(40, 44)), 'XPIC');
+  assert.deepEqual(bytes.slice(44, 2000), withCover.slice(44, 2000));
+});

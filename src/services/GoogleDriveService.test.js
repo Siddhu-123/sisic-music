@@ -30,6 +30,39 @@ test('index update merges a concurrent write from another device instead of losi
   assert.deepEqual(remote.songs.map(song => song.songKey).sort(), ['a', 'local', 'remote']);
 });
 
+test('an unchanged index is read from the stored copy, a changed one from Drive', async () => {
+  const kept = new Map();
+  globalThis.caches = { open: async () => ({
+    match: async url => kept.get(url)?.clone(),
+    put: async (url, response) => { kept.set(url, response); },
+  }) };
+  try {
+    let version = 1, remote = { songs: [{ songKey: 'a' }] }, reads = 0;
+    const device = () => {
+      const service = new GoogleDriveService();
+      service.findJsonIndexFile = async () => ({ id: 'index' });
+      service.authorizedFetch = async (url, options) => {
+        if (options.method === 'PATCH') { remote = JSON.parse(options.body); version += 1; return Response.json({ id: 'index', version: String(version) }); }
+        if (url.includes('alt=media')) { reads += 1; return Response.json(remote); }
+        return Response.json({ id: 'index', version: String(version) });
+      };
+      return service;
+    };
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(await device().readJsonIndex('folder', 'index.json'), remote);
+    await settle();
+    assert.deepEqual(await device().readJsonIndex('folder', 'index.json'), remote);
+    assert.equal(reads, 1);
+    await device().mutateJsonIndex('folder', 'index.json', 'songs', [], songs => [...songs, { songKey: 'b' }]);
+    await settle();
+    assert.equal((await device().readJsonIndex('folder', 'index.json')).songs.length, 2);
+    assert.equal(reads, 1, 'its own write is not downloaded again');
+    remote = { songs: [] }; version += 1;
+    assert.deepEqual(await device().readJsonIndex('folder', 'index.json'), { songs: [] });
+    assert.equal(reads, 2);
+  } finally { delete globalThis.caches; }
+});
+
 test('index requests retry rate limits and leave other 403 errors alone', async () => {
   const service = new GoogleDriveService();
   let calls = 0;
@@ -246,4 +279,17 @@ test('uniqueSongsByKey keeps one entry per songKey and prefers the entry with a 
   assert.deepEqual(songs.filter(song => song.songKey === 'a::1').map(song => song.driveFileId), ['file-b']);
   assert.equal(songs.at(-1).track, 'no key');
   assert.deepEqual(uniqueSongsByKey(), []);
+});
+
+test('a start finds all its index files with one listing, versions included', async () => {
+  const service = new GoogleDriveService();
+  const urls = [];
+  service.authorizedFetch = async url => {
+    urls.push(url);
+    if (url.includes('alt=media')) return Response.json({ songs: [], jobs: [] });
+    return Response.json({ files: [{ id: 's', name: 'sisic-songs.json', version: '4' }, { id: 'q', name: 'sisic-queue.json', version: '9' }] });
+  };
+  await Promise.all([service.readJsonIndex('folder', 'sisic-songs.json'), service.readJsonIndex('folder', 'sisic-queue.json'), service.readJsonIndex('folder', 'sisic-deleted.json')]);
+  assert.equal(urls.filter(url => url.includes('alt=media')).length, 2);
+  assert.equal(urls.length, 3);
 });
