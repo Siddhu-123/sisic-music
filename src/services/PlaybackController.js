@@ -79,10 +79,14 @@ export function isEarlyDjCut({ remaining, duration, currentTime, crossfadeSecond
 }
 
 export class PlaybackController {
-  constructor({ resolveUrl, warmStart = () => {}, createAudio = () => new VinylAudioEngine(), storage, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), getRecommendations, getRadioExtension, followTimers, createVoice = createDjVoice } = {}) {
+  constructor({ resolveUrl, warmStart = () => {}, prepareRecord = () => {}, createAudio = () => new VinylAudioEngine(), storage, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), getRecommendations, getRadioExtension, followTimers, createVoice = createDjVoice } = {}) {
     this.sleep = sleep;
     this.followTimers = followTimers;
     this.resolveUrl = resolveUrl;
+    this.prepareRecord = prepareRecord; // fetches what a song's record looks like
+    this.startGate = null; // the open player: a new record is on the platter before it sounds
+    this.recordChanged = false;
+    this.hasSounded = false;
     this.warmStart = warmStart; // fetches the first seconds of a song ahead of time
     this.createAudio = createAudio;
     this.storage = storage;
@@ -548,6 +552,7 @@ export class PlaybackController {
     const hidden = typeof document !== 'undefined' && document.hidden;
     if (hidden || !this.desiredPlaying || this.audio !== pending.outgoing || this.loading || this.transitioning
       || pending.incoming?.error
+      || (this.startGate && keyOf(pending.song) !== this.state.currentSongKey) // the records are changed first
       || this.audio.isScratching || this.audio.needleLifted || this.audio.element?.seeking
       || this.state.sleepTimer?.mode === 'track'
       || (this.state.crossfadeSeconds > 0 && !isIOSDevice()) || this.djPlan) return -1;
@@ -674,6 +679,7 @@ export class PlaybackController {
     if (startedBy !== 'error-skip') this.failRun = null;
     this.voice?.cancel?.();
     // A locked phone suspends the page once audio stops: keep the element and swap its source in this tick.
+    this.recordChanged = Boolean(this.state.currentSongKey) && this.state.currentSongKey !== keyOf(this.state.queue[index]) && autoLoad && startedBy !== 'restore';
     const handover = (pageHidden() || isIOSDevice()) && this.enabled && autoplay && autoLoad && resetPosition
       && sameSource(this.nextSource?.song, this.state.queue[index]) ? this.nextSource.url : '';
     this.invalidateSelection({ keepAudio: keepAudio || Boolean(handover) });
@@ -736,6 +742,10 @@ export class PlaybackController {
     const isHidden = () => typeof document !== 'undefined' && Boolean(document.hidden);
     const outgoing = this.audio;
     let incoming = outgoing;
+    // An iPhone lets an element sound only once a tap has started it, so there the first song does not wait.
+    const gate = this.recordChanged && autoplay && !crossfade && !isHidden() && (this.hasSounded || !isIOSDevice()) ? this.startGate : null;
+    this.recordChanged = false;
+    this.prepareRecord(song);
     this.loading = true;
     this.desiredPlaying = autoplay;
     this.loadedSong = null;
@@ -752,7 +762,7 @@ export class PlaybackController {
         this.cancelPreload();
         this.applyLevel(incoming, song);
         this.applySettings(incoming);
-        await incoming.loadUrl(readyUrl, { autoplay: true });
+        await incoming.loadUrl(readyUrl, { autoplay: !gate });
       } else if (sameSource(this.preloaded, song) && this.standby && !this.standby.error && !hidden) {
         incoming = this.standby;
         this.pendingAudio = incoming;
@@ -831,9 +841,10 @@ export class PlaybackController {
         const inDownbeat = mix.candidateRhythm?.firstDownbeat != null ? mix.candidateRhythm.firstDownbeat : 0;
         incoming.seek(inDownbeat);
       }
+      if (gate && this.desiredPlaying) { await gate(keyOf(song), abort.signal); if (!latest()) return false; }
       if (this.desiredPlaying && incoming.paused) {
         try {
-          await incoming.play();
+          await incoming.play({ spinUp: Boolean(gate) && !isHidden() });
         } catch (playError) {
           if (playError?.name === 'NotAllowedError' && incoming !== outgoing && isHidden() && incoming.src) {
             const fallbackUrl = incoming.src;
@@ -1078,6 +1089,7 @@ export class PlaybackController {
         const url = await this.resolveUrl(song, abort.signal);
         if (!this.active || request !== this.preloadSequence) return;
         this.nextSource = { song, url };
+        this.prepareRecord(song);
         if (urlOnly) { this.warmStart(url, abort.signal); return; }
         await standby.loadUrl(url);
         this.applyLevel(standby, song);
@@ -1227,6 +1239,7 @@ export class PlaybackController {
       if (!this.loading) this.handleFailure(new Error(event.message || 'The audio stream failed.'));
     } else if (type === 'play') {
       if (!this.desiredPlaying) { this.audio.pause({ immediate: true }); return; }
+      this.hasSounded = true;
       this.update({ isPlaying: true });
     } else if (type === 'pause') {
       if (!this.loading) { this.cancelGapless(); this.desiredPlaying = false; this.update({ isPlaying: false, isBuffering: false }); this.persist(); }
@@ -1767,6 +1780,8 @@ export class PlaybackController {
   beginScratch = resume => { this.finishFade(); this.lastObservedTime = null; this.audio?.beginScratch({ resume }); };
   scratchTo = (seconds, turning) => this.audio?.scratchTo(seconds, turning);
   endScratch = () => { this.audio?.endScratch(); this.lastObservedTime = Math.max(0, Number(this.audio?.currentTime) || 0); };
+  /** `gate(songKey, signal)` gives a promise that settles when the needle has reached that song's record. */
+  setStartGate = gate => { this.startGate = gate; };
   setNeedleLifted = value => {
     this.finishFade();
     this.audio?.setNeedleLifted(value);

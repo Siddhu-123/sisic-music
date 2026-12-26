@@ -55,7 +55,7 @@ export const AsyncArtworkImage = memo(function AsyncArtworkImage({
       style={COVER_IMG_STYLE}
       loading={priority ? 'eager' : 'lazy'}
       fetchPriority={priority && !isDefaultCover ? 'high' : 'low'}
-      decoding="async"
+      decoding={priority ? 'sync' : 'async'}
     />
   );
 });

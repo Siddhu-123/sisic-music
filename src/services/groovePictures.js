@@ -57,18 +57,40 @@ async function readList() {
 }
 
 let listRead = null; // once a session: the file changes when the Mac adds songs
-/** The groove of a song as roughness 0–15, PLACES to a turn, or null when it has none. */
-export async function readGroovePicture(fileId, seconds) {
-  if (!fileId || typeof DecompressionStream !== 'function') return null;
-  const fits = picture => Math.abs((picture.length / (seconds * PLACES * 0.75)) - 1) < 0.1; // 45 turns a minute
+const reads = new Map(); // the last few, so the next song's groove is there before its record is
+/** The groove of a song as roughness 0–15, PLACES to a turn, or null when it has none. Ask ahead: it needs no sound. */
+export function readGroovePicture(fileId) {
+  if (!fileId || typeof DecompressionStream !== 'function') return Promise.resolve(null);
+  if (!reads.has(fileId)) {
+    const read = readPicture(fileId);
+    reads.set(fileId, read);
+    if (reads.size > 8) reads.delete(reads.keys().next().value);
+    read.catch(() => null).then(picture => { if (!picture && reads.get(fileId) === read) reads.delete(fileId); });
+  }
+  return reads.get(fileId);
+}
+/** Whether a picture is as long as the song it is for. */
+export const fitsSong = (picture, seconds) => Math.abs((picture.length / (seconds * PLACES * 0.75)) - 1) < 0.1; // 45 turns a minute
+/** For a picture that turned out to be another song's: the file was replaced since its list was read. */
+export async function forgetGroovePicture(fileId) {
+  listRead = null;
+  reads.delete(fileId);
+  await db.metadata.bulkDelete([pictureKey(fileId), STATE_KEY]);
+}
+
+async function readPicture(fileId) {
   const kept = (await db.metadata.get(pictureKey(fileId)))?.value;
   if (kept) return unpackPicture(kept);
   if (!driveService.isAuthenticated) return null;
-  listRead ||= readList().catch(error => { listRead = null; throw error; });
-  const pack = await listRead, place = pack && findPicture(pack.list, fileId);
-  if (!place) return null;
-  const bytes = await readRange(pack.fileId, place.from, place.to), picture = await unpackPicture(bytes).catch(() => null);
-  if (!picture || !fits(picture)) { listRead = null; return null; } // the file was replaced meanwhile; the next song reads the new list
-  await db.metadata.put({ key: pictureKey(fileId), value: bytes });
-  return picture;
+  // The list kept on the device answers at once. Only a song it does not place sends for the file's present one.
+  for (const pack of [!listRead && (await db.metadata.get(STATE_KEY))?.value, 'new']) {
+    if (pack === 'new') listRead ||= readList().catch(error => { listRead = null; throw error; });
+    const list = pack === 'new' ? await listRead : pack, place = list && findPicture(list.list, fileId);
+    if (!place) continue;
+    const bytes = await readRange(list.fileId, place.from, place.to), picture = await unpackPicture(bytes).catch(() => null);
+    if (!picture) continue; // the file was replaced meanwhile
+    await db.metadata.put({ key: pictureKey(fileId), value: bytes });
+    return picture;
+  }
+  return null;
 }

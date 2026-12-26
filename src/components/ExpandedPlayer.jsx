@@ -5,6 +5,7 @@ import { ProgressSlider } from './ProgressSlider.jsx';
 import { LyricsPanel } from './LyricsPanel.jsx';
 import { DeckPanel } from './DeckDisplay.jsx';
 import { SleeveBack } from './SleeveBack.jsx';
+import { readGroovePicture } from '../services/groovePictures.js';
 import { useSongLyrics } from '../services/syncedLyrics.js';
 import { useBestPartStart } from '../services/bestPart.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -19,7 +20,7 @@ import { useCoverColour } from '../hooks/useCoverColour.js';
 import { useCompactLayout } from '../hooks/useCompactLayout.js';
 import { useHashRoute } from '../hooks/useHashRoute.js';
 import { NextRecords, RecordDrawer } from './RecordDrawer.jsx';
-import { RecordSleeve, SleeveTools } from './RecordSleeve.jsx';
+import { RecordSleeve, SleeveLabel, SleeveTools } from './RecordSleeve.jsx';
 import { PlaybackSettings } from './PlaybackSettings.jsx';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 
@@ -69,10 +70,10 @@ export function ExpandedPlayer({
   const [turnedSong, setTurnedSong] = useState(null); // the song whose sleeve shows its back, also when the next one starts
   const turned = sleeveOpen ? turnedSong || currentSong : null;
   const sleeveRef = useRef(null);
-  const swappedRef = useRef(false); // a hand has just put this record on
   const stacked = useCompactLayout('(max-width: 960px)');
   const lyrics = useSongLyrics(currentSong);
   const room = useCoverColour(currentSong);
+  const songId = currentSong?.songKey || currentSong?.id || '';
   const isOpen = Boolean(currentSong);
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -86,41 +87,25 @@ export function ExpandedPlayer({
   const dialogRef = useDialogFocus(isOpen, onClose);
   useSwipeDown(dialogRef, isOpen, onClose);
 
-  // The next record leaves its sleeve and lands on the platter.
-  const songId = currentSong?.songKey || currentSong?.id || '';
-  const lastSongRef = useRef(songId);
-  useEffect(() => {
-    const page = dialogRef.current, changed = lastSongRef.current && songId && lastSongRef.current !== songId && !swappedRef.current;
-    swappedRef.current = false;
-    lastSongRef.current = songId;
-    if (!page || !changed || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined;
-    const disc = page.querySelector('.sleeve__disc'), sleeve = page.querySelector('.sleeve__cover'), platter = page.querySelector('.turntable__vinyl-surface');
-    const from = disc?.getBoundingClientRect(), to = platter?.getBoundingClientRect();
-    if (!from?.width || !to) return undefined; // the sleeve is put away while the lyrics are open
-    const moves = [sleeve.animate([{ translate: '0 -8%', opacity: 0 }, {}], { duration: 240, easing: 'ease-out' })];
-    if (stacked) moves.push(platter.animate([{ translate: '0 -46%', scale: 1.1, opacity: 0 }, { opacity: 1, offset: 0.4 }, {}], { duration: 460, easing: 'cubic-bezier(.3,.7,.3,1)' }));
-    else {
-      const across = to.left + (to.width / 2) - from.left - (from.width / 2), down = to.top + (to.height / 2) - from.top - (from.height / 2);
-      moves.push(disc.animate([{ visibility: 'visible' }, { visibility: 'visible', translate: `${across}px ${down}px`, scale: to.width / from.width }], { duration: 560, delay: 120, easing: 'cubic-bezier(.45,0,.2,1)', fill: 'backwards' }));
-      moves.push(platter.animate([{ opacity: 0 }, { opacity: 0, offset: 0.97 }, { opacity: 1 }], 680));
-    }
-    return () => moves.forEach(move => move.cancel());
-  }, [dialogRef, songId, stacked]);
-
   // Tapping empty space closes the player. The press has to start and end on the same bare spot, so dragging
   // the record, selecting text or shutting the settings menu never counts.
   const pressRef = useRef(null);
   const startPress = event => { pressRef.current = event.currentTarget.querySelector('.playback-settings[open]') ? null : event.target; };
   const closeFromEmpty = event => { if (event.target === pressRef.current && event.target.matches(EMPTY)) onClose(); };
 
-  if (!currentSong) return null;
-
   const upNext = selectUpcomingQueueItems({ queue, queueIndex, currentSong });
   // A lifted record makes room for songs that can be played, as the Next and Previous keys do.
   const before = queue[player.previousIndex()], after = upNext.find(item => item.song.driveFileId);
+  // Their grooves are fetched now (2 KB each, once per song), so either record comes out of its cover already cut.
+  const nextGroove = after?.song.driveFileId, lastGroove = before?.driveFileId;
+  useEffect(() => { for (const id of [nextGroove, lastGroove]) readGroovePicture(id).catch(() => {}); }, [nextGroove, lastGroove]);
+
+  if (!currentSong) return null;
+
   const closeSleeve = () => setSleeveOpen(false);
   const openLyrics = () => setLyricsOpen(!lyricsOpen);
-  // On a phone these stand in the deck's own display, on a wide screen under the sleeve and the deck.
+  const tools = <SleeveTools song={currentSong} isLiked={isLiked} onLike={onToggleLike} shelf={shelf} onShelf={setShelf} />;
+  // A phone has no room for this: there the name is written on the cover and the tools stand in the deck's display.
   const about = (
     <div className="expanded-player__song">
       <div className="expanded-player__info">
@@ -128,7 +113,7 @@ export function ExpandedPlayer({
         <p className="expanded-player__artist"><a {...songLinkProps('artist', currentSong, onGoToArtist)}>{currentSong.artist}</a></p>
         {(currentSong.album || currentSong.year) && <p className="expanded-player__subtitle">{currentSong.album && <a {...songLinkProps('album', currentSong, onGoToAlbum)}>{currentSong.album}</a>}{currentSong.album && currentSong.year ? ' · ' : ''}{currentSong.year}</p>}
       </div>
-      <SleeveTools song={currentSong} isLiked={isLiked} onLike={onToggleLike} shelf={shelf} onShelf={setShelf} />
+      {tools}
     </div>
   );
   const time = <PlayerProgress player={player} />;
@@ -189,6 +174,7 @@ export function ExpandedPlayer({
             coverRef={sleeveRef}
             isAway={Boolean(turned) && (turned.songKey || turned.id || '') === songId}
             song={currentSong}
+            label={stacked && <SleeveLabel song={currentSong} id="expanded-player-title" onGoToArtist={onGoToArtist} />}
             isLiked={isLiked}
             playlists={playlists}
             previews={playlistPreviews}
@@ -214,8 +200,8 @@ export function ExpandedPlayer({
             onToggleLyrics={openLyrics}
             before={before && { song: before }}
             after={after}
-            swappedRef={swappedRef}
-            display={stacked ? state => <DeckPanel {...state} player={player} song={currentSong} lyrics={lyrics} open={lyricsOpen} onToggle={openLyrics} title={about} time={time} /> : null}
+            sleeveRef={sleeveRef}
+            display={stacked ? status => <DeckPanel status={status} player={player} song={currentSong} lyrics={lyrics} open={lyricsOpen} onToggle={openLyrics} tools={tools} time={time} /> : null}
           />
           {!stacked && time}
         </div>
@@ -223,7 +209,7 @@ export function ExpandedPlayer({
         {!stacked && lyricsOpen && <div className="expanded-player__words">{about}<div className="expanded-player__lyrics"><LyricsPanel player={player} song={currentSong} /></div></div>}
         <NextRecords upNext={upNext} onOpen={() => setDrawerOpen(true)} />
       </div>
-      {turned && <SleeveBack song={turned} sleeveRef={sleeveRef} onClose={closeSleeve} {...details} />}
+      {turned && <SleeveBack song={turned} sleeveRef={sleeveRef} label={stacked && <SleeveLabel song={turned} />} onClose={closeSleeve} {...details} />}
     </div>,
     document.body,
   );

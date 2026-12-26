@@ -14,9 +14,9 @@ const UNDER_TITLE = 71, ROW = 5.05, STORY_LINE = 3.44;
 
 /**
  * The back of the sleeve: the cover comes off the wall, turns over and fills the screen, square as it is, printed like the
- * back of a record in the cover's own colours. `sleeveRef` is the cover it turns from and back into.
+ * back of a record in the cover's own colours. `sleeveRef` is the cover it turns from and back into, `label` what is stuck on it.
  */
-export function SleeveBack({ song: shown, sleeveRef, onClose, library = [], songsByKey, onDetails }) {
+export function SleeveBack({ song: shown, sleeveRef, label, onClose, library = [], songsByKey, onDetails }) {
   const song = useMemo(() => mergeKnown(songsByKey?.get(shown.songKey), shown, library.find(item => item.songKey === shown.songKey)), [library, shown, songsByKey]);
   const cardRef = useRef(null);
   const turnsRef = useRef([]);
@@ -57,7 +57,7 @@ export function SleeveBack({ song: shown, sleeveRef, onClose, library = [], song
     <div ref={dialogRef} className="turnover" role="dialog" aria-modal="true" aria-labelledby="sleeve-back-title" tabIndex={-1}>
       <button type="button" className="turnover__shade" onClick={close} aria-hidden="true" tabIndex={-1} />
       <div ref={cardRef} className="turnover__card" onClick={close}>
-        <div className="turnover__front" aria-hidden="true"><AsyncArtworkImage song={shown} size={500} alt="" priority /></div>
+        <div className="turnover__front" aria-hidden="true"><AsyncArtworkImage song={shown} size={500} alt="" priority />{label}</div>
         <BackCover song={song} />
       </div>
       <div className="turnover__keys">

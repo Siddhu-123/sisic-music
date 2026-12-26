@@ -17,6 +17,13 @@ import { isFramed } from './services/frameGuard.js';
   }
 })();
 
+// What changed while nobody was looking (a new song, its cover and colours) is simply there on return. A hidden page
+// draws nothing, so without this every fade would start only once the app is opened again.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  for (const move of document.getAnimations()) if (move.effect.getComputedTiming().endTime < Infinity) move.finish();
+});
+
 if ('serviceWorker' in navigator) {
   const appBase = getDriveAppBaseUrl(import.meta.env.BASE_URL || './', window.location.href);
   const workerUrl = getDriveStreamWorkerUrl(import.meta.env.BASE_URL || './', window.location.href);

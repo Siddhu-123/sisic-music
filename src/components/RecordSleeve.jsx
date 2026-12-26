@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FolderOpen, Heart, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { displayTrackTitle } from '../services/titleClean.js';
+import { songLinkProps } from './songActions.js';
 
 const LIFT_MS = 380;          // holding this long picks the sleeve up
 const DOUBLE_MS = 260;        // a second tap within this time is a double tap
@@ -11,8 +12,9 @@ const EDGE_PX = 70;           // near the shelf's ends it scrolls by itself
  * The record's sleeve, as big as the record. Tap: turn it over and read its back. Double tap: like, a heart sticker. Hold and
  * drag: put it with a playlist, swap it for another copy, or delete it. `shelf` (null, dragging or
  * open) is kept by the player, whose Put away button opens the same places for anyone who would rather press.
+ * `label` is stuck on the cover.
  */
-export function RecordSleeve({ coverRef: sleeveRef, isAway, song, isLiked, playlists, previews, shelf, onShelf: setShelf, onInfo, onLike, onFile, onNewPlaylist, onMarket, onBin }) {
+export function RecordSleeve({ coverRef: sleeveRef, isAway, song, label, isLiked, playlists, previews, shelf, onShelf: setShelf, onInfo, onLike, onFile, onNewPlaylist, onMarket, onBin }) {
   const ghostRef = useRef(null);
   const shelfRef = useRef(null);
   const pressRef = useRef(null);
@@ -105,7 +107,6 @@ export function RecordSleeve({ coverRef: sleeveRef, isAway, song, isLiked, playl
   return (
     <>
       <div className={`sleeve${shelf === 'dragging' ? ' is-out' : ''}${isAway ? ' is-away' : ''}`}>
-        <SleeveDisc song={song} className="sleeve__disc" />
         <button
           ref={sleeveRef}
           type="button"
@@ -121,6 +122,7 @@ export function RecordSleeve({ coverRef: sleeveRef, isAway, song, isLiked, playl
           <AsyncArtworkImage song={song} size={500} priority alt={`${title} cover`} />
           {isLiked && <span className="sleeve__sticker" aria-hidden="true"><Heart fill="currentColor" /></span>}
         </button>
+        {label}
       </div>
 
       {shelf && (
@@ -152,6 +154,16 @@ export function SleeveTools({ song, isLiked, onLike, shelf, onShelf }) {
     <div className="sleeve__tools">
       <button type="button" className={`sleeve__tool${isLiked ? ' is-on' : ''}`} aria-pressed={Boolean(isLiked)} onClick={() => onLike(song)} aria-label={isLiked ? 'Unlike' : 'Like'} title={isLiked ? 'Unlike' : 'Like'}><Heart fill={isLiked ? 'currentColor' : 'none'} /></button>
       <button type="button" className="sleeve__tool" aria-expanded={shelf === 'open'} onClick={() => onShelf('open')} aria-label="Put away" title="Playlists, another copy, bin"><FolderOpen /></button>
+    </div>
+  );
+}
+
+/** The song's name on a slip of paper stuck to the cover, written by hand. */
+export function SleeveLabel({ song, id, onGoToArtist }) {
+  return (
+    <div className="sleeve__label">
+      <h2 id={id}>{displayTrackTitle(song.track)}</h2>
+      {onGoToArtist ? <a {...songLinkProps('artist', song, onGoToArtist)}>{song.artist}</a> : <span>{song.artist}</span>}
     </div>
   );
 }

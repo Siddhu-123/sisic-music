@@ -211,6 +211,42 @@ test('clearing what comes next leaves the song that is playing', async t => {
   assert.equal(c.clearUpcoming(), false);
 });
 
+test('with the player open a new song waits for its record, and only then', async t => {
+  const { c } = fixture(t), asked = []; let landed = deferred();
+  c.setQueueAndPlay(songs, 0); await settle();
+  c.setStartGate((songKey, signal) => { asked.push([songKey, signal]); return landed.promise; });
+  c.playNext(); await settle();
+  assert.deepEqual([asked[0][0], c.audio.paused], ['b', true]);
+  landed.resolve(); await settle();
+  assert.deepEqual([c.audio.src, c.audio.paused], ['b', false]);
+  landed = deferred(); // the same song again keeps its record; a song that ends gets the next one
+  c.loadAndPlay(songs[1]); await settle();
+  assert.deepEqual([asked.length, c.audio.paused], [1, false]);
+  c.audio.currentTime = 100; c.audio.emit('ended'); await settle();
+  assert.deepEqual([asked[1][0], c.audio.paused], ['c', true]);
+  c.playNext(); await settle(); // the song waited for is skipped: it must not come in later
+  assert.deepEqual([asked[1][1].aborted, asked[2][0]], [true, 'd']);
+  c.pause(); landed.resolve(); await settle();
+  assert.equal(c.audio.paused, true); // paused while the record was being changed
+  c.setStartGate(null); c.playNext({ index: 0 }); await settle();
+  assert.equal(c.audio.paused, false);
+});
+test('a song never waits for a record nobody sees, nor on an iPhone before the first tap has sounded', async t => {
+  const swap = (name, value) => { const old = Object.getOwnPropertyDescriptor(globalThis, name); Object.defineProperty(globalThis, name, { value, configurable: true }); t.after(() => (old ? Object.defineProperty(globalThis, name, old) : delete globalThis[name])); };
+  const { c } = fixture(t); let asked = 0;
+  c.setStartGate(() => { asked += 1; return Promise.resolve(); });
+  c.setQueueAndPlay(songs, 0); await settle();
+  swap('document', { hidden: true });
+  c.playNext(); await settle();
+  assert.deepEqual([asked, c.audio.src, c.audio.paused], [0, 'b', false]);
+  globalThis.document.hidden = false;
+  swap('navigator', { userAgent: 'iPhone' });
+  c.playNext(); await settle();
+  assert.equal(asked, 1);
+  c.hasSounded = false;
+  c.playNext(); await settle();
+  assert.deepEqual([asked, c.audio.paused], [1, false]);
+});
 test('previous logs a neutral user-prev event without incrementing skips', async t => {
   const { c } = fixture(t);
   c.setQueueAndPlay(songs.slice(0, 3)); await settle();

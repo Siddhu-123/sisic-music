@@ -2,6 +2,7 @@ import { usePackCover } from '../services/covers.js';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { declarePlaybackAudioSession } from '../services/iosAudio.js';
 import { PlaybackController, QUEUE_STORAGE_KEY } from '../services/PlaybackController.js';
+import { readGroovePicture } from '../services/groovePictures.js';
 import { resolvePlaybackUrl, warmStart } from '../services/playbackSource.js';
 import { shouldIgnoreGlobalPlaybackShortcut } from '../services/playbackShortcuts.js';
 import {
@@ -12,7 +13,7 @@ import {
 import { subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.js';
 
 export const ACTIONS = ['loadAndPlay', 'configurePlayback', 'togglePlay', 'play', 'pause', 'seek', 'changeVolume', 'toggleMute', 'setRpm',
-  'setPitchModifier', 'setPitchRange', 'beginScratch', 'scratchTo', 'endScratch', 'setNeedleLifted', 'clearError',
+  'setPitchModifier', 'setPitchRange', 'beginScratch', 'scratchTo', 'endScratch', 'setNeedleLifted', 'setStartGate', 'clearError',
   'setPlayerError', 'stop', 'playNext', 'playPrev', 'previousIndex', 'enqueueNext', 'addToQueue', 'removeFromQueue', 'reorderQueue', 'clearQueue', 'clearUpcoming',
   'getQueueSnapshot', 'restoreQueueSnapshot',
   'setQueueAndPlay', 'playQueueItem', 'toggleShuffle', 'toggleRepeat', 'setEqPreset', 'setBandGain', 'setEqGains', 'setEqEnabled', 'setCrossfade', 'setLoudnessLevelling', 'setReverbPreset', 'setSleepTimer',
@@ -22,7 +23,7 @@ export function useAudioPlayer() {
   const [controller] = useState(() => {
     let storage;
     try { storage = window.localStorage; } catch { /* private mode */ }
-    return new PlaybackController({ resolveUrl: resolvePlaybackUrl, warmStart, storage });
+    return new PlaybackController({ resolveUrl: resolvePlaybackUrl, warmStart, prepareRecord: song => { readGroovePicture(song.driveFileId).catch(() => {}); }, storage });
   });
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [reportMediaSession] = useState(() => createMediaSessionReporter(navigator.mediaSession));

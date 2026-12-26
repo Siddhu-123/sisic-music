@@ -119,10 +119,11 @@ export function createRenderer(canvas) {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, width, rows, 0, gl.RED, gl.UNSIGNED_BYTE, pixels);
     for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.LINEAR);
     for (const name of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, name, gl.CLAMP_TO_EDGE);
-    gl.uniform1f(at.uTurns, turns); gl.uniform1f(at.uPitch, (DISC.outer - DISC.inner) / turns);
     gl.uniform1f(at.uRows, rows);
+    setTurns(turns);
     loaded = true;
   };
+  const setTurns = turns => { gl.uniform1f(at.uTurns, turns); gl.uniform1f(at.uPitch, (DISC.outer - DISC.inner) / turns); };
   // Draws into the lower left `width` × `height` px of the canvas.
   const draw = ({ width, height, origin = [0, 0], scale, angle, motion = 0 }) => {
     if (!loaded) return;
@@ -133,5 +134,5 @@ export function createRenderer(canvas) {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
 
-  return { load, draw, clear: () => { loaded = false; }, dispose: () => { gl.getExtension('WEBGL_lose_context')?.loseContext(); } };
+  return { load, setTurns, draw, clear: () => { loaded = false; gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }, dispose: () => { gl.getExtension('WEBGL_lose_context')?.loseContext(); } };
 }
