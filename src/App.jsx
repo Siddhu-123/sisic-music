@@ -3720,7 +3720,7 @@ function App() {
         onFileInPlaylist={handleFileInPlaylist}
         playlists={visiblePlaylists}
         playlistPreviews={playlistPreviewSongs}
-        details={{ library: effectiveDriveSongs, songsByKey: allSongsByKey, onDetails: setSongInfo }}
+        details={{ library: effectiveDriveSongs, songsByKey: allSongsByKey, onSave: handleSaveSongMetadata }}
         queueTools={{ jobBySongKey, onRetry: handlePrepare, addToast }}
         onDelete={handleDeleteReadySong}
         onReview={song => setReviewSong(allSongsByKey.get(song.songKey) || song)}

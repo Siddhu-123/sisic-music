@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 
 const PROGRESS_UPDATE_MS = 250;
 
-export function ProgressSlider({ player, progress: previewProgress }) {
+/** `held`: `progress` is a place being chosen elsewhere, so the sound's own place must not be drawn over it. */
+export function ProgressSlider({ player, progress: previewProgress, held = false }) {
   const { progress: liveProgress, duration, buffered } = usePlaybackProgress(player);
   const progress = previewProgress ?? liveProgress;
   const [preview, setPreview] = useState(null);
@@ -28,7 +29,7 @@ export function ProgressSlider({ player, progress: previewProgress }) {
     const stop = () => { window.clearInterval(timer); timer = undefined; };
     const restart = () => {
       stop();
-      if (isPlaying && !document.hidden && !reduced.matches) {
+      if (isPlaying && !held && !document.hidden && !reduced.matches) {
         draw();
         timer = window.setInterval(draw, PROGRESS_UPDATE_MS);
       }
@@ -42,7 +43,7 @@ export function ProgressSlider({ player, progress: previewProgress }) {
       document.removeEventListener('visibilitychange', restart);
       reduced.removeEventListener('change', restart);
     };
-  }, [audioRef, currentSongKey, isPlaying, duration]);
+  }, [audioRef, currentSongKey, held, isPlaying, duration]);
 
   const cancel = () => { dragRef.current = null; setPreview(null); };
   const safeDuration = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : 0;

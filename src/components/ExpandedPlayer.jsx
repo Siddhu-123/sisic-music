@@ -8,7 +8,8 @@ import { SleeveBack } from './SleeveBack.jsx';
 import { readGroovePicture } from '../services/groovePictures.js';
 import { useSongLyrics } from '../services/syncedLyrics.js';
 import { useBestPartStart } from '../services/bestPart.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPlaybackProgressStore } from '../services/playbackProgressStore.js';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Flame, Search, Sliders, Sparkles } from 'lucide-react';
 import { Turntable } from './Turntable.jsx';
@@ -71,6 +72,7 @@ export function ExpandedPlayer({
   const turned = sleeveOpen ? turnedSong || currentSong : null;
   const sleeveRef = useRef(null);
   const stacked = useCompactLayout('(max-width: 960px)');
+  const [aimStore] = useState(() => createPlaybackProgressStore({ aim: null })); // the place the lifted arm stands over
   const lyrics = useSongLyrics(currentSong);
   const room = useCoverColour(currentSong);
   const songId = currentSong?.songKey || currentSong?.id || '';
@@ -116,7 +118,7 @@ export function ExpandedPlayer({
       {tools}
     </div>
   );
-  const time = <PlayerProgress player={player} />;
+  const time = <PlayerProgress player={player} aimStore={aimStore} />;
 
   return createPortal(
     <div
@@ -201,6 +203,7 @@ export function ExpandedPlayer({
             before={before && { song: before }}
             after={after}
             sleeveRef={sleeveRef}
+            aimStore={aimStore}
             display={stacked ? status => <DeckPanel status={status} player={player} song={currentSong} lyrics={lyrics} open={lyricsOpen} onToggle={openLyrics} tools={tools} time={time} /> : null}
           />
           {!stacked && time}
@@ -215,12 +218,14 @@ export function ExpandedPlayer({
   );
 }
 
-function PlayerProgress({ player }) {
-  const { progress, duration } = usePlaybackProgress(player);
+function PlayerProgress({ player, aimStore }) {
+  const { progress: played, duration } = usePlaybackProgress(player);
+  const { aim } = useSyncExternalStore(aimStore.subscribe, aimStore.getSnapshot);
+  const progress = aim ?? played;
   const bestPartAt = useBestPartStart(player.currentSong, duration);
   return (
     <div className="expanded-progress">
-      <ProgressSlider key={player.currentSongKey} player={player} progress={progress} />
+      <ProgressSlider key={player.currentSongKey} player={player} progress={progress} held={aim != null} />
       <div className="expanded-progress__times">
         <span className="time-label">{formatTime((progress / 100) * duration)}</span>
         {bestPartAt != null && duration > 0 && (

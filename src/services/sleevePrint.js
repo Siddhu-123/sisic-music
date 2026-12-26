@@ -44,23 +44,60 @@ export function printInks(pixels) {
 
 // How wide a word is in the heavy type, in letter heights.
 const wide = word => [...word].reduce((sum, letter) => sum + (letter > '\u2e80' ? 1.02 : letter > '\u0900' ? 0.86 : /[MW@]/.test(letter) ? 0.9 : /[A-Z0-9]/.test(letter) ? 0.7 : /[iljtfr.,'’!|()]/.test(letter) ? 0.36 : /[mw]/.test(letter) ? 0.88 : 0.59), 0);
-/** `{ size, tall }` in hundredths of the cover's width: the largest type that sets the title in `width` by `height`, and how tall it then stands. */
-export function setTitle(title, { width = 91, height = 30, line = 0.92 } = {}) {
-  const words = String(title || '').split(/\s+/).filter(Boolean).map(wide);
-  for (let size = 19; size > 5; size -= 0.5) {
-    let lines = 1, used = 0;
-    for (const word of words) {
-      if (used && (used + 0.24 + word) * size > width) { lines += 1; used = 0; }
-      used += (used ? 0.24 : 0) + word;
-    }
-    if (Math.max(0, ...words) * size <= width && lines * size * line <= height) return { size, tall: lines * size * line };
-  }
-  return { size: 5, tall: height };
+/** The type of the title on the spine, in hundredths of the cover's width: as large as fits in `room`, `rest` being set at 0.62 of it. */
+export const spineType = (title, rest = '', room = 91) => Math.max(1.9, Math.min(4.5, room / (wide(String(title)) + (wide(String(rest)) * 0.62) + 2)));
+
+// The part of the back that is set in small print, in hundredths of the cover's width, and where the record can lie on it.
+export const PAGE = { wide: 86.4, tall: 81, column: 41.6, gap: 3.2 };
+const SPOTS = [
+  () => [PAGE.wide / 2, PAGE.tall / 2, 44], // no larger there, or it cuts both columns in two
+  d => [PAGE.wide - (d * 0.27), d * 0.37],
+  d => [d * 0.1, PAGE.tall - (d * 0.5)],
+  d => [PAGE.wide - (d * 0.1), PAGE.tall - (d * 0.52)],
+  d => [d * 0.27, d * 0.37],
+];
+/** Where the record lies on the page of the song called `key`, and how large when it may be `d` across: always the same place for the same song. */
+export function discSpot(key, d) {
+  const sum = [...String(key)].reduce((total, letter) => (total * 31 + letter.codePointAt(0)) % 9973, 7);
+  const [x, y, most = d] = SPOTS[sum % SPOTS.length](d);
+  return { x, y, d: Math.min(d, most) };
 }
 
-/** At most `room` of an album's songs, the one playing always among them. */
-export function printedTracks(tracks, room) {
-  if (tracks.length <= room) return tracks;
-  const at = tracks.findIndex(item => item.current), start = Math.min(Math.max(0, at - Math.floor(room / 2)), tracks.length - room);
-  return tracks.slice(start, start + room);
+/**
+ * How a column of text runs around the record: which side of the column the record takes, and its outline there. Where less
+ * than `least` is left for a line the outline takes the whole column, so no line is ever two letters long.
+ */
+export function wrapAround(disc, left, { width = PAGE.column, least = 16.5, air = 2.2 } = {}) {
+  const r = (disc.d / 2) + air, x = disc.x - left, side = x > width / 2 ? 'right' : 'left';
+  if (x + r <= 0 || x - r >= width) return null;
+  const edge = [];
+  let before = null;
+  for (let step = 0; step <= 32; step += 1) {
+    const y = -r * Math.cos(Math.PI * step / 32), half = Math.sqrt(Math.max(0, (r * r) - (y * y)));
+    const reach = side === 'right' ? width - (x - half) : x + half; // how far into the column it comes
+    const taken = reach <= 0 ? 0 : width - reach < least ? width : reach;
+    const across = side === 'right' ? width - taken : taken;
+    // From a line's worth of room to none the outline goes in one step, not aslant.
+    if (before && (taken === width) !== (before.taken === width)) edge.push(taken === width ? [across, before.down] : [before.across, disc.y + y]);
+    edge.push([across, disc.y + y]);
+    before = { taken, across, down: disc.y + y };
+  }
+  const wall = side === 'right' ? width : 0;
+  return { side, points: [[wall, edge[0][1]], ...edge, [wall, edge.at(-1)[1]]] };
+}
+
+/** The song's loudness once around, as strokes between `from` and `to` from the middle: an SVG path. */
+export function grooveRing(picture, { strokes = 168, from = 66, to = 95 } = {}) {
+  if (!picture?.length) return '';
+  const each = picture.length / strokes, middle = (from + to) / 2, room = (to - from) / 2;
+  const loud = Array.from({ length: strokes }, (_, index) => {
+    const part = picture.subarray(Math.floor(index * each), Math.max(Math.floor(index * each) + 1, Math.floor((index + 1) * each)));
+    return part.reduce((sum, level) => sum + level, 0) / part.length;
+  });
+  const low = Math.min(...loud), span = Math.max(...loud) - low || 1;
+  return loud.map((level, index) => {
+    const turn = ((index + 0.5) / strokes) * Math.PI * 2, half = room * (0.1 + (0.9 * ((level - low) / span)));
+    const at = radius => `${(100 + (Math.sin(turn) * radius)).toFixed(1)} ${(100 - (Math.cos(turn) * radius)).toFixed(1)}`;
+    return `M${at(middle - half)}L${at(middle + half)}`;
+  }).join('');
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { contrast, printedTracks, printInks, setTitle } from './sleevePrint.js';
+import { contrast, discSpot, grooveRing, PAGE, printInks, spineType, wrapAround } from './sleevePrint.js';
 
 const SIDE = 24;
 const cover = paint => Uint8ClampedArray.from({ length: SIDE * SIDE * 4 }, (_, i) => (i % 4 === 3 ? 255 : paint((i >> 2) % SIDE, Math.floor((i >> 2) / SIDE))[i % 4]));
@@ -23,21 +23,41 @@ test('small print can be read on every cover', () => {
   }
 });
 
-test('a short title is set large and a long one still fits', () => {
-  assert.equal(setTitle('Closer').size, 19);
-  assert.ok(setTitle('Shape Of You (Ellis Remix) Launchpad Cover 1').size < 13);
-  assert.ok(setTitle('Donaudampfschifffahrtsgesellschaft').size < 6);
-  assert.ok(setTitle('').size > 0);
-  for (const title of ['Closer', 'The Train of Dreams', 'Word '.repeat(80)]) assert.ok(setTitle(title).tall <= 30);
+test('the spine holds every title, a long one in smaller type', () => {
+  assert.equal(spineType('Closer', 'The Chainsmokers'), 4.5);
+  const long = spineType('Tujhe Kitna Chahne Lage (From "Kabir Singh")', 'Arijit Singh   Kabir Singh');
+  assert.ok(long < 4.5 && long > 1.9);
+  assert.equal(spineType('Word '.repeat(80)), 1.9);
+  assert.ok(spineType('') > 0);
 });
 
-test('the song playing is always among the printed ones', () => {
-  const album = at => Array.from({ length: 20 }, (_, index) => ({ index, current: index === at }));
-  for (const at of [0, 9, 19]) {
-    const shown = printedTracks(album(at), 8);
-    assert.equal(shown.length, 8);
-    assert.ok(shown.some(item => item.current));
+test('the record keeps its place for a song and never cuts both columns in two', () => {
+  const songs = Array.from({ length: 60 }, (_, index) => `song ${index}`);
+  assert.deepEqual(discSpot('Perfect', 40), discSpot('Perfect', 40));
+  assert.ok(new Set(songs.map(key => Object.values(discSpot(key, 40)).join())).size === 5);
+  for (const key of songs) for (const d of [35, 50, 62]) {
+    const spot = discSpot(key, d);
+    assert.ok(spot.d <= d);
+    const across = [0, PAGE.column + PAGE.gap].map(left => wrapAround(spot, left)?.points.some(([x], _, { 0: [wall] }) => Math.abs(x - wall) >= PAGE.column - 0.01));
+    assert.ok(!(across[0] && across[1]), `${key} at ${d}`);
   }
-  assert.equal(printedTracks(album(-1), 8)[0].index, 0);
-  assert.equal(printedTracks(album(0).slice(0, 5), 8).length, 5);
+});
+
+test('text beside the record has room for a line, or none at all', () => {
+  assert.equal(wrapAround({ x: 80, y: 40, d: 20 }, 0), null);
+  for (const [x, d] of [[43.2, 44], [70, 62], [6, 62], [20, 35], [36, 50]]) {
+    const { side, points } = wrapAround({ x, y: 40, d }, 0);
+    for (const [across] of points) {
+      const room = side === 'right' ? across : PAGE.column - across;
+      assert.ok(room < 0.01 || room >= 16.5, `${room} beside a record at ${x}`);
+    }
+  }
+});
+
+test('the ring on the record is the loudness of the song', () => {
+  const strokes = path => path.split('M').slice(1).map(part => { const [x1, y1, x2, y2] = part.split(/[L ]/).map(Number); return Math.hypot(x2 - x1, y2 - y1); });
+  const ring = strokes(grooveRing(Uint8Array.from({ length: 400 }, (_, index) => (index < 200 ? 10 : 200))));
+  assert.equal(ring.length, 168);
+  assert.ok(ring[20] < 5 && ring[140] > 25);
+  assert.equal(grooveRing(null), '');
 });

@@ -32,9 +32,10 @@ const idOf = song => song.songKey || song.id || '';
  * record follow from it, so the note being heard is the one the needle stands on.
  *
  * `display` draws the phone's lit panel, which stands on the deck between the record and the keys. `before` and `after`
- * are the songs a lifted record makes room for; `sleeveRef` is the cover the record comes out of.
+ * are the songs a lifted record makes room for; `sleeveRef` is the cover the record comes out of. `aimStore` is told where
+ * the needle would land while the arm is held.
  */
-export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleLyrics, display, before, after, sleeveRef }) {
+export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleLyrics, display, before, after, sleeveRef, aimStore }) {
   const { audioRef, progressStore, isPlaying, isBuffering, isPlayRequested, rpm, pitchModifier, pitchRange, shuffleMode, repeatMode } = player;
   const songId = idOf(song);
   const deckRef = useRef(null);
@@ -308,8 +309,9 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
     carryRef.current?.classList.remove('is-settling');
     if (deck.needle !== 'down') { clearTimeout(deck.landing); deck.needle = 'down'; now.setNeedleLifted(false); }
     deck.grip = null;
+    aimStore.update({ aim: null });
     setMode(null); setNote('');
-  }, []);
+  }, [aimStore]);
   useEffect(() => {
     const onVisibility = () => {
       if (document.hidden) { letGo(); moving.current.change?.finish(); return; }
@@ -444,6 +446,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
     grip.bearing = clamp(aroundPivot(event) + grip.lead, arm.bearingAt(DISC.inner), arm.bearingAt(DISC.outer));
     deck.place = clamp(placeOfRadius(arm.radiusAt(grip.bearing), lengthInTurns()), 0, lengthInTurns());
     setNote(`Needle over ${formatTime(deck.place * TURN_SECONDS)}`);
+    aimStore.update({ aim: deck.place / lengthInTurns() * 100 });
   };
   const lowerArm = event => {
     const deck = moving.current;
@@ -458,6 +461,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
       deck.place = placeUnderNeedle(deck.arm, deck.place, lengthInTurns(), deck.angle);
       deck.needle = 'down';
       seekToPlace(deck.place);
+      aimStore.update({ aim: null });
       player.setNeedleLifted(false);
       wake();
     }, LANDING_MS);

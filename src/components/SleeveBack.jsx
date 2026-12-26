@@ -1,25 +1,24 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
-import { useCoverPrint } from '../hooks/useCoverColour.js';
+import { BackCover } from './BackCover.jsx';
+import { SongEditForm } from './SongEditForm.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
-import { useCatalogue, useStory } from '../hooks/useSongStory.js';
-import { barcode } from '../services/barcode.js';
-import { printedTracks, setTitle } from '../services/sleevePrint.js';
-import { formatLength, mergeKnown, recordingFacts, songStoryFacts, soundFacts } from '../services/songFacts.js';
-import { displayTrackTitle } from '../services/titleClean.js';
+import { useOfflineSong } from '../hooks/useOfflineSong.js';
+import { mergeKnown } from '../services/songFacts.js';
 
 const TURN_MS = 620;
-// In hundredths of the cover's width, as in the stylesheet: the space under the title, a ruled row, and a line of the story.
-const UNDER_TITLE = 71, ROW = 5.05, STORY_LINE = 3.44;
 
 /**
  * The back of the sleeve: the cover comes off the wall, turns over and fills the screen, square as it is, printed like the
  * back of a record in the cover's own colours. `sleeveRef` is the cover it turns from and back into, `label` what is stuck on it.
  */
-export function SleeveBack({ song: shown, sleeveRef, label, onClose, library = [], songsByKey, onDetails }) {
+export function SleeveBack({ song: shown, sleeveRef, label, onClose, library = [], songsByKey, onSave }) {
   const song = useMemo(() => mergeKnown(songsByKey?.get(shown.songKey), shown, library.find(item => item.songKey === shown.songKey)), [library, shown, songsByKey]);
   const cardRef = useRef(null);
   const turnsRef = useRef([]);
+  const [editing, setEditing] = useState(false);
+  const { ui: offline, toggle: toggleOffline } = useOfflineSong(song);
 
   // Each side turns by itself and they change places edge-on. Safari shows the print through the cover when it is left to
   // hide the far side of one card, and a perspective of its own keeps the edge-on moment exactly halfway.
@@ -62,72 +61,25 @@ export function SleeveBack({ song: shown, sleeveRef, label, onClose, library = [
       </div>
       <div className="turnover__keys">
         <button type="button" data-dialog-autofocus onClick={close}>Turn back</button>
-        <button type="button" onClick={() => onDetails(song)}>All details</button>
+        {song.driveFileId && !song.isDeleted && <button type="button" onClick={toggleOffline} disabled={offline.busy} title={offline.badgeTitle || undefined}>{offline.actionLabel}</button>}
+        {onSave && <button type="button" onClick={() => setEditing(true)}>Edit details</button>}
       </div>
+      {editing && <EditSheet song={song} onSave={onSave} onClose={() => setEditing(false)} />}
     </div>
   );
 }
 
-function BackCover({ song }) {
-  const [catalogue] = useCatalogue(song);
-  const { album, track, credits = [] } = catalogue;
-  const story = useStory(song, catalogue);
-  const print = useCoverPrint(song);
-  const title = displayTrackTitle(song.track), set = setTitle(title);
-  const room = Math.floor((UNDER_TITLE - set.tall) / ROW) - 1; // the names take the first row
-  const tracks = album?.tracks?.length > 1 ? album.tracks.map((item, index) => ({ ...item, number: index + 1 })) : [];
-  const year = String(track?.released || album?.released || song.releaseDate || song.year || '').slice(0, 4);
-
-  const sound = soundFacts(song, track);
-  // A name given twice, by Wikipedia and by the credits, is printed once.
-  const facts = [
-    ...songStoryFacts(song, story, track, album),
-    ...credits.map(([role, names]) => [role, names.join(', ')]),
-    ['Genre', (song.styles?.length ? song.styles : [song.genre].filter(Boolean)).join(', ')],
-    ...recordingFacts(song, track).filter(([label]) => label === 'Length'),
-    ...sound.filter(([label]) => ['Tempo', 'Key'].includes(label)),
-  ].filter(([label, value], index, all) => value && all.findIndex(([other]) => other === label) === index);
-  const award = [...(story.awards || []).filter(item => item.won), ...(story.artistAwards || [])][0];
-  const about = (story.song || story.film || story.album || story.artist)?.intro;
-  const rows = tracks.length ? printedTracks(tracks, room) : facts.slice(0, room);
-  const aside = tracks.length ? facts : facts.slice(room);
-  const storyLines = Math.floor((UNDER_TITLE - set.tall - ((rows.length + 1) * ROW) - 2.4) / STORY_LINE);
-  const code = barcode(album?.upc);
-  const small = [album?.copyright || [album?.label, year].filter(Boolean).join(' '), track?.isrc && `ISRC ${track.isrc}`, award && [award.category || award.award, award.category && award.award, award.year].filter(Boolean).join(', ')].filter(Boolean);
-
+function EditSheet({ song, onSave, onClose }) {
+  const dialogRef = useDialogFocus(true, onClose);
   return (
-    <div className={`turnover__back${print.dark ? ' is-dark' : ''}`} style={{ '--paper': print.paper, '--ink': print.ink, '--mark': print.mark }}>
-      <h2 id="sleeve-back-title" className="print__title" style={{ '--size': set.size }}>{title}</h2>
-      <div className={`print__middle${rows.length < 5 && !about ? ' is-short' : ''}`}>
-        <div className="print__list">
-          <p className="print__names"><span>{song.artist}</span><span>{song.album || album?.title}</span></p>
-          {tracks.length
-            ? <ol>{rows.map(item => <li key={item.number} className={item.current ? 'is-current' : undefined} aria-current={item.current || undefined}><span>{displayTrackTitle(item.title)}</span><small>{formatLength(item.seconds)}</small><b>{String(item.number).padStart(2, '0')}</b></li>)}</ol>
-            : <dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
-          {about && storyLines > 2 && <p className="print__about" style={{ '--lines': storyLines }}>{about}</p>}
+    <div className="modal-backdrop modal-backdrop--side" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <section ref={dialogRef} className="song-info-panel" role="dialog" aria-modal="true" aria-label="Edit details" tabIndex={-1}>
+        <div className="panel-header">
+          <span className="panel-header__label">Edit details</span>
+          <button data-dialog-autofocus type="button" className="icon-btn" onClick={onClose} aria-label="Close without saving"><X size={20} /></button>
         </div>
-        <div className="print__side">
-          <div className="print__picture"><AsyncArtworkImage song={song} size={500} alt="" priority /></div>
-          {aside.length > 0 && <dl>{aside.slice(0, set.tall > 20 ? 4 : 6).map(([label, value]) => <div key={label}><dt>{label}</dt> <dd>{value}</dd></div>)}</dl>}
-        </div>
-      </div>
-      <footer className="print__foot">
-        <div>{small.map(line => <p key={line}>{line}</p>)}</div>
-        {code && <Barcode {...code} />}
-      </footer>
+        <SongEditForm song={song} onSave={onSave} onDone={onClose} />
+      </section>
     </div>
-  );
-}
-
-/** The record's real barcode. The guard bars run down between the digits, as they are printed. */
-function Barcode({ digits, bars }) {
-  const long = index => index < 3 || index > 91 || (index > 44 && index < 50);
-  return (
-    <svg className="print__barcode" viewBox="0 0 107 62" role="img" aria-label={`Barcode ${digits}`}>
-      {[...bars].map((bar, index) => bar === '1' && <rect key={index} x={9 + index} y="0" width="1.03" height={long(index) ? 58 : 52} />)}
-      <text x="0" y="61">{digits[0]}</text>
-      <text x="13" y="61" textLength="40">{digits.slice(1, 7)}</text>
-      <text x="60" y="61" textLength="40">{digits.slice(7)}</text>
-    </svg>
   );
 }
