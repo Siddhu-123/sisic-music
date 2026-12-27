@@ -1859,6 +1859,7 @@ export class GoogleDriveService {
       replaceExisting = false,
       replacementForFileId = '',
       reviewAction = '',
+      facts = {},
     } = options;
     const deletedIndex = await this.readDeletedIndex(folderId);
     const deletedMatch = this.findDeletedMatch(song, deletedIndex.deleted, 'high');
@@ -1892,6 +1893,7 @@ export class GoogleDriveService {
       return { queued: false, alreadyQueued: false, job: existing };
     }
 
+    const found = await facts; // looked up while the lists above were read
     const now = new Date().toISOString();
     const job = {
       schemaVersion: 1,
@@ -1899,11 +1901,12 @@ export class GoogleDriveService {
       songKey: song.songKey,
       track: song.track,
       artist: song.artist,
-      album: song.album || '',
+      album: song.album || found.album || '',
       description: song.description || '',
       lyrics: song.lyrics || '',
-      genre: song.genre || '',
-      releaseDate: song.releaseDate || '',
+      genre: song.genre || found.genre || '',
+      releaseDate: song.releaseDate || found.releaseDate || '',
+      coverArtUrl: [song.coverArtUrl, found.coverArtUrl].find(url => /^https:/.test(url)) || '', // not a drawn stand-in
       expectedFilename: canonicalAudioFilename(song),
       status: 'queued',
       attempts: 0,
@@ -1912,7 +1915,7 @@ export class GoogleDriveService {
       updatedAt: now,
       uploadedFileId: '',
       sourceUrl,
-      durationSeconds: getKnownDurationSeconds({ ...song, durationSeconds }) || null,
+      durationSeconds: getKnownDurationSeconds({ ...song, durationSeconds }) || found.durationSeconds || null,
       durationLimitExceeded: false,
       allowLongDownload: Boolean(allowLongDownload),
       qualityStatus: reviewAction === 'reject-video' ? 'pending-replacement' : '',

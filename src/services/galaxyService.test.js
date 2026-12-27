@@ -1,22 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildGalaxy,
   chooseGalaxySpace,
   clearGalaxyCache,
-  clusterVectors,
-  computeGalaxyAsync,
   computeGalaxyTasteOverlay,
-  createGalaxyWorkerHandler,
   describeGalaxyTrackAndTransition,
   formatNextPathValue,
-  frameCoordinates,
-  getCachedGalaxy,
   getCachedGalaxyTasteOverlay,
-  resetGalaxyWorkerForTests,
   selectNextConstellationSongs,
-  setCachedGalaxy,
 } from './galaxyService.js';
+import { buildGalaxyMap } from './galaxyMap.js';
 
 function audioVector(index, dims = 200) {
   const vector = new Array(dims).fill(0.01);
@@ -37,37 +30,13 @@ test('galaxy never mixes audio and metadata spaces', () => {
   assert.equal(auto.excluded, 6);
   assert.ok(auto.items.every(item => item.vector.length === 200));
 
-  const metadata = chooseGalaxySpace([...audio, ...plain], { preference: 'metadata' });
+  const metadata = chooseGalaxySpace(plain);
   assert.equal(metadata.mode, 'metadata');
   assert.ok(metadata.items.every(item => item.vector.length === 64));
 
   const tooFew = chooseGalaxySpace([...audio.slice(0, 3), ...plain]);
   assert.equal(tooFew.mode, 'metadata');
   assert.equal(tooFew.audio, null);
-});
-
-test('clustering separates obvious groups and is deterministic', () => {
-  const vectors = [...Array.from({ length: 10 }, () => [1, 0, 0]), ...Array.from({ length: 10 }, () => [0, 1, 0])];
-  const first = clusterVectors(vectors, { k: 2 });
-  const second = clusterVectors(vectors, { k: 2 });
-  assert.deepEqual(first, second);
-  assert.equal(new Set(first.assignments.slice(0, 10)).size, 1);
-  assert.notEqual(first.assignments[0], first.assignments[10]);
-});
-
-test('framing centres the cloud and keeps every point inside the unit sphere', () => {
-  const coords = [...Array.from({ length: 40 }, (_, i) => [5 + i * 0.01, 5 + (i % 3), 5 - (i % 5)]), [500, 5, 5]];
-  const framed = frameCoordinates(coords);
-  assert.ok(Math.abs(framed[20][0]) < 0.2);
-  assert.ok(framed.every(point => Math.hypot(...point) <= 1 + 1e-9));
-  assert.ok(Math.abs(Math.hypot(...framed.at(-1)) - 1) < 1e-9);
-});
-
-test('every point is placed, and a region without a name claims no facts', () => {
-  const galaxy = buildGalaxy(Array.from({ length: 20 }, (_, i) => ({ songKey: `s${i}`, track: `Song ${i}`, artist: `Artist ${i % 4}` })));
-  assert.equal(galaxy.points.length, 20);
-  assert.ok(galaxy.points.every(point => Number.isFinite(point.x) && Number.isFinite(point.y) && Number.isFinite(point.z)));
-  assert.ok(galaxy.clusters.length >= 1 && galaxy.clusters.every(cluster => cluster.label || cluster.facts.length === 0));
 });
 
 test('galaxy reads vectors from gemmaVectors map and computes focus/shift overlay', () => {
@@ -85,9 +54,10 @@ test('galaxy reads vectors from gemmaVectors map and computes focus/shift overla
       vector: audioVector(i < 8 ? 0 : 1, 32),
     },
   ]));
-  const galaxy = buildGalaxy(songs, { gemmaVectors });
-  assert.equal(galaxy.mode, 'audio');
-  assert.equal(galaxy.audio.count, 16);
+  const galaxy = buildGalaxyMap(songs);
+  const space = chooseGalaxySpace(galaxy.points, { gemmaVectors });
+  assert.equal(space.mode, 'audio');
+  assert.equal(space.audio.count, 16);
 
   const now = Date.now();
   const events = [
@@ -96,7 +66,7 @@ test('galaxy reads vectors from gemmaVectors map and computes focus/shift overla
     { songKey: 's14', eventType: 'user-skip', positionSeconds: 2, durationSeconds: 180, createdAt: now - 1000 * 30 },
   ];
   const overlay = computeGalaxyTasteOverlay(galaxy.points, {
-    mode: galaxy.mode,
+    mode: space.mode,
     gemmaVectors,
     playbackEvents: events,
     likedSongKeys: ['s0'],
@@ -114,11 +84,11 @@ test('galaxy reads vectors from gemmaVectors map and computes focus/shift overla
 test('describeGalaxyTrackAndTransition extracts traits and seam/sound transition metrics', () => {
   const prevPoint = {
     songKey: 'a', track: 'Warmup', artist: 'Artist A', bpm: 120, energy: 0.45,
-    genre: 'Electronic', clusterId: 0,
+    genre: 'Electronic',
   };
   const currentPoint = {
     songKey: 'b', track: 'Peak Set', artist: 'Artist B', bpm: 128, musicalKey: 'A minor',
-    energy: 0.82, genre: 'Electronic', clusterId: 1,
+    energy: 0.82, genre: 'Electronic',
   };
   const gemmaVectors = new Map([
     ['a', { songKey: 'a', vector: audioVector(0, 16), startVector: audioVector(0, 8), endVector: audioVector(1, 8), dimensions: 16 }],
@@ -126,16 +96,13 @@ test('describeGalaxyTrackAndTransition extracts traits and seam/sound transition
   ]);
   const info = describeGalaxyTrackAndTransition(currentPoint, {
     prevPoint,
-    cluster: { label: 'Electronic · High Energy', songs: [currentPoint, prevPoint] },
     gemmaVectors,
   });
   assert.equal(info.genre, 'Electronic');
   assert.equal(info.bpm, 128);
   assert.equal(info.musicalKey, 'A minor');
   assert.equal(info.energyPct, 82);
-  assert.equal(info.clusterLabel, 'Electronic · High Energy');
   assert.equal(info.transition.fromTrack, 'Warmup');
-  assert.equal(info.transition.sameCluster, false);
   assert.equal(info.transition.bpmDelta, 8);
   assert.equal(info.transition.soundMatchPct, 100);
   assert.equal(info.transition.seamMatchPct, 100);
@@ -150,7 +117,6 @@ test('describeGalaxyTrackAndTransition calibrates sound and seam match as honest
     songKey: `t${i}`,
     track: `Track ${i}`,
     artist: 'Artist',
-    clusterId: i % 2,
   }));
   const gemmaVectors = new Map(points.map((p, i) => [
     p.songKey,
@@ -206,7 +172,7 @@ test('computeGalaxyTasteOverlay spreads focusPct and similarityPct up to 100 wit
     s.songKey,
     { songKey: s.songKey, embeddingModel: 'test-model', dimensions: 8, vector: mkVec((i / 119) * 1.4) },
   ]));
-  const galaxy = buildGalaxy(songs, { minAudioSongs: 2, gemmaVectors });
+  const galaxy = buildGalaxyMap(songs);
   const now = Date.now();
   const overlay = computeGalaxyTasteOverlay(galaxy.points, {
     mode: 'audio',
@@ -255,14 +221,14 @@ test('computeGalaxyTasteOverlay anchors 7-day recent window to now rather than s
     artist: i < 4 ? 'Artist A' : 'Artist B',
     driveFileId: `drive-${i}`,
   }));
-  const galaxy = buildGalaxy(songs);
+  const galaxy = buildGalaxyMap(songs);
   const staleEvents = [
     { songKey: 's0', eventType: 'playback-replay', positionSeconds: 180, durationSeconds: 180, createdAt: now - 14 * DAY },
     { songKey: 's1', eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: now - 10 * DAY },
   ];
 
   const overlay = computeGalaxyTasteOverlay(galaxy.points, {
-    mode: galaxy.mode,
+    mode: 'metadata',
     playbackEvents: staleEvents,
     now,
   });
@@ -286,9 +252,7 @@ test('next-path metrics hide fake scores without signal, use real cosine similar
     ['mid', { songKey: 'mid', embeddingModel: 'test-model', dimensions: 8, vector: mkVec(0.65) }],
     ['far', { songKey: 'far', embeddingModel: 'test-model', dimensions: 8, vector: mkVec(1.1) }],
   ]);
-  // Force metadata mode so 4 songs all build cleanly with 8D gemmaVectors mapped in overlay or test audio mode with minAudioSongs=2
-  const galaxy = buildGalaxy(songs, { minAudioSongs: 2, gemmaVectors });
-  assert.equal(galaxy.mode, 'audio');
+  const galaxy = buildGalaxyMap(songs);
 
   const noSignal = computeGalaxyTasteOverlay(galaxy.points, { mode: 'audio', gemmaVectors });
   assert.equal(noSignal.hasSignal, false);
@@ -373,7 +337,7 @@ test('next-path metrics hide fake scores without signal, use real cosine similar
   assert.equal(seedShift[0].songKey, 'far');
 });
 
-test('module-level galaxy and overlay caches hit across remounts and invalidate on length/size revisions', () => {
+test('the taste of the map is worked out once, and again when a like or a play is added', () => {
   clearGalaxyCache();
   const songs = Array.from({ length: 16 }, (_, i) => ({
     songKey: `c${i}`,
@@ -390,40 +354,20 @@ test('module-level galaxy and overlay caches hit across remounts and invalidate 
       vector: Float32Array.from(audioVector(i < 8 ? 0 : 1, 16)),
     },
   ]));
-
-  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), null);
-  const built = buildGalaxy(songs, { preference: 'auto', gemmaVectors });
-  setCachedGalaxy(songs, { preference: 'auto', gemmaVectors }, built);
-
-  // Same identities and revisions => instant hit.
-  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), built);
-  // Different preference => miss.
-  assert.equal(getCachedGalaxy(songs, { preference: 'metadata', gemmaVectors }), null);
-
-  // Mutating songs length invalidates cache even when array identity is unchanged.
-  songs.push({ songKey: 'c16', track: 'Track 16', artist: 'Artist B', driveFileId: 'd16' });
-  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), null);
-  songs.pop();
-  setCachedGalaxy(songs, { preference: 'auto', gemmaVectors }, built);
-  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), built);
-
-  // Mutating gemmaVectors size invalidates cache even when Map identity is unchanged.
-  gemmaVectors.set('extra', { songKey: 'extra', embeddingModel: 'fusion-v4', dimensions: 16, vector: Float32Array.from(audioVector(2, 16)) });
-  assert.equal(getCachedGalaxy(songs, { preference: 'auto', gemmaVectors }), null);
-  gemmaVectors.delete('extra');
+  const built = buildGalaxyMap(songs);
 
   // Overlay cache hits across remounts and invalidates on playbackEvents/likedSongKeys length changes.
   const events = [{ songKey: 'c0', eventType: 'playback-complete', positionSeconds: 180, durationSeconds: 180, createdAt: Date.now() }];
   const liked = ['c0'];
   const firstOverlay = getCachedGalaxyTasteOverlay(built.points, {
-    mode: built.mode,
+    mode: 'audio',
     gemmaVectors,
     playbackEvents: events,
     likedSongKeys: liked,
     currentSong: songs[0],
   });
   const secondOverlay = getCachedGalaxyTasteOverlay(built.points, {
-    mode: built.mode,
+    mode: 'audio',
     gemmaVectors,
     playbackEvents: events,
     likedSongKeys: liked,
@@ -433,7 +377,7 @@ test('module-level galaxy and overlay caches hit across remounts and invalidate 
 
   liked.push('c1');
   const afterLikeOverlay = getCachedGalaxyTasteOverlay(built.points, {
-    mode: built.mode,
+    mode: 'audio',
     gemmaVectors,
     playbackEvents: events,
     likedSongKeys: liked,
@@ -443,87 +387,10 @@ test('module-level galaxy and overlay caches hit across remounts and invalidate 
   clearGalaxyCache();
 });
 
-test('computeGalaxyAsync transfers Float32Arrays once per vector-map revision and matches buildGalaxy', async () => {
-  clearGalaxyCache();
-  resetGalaxyWorkerForTests();
-
-  const songs = Array.from({ length: 24 }, (_, i) => ({
-    songKey: `w${i}`,
-    track: `Song ${i}`,
-    artist: i < 12 ? 'Alpha' : 'Beta',
-    genre: i < 12 ? 'Electronic' : 'Jazz',
-    driveFileId: `drive-${i}`,
-  }));
-  const gemmaVectors = new Map(songs.map((s, i) => [
-    s.songKey,
-    {
-      songKey: s.songKey,
-      embeddingModel: 'fusion-v4',
-      dimensions: 16,
-      vector: Float32Array.from(audioVector(i < 12 ? 0 : 1, 16)),
-    },
-  ]));
-
-  const posted = [];
-  let handler = createGalaxyWorkerHandler();
-  const createWorker = () => {
-    const instance = {
-      onmessage: null,
-      onerror: null,
-      onmessageerror: null,
-      terminate() {},
-      postMessage(msg, transfer = []) {
-        posted.push({ type: msg.type, transferLen: transfer.length, hasFloat32: msg.buffer instanceof Float32Array });
-        const { reply } = handler(msg);
-        queueMicrotask(() => {
-          instance.onmessage?.({ data: reply });
-        });
-      },
-    };
-    return instance;
-  };
-
-  const expectedAuto = buildGalaxy(songs, { preference: 'auto', gemmaVectors });
-  const actualAuto = await computeGalaxyAsync(songs, { preference: 'auto', gemmaVectors, createWorker });
-  assert.deepEqual(actualAuto, expectedAuto);
-
-  // Toggling to metadata space must NOT re-send sync-vectors or sync-songs.
-  const expectedMeta = buildGalaxy(songs, { preference: 'metadata', gemmaVectors });
-  const actualMeta = await computeGalaxyAsync(songs, { preference: 'metadata', gemmaVectors, createWorker });
-  assert.deepEqual(actualMeta, expectedMeta);
-
-  // Subset filtering reuses both synced songs and synced vectors.
-  const subset = songs.slice(0, 14);
-  const expectedSubset = buildGalaxy(subset, {
-    preference: 'auto',
-    gemmaVectors,
-  });
-  const actualSubset = await computeGalaxyAsync(subset, {
-    preference: 'auto',
-    gemmaVectors,
-    cacheKeyContext: { sourceSongs: songs, filterMode: 'ready', cappedTailKey: '' },
-    createWorker,
-  });
-  assert.deepEqual(actualSubset, expectedSubset);
-
-  const syncVectorMsgs = posted.filter(m => m.type === 'sync-vectors');
-  const syncSongMsgs = posted.filter(m => m.type === 'sync-songs');
-  assert.equal(syncVectorMsgs.length, 1);
-  assert.equal(syncVectorMsgs[0].hasFloat32, true);
-  assert.ok(syncVectorMsgs[0].transferLen >= 1);
-  assert.equal(syncSongMsgs.length, 1);
-
-  // Verify SYNC_REQUIRED recovery if worker state is lost.
-  handler = createGalaxyWorkerHandler();
-  const subset2 = songs.slice(2, 16);
-  const actualAfterRestart = await computeGalaxyAsync(subset2, {
-    preference: 'auto',
-    gemmaVectors,
-    cacheKeyContext: { sourceSongs: songs, filterMode: 'ready', cappedTailKey: 'w15' },
-    createWorker,
-  });
-  assert.deepEqual(actualAfterRestart, buildGalaxy(subset2, { preference: 'auto', gemmaVectors }));
-
-  resetGalaxyWorkerForTests();
-  clearGalaxyCache();
+test('songs to try next stay inside the chosen category', () => {
+  const points = ['a', 'b', 'c'].map(songKey => ({ songKey, driveFileId: songKey }));
+  const metricsByKey = new Map([['a', { similarity: 0.9 }], ['b', { similarity: 0.5 }], ['c', { similarity: 0.7 }]]);
+  const keys = options => selectNextConstellationSongs({ points, metricsByKey, ...options }).map(song => song.songKey);
+  assert.deepEqual(keys({}), ['a', 'c', 'b']);
+  assert.deepEqual(keys({ onlyKeys: new Set(['b', 'c']) }), ['c', 'b']);
 });

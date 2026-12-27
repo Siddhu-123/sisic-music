@@ -87,6 +87,13 @@ for (const aboutFails of [false, true]) {
   }
 }
 
+test('looked-up details fill only what the song does not say itself', async () => {
+  const { service } = makeService();
+  const facts = Promise.resolve({ album: 'Found', genre: 'Pop', releaseDate: '2020-01-01', coverArtUrl: 'https://img/1.jpg', durationSeconds: 200 });
+  const { job } = await service.requestSongDownload({ ...song, album: 'Own', coverArtUrl: 'data:image/svg+xml;utf8,drawn' }, 'folder', '', { facts });
+  assert.deepEqual([job.album, job.genre, job.releaseDate, job.coverArtUrl, job.durationSeconds], ['Own', 'Pop', '2020-01-01', 'https://img/1.jpg', 200]);
+});
+
 test('file-based job creation also stores the requester in its uploaded JSON', async () => {
   const { service } = makeService();
   service.readQueueIndex = async () => ({ jobs: [] });

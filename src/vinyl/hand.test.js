@@ -48,3 +48,16 @@ test('the record does not turn past the ends of the song', () => {
   const { seen } = turn(() => -2, { seconds: 1, start: 0.5 });
   assert.equal(Math.min(...seen.map(read => read.place)), 0);
 });
+
+test('the first touch does not fling the record, also near the start of the song', () => {
+  const hand = createHand(4, 1000, 200);
+  let place = 4;
+  for (let i = 0; i < 12; i += 1) {
+    hand.move(-0.02, 999.9 + (i * 8)); // the first report is as old as the grab itself
+    const now = hand.read(1000 + (i * 8), 0.75);
+    assert.ok(Math.abs(now.place - (4 - (0.02 * (i + 1)))) < 0.03, `${now.place} after ${i + 1} reports`);
+    assert.ok(now.speed > -4 && now.speed <= 0, `speed ${now.speed}`);
+    place = now.place;
+  }
+  assert.ok(place < 3.8);
+});

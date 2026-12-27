@@ -97,11 +97,12 @@ import {
 } from './services/gemmaVectors.js';
 import { getGemmaServiceConfig } from './services/gemmaServiceConfig.js';
 import { loadCachedLyricsPack, syncLyricsPackFromDrive } from './services/syncedLyrics.js';
-import { readYouTubeLink } from './services/discover.js';
+import { readYouTubeLink, requestFacts } from './services/discover.js';
 import { YouTubeDock } from './components/YouTubeDock.jsx';
 import { YOUTUBE_SONG } from './components/componentUtils.jsx';
 import { askAssistant, runAction, soundPack } from './services/assistant.js';
 import { loadCachedCovers, syncCoversFromDrive } from './services/covers.js';
+import { newSongsPack } from './services/drivePack.js';
 import { loadCachedStyles, syncStylesFromDrive, useStyles, withStyles } from './services/songStyles.js';
 import { loadCachedBestParts, syncBestPartsFromDrive } from './services/bestPart.js';
 import { useAdaptiveDjMode } from './hooks/useAdaptiveDjMode.js';
@@ -1371,7 +1372,7 @@ function App() {
   }, [driveIndexesLoaded, isAuthenticated, libraryLoaded, reloadGemmaVectors]);
 
   // Lyrics, best-part and cover packs: shown from the local copy at once, refreshed from Drive only when a file changed.
-  useEffect(() => { loadCachedLyricsPack().catch(() => {}); loadCachedBestParts().catch(() => {}); loadCachedCovers().catch(() => {}); loadCachedStyles().catch(() => {}); }, []);
+  useEffect(() => { loadCachedLyricsPack().catch(() => {}); loadCachedBestParts().catch(() => {}); loadCachedCovers().catch(() => {}); loadCachedStyles().catch(() => {}); newSongsPack.loadCached().catch(() => {}); }, []);
   useEffect(() => {
     if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveIndexesLoaded) return undefined;
     const sync = () => {
@@ -1384,6 +1385,8 @@ function App() {
         .catch(error => console.warn('Drive cover sync failed:', error));
       syncStylesFromDrive({ driveService, folderId: DRIVE_FOLDER_ID })
         .catch(error => console.warn('Drive style sync failed:', error));
+      newSongsPack.syncFromDrive({ driveService, folderId: DRIVE_FOLDER_ID })
+        .catch(error => console.warn('Drive new-songs sync failed:', error));
     };
     const cancel = scheduleIdleWork(sync, 4000);
     const interval = window.setInterval(sync, 30 * 60 * 1000);
@@ -1429,6 +1432,7 @@ function App() {
       ...options,
       allowLongDownload: Boolean(decision.allowLongDownload),
       durationSeconds: decision.durationSeconds || options.durationSeconds || null,
+      facts: requestFacts(song),
     });
     if (result.job) {
       await syncDownloadJobsToDb([result.job]);
@@ -1468,6 +1472,7 @@ function App() {
       reviewAction,
       allowLongDownload: Boolean(decision.allowLongDownload),
       durationSeconds: decision.durationSeconds || null,
+      facts: requestFacts(song),
     });
     if (result.job) {
       await syncDownloadJobsToDb([result.job]);
@@ -3370,7 +3375,7 @@ function App() {
                 isPlaying={player.isPlaying}
                 isQueueOpen={showQueue}
                 onPlaySong={(song) => handlePlaySong(song, driveReadySongs)}
-                onPlayCluster={(clusterSongs) => clusterSongs.length && handlePlaySong(clusterSongs[0], clusterSongs)}
+                onPlayGroup={(groupSongs) => groupSongs.length && handlePlaySong(groupSongs[0], groupSongs)}
                 onAddToQueue={(song) => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
                 onAddAllToQueue={list => { list.forEach(song => player.addToQueue(song)); addToast(`Added ${list.length} ${list.length === 1 ? 'song' : 'songs'} to queue`); }}
               />

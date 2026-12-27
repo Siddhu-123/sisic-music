@@ -8,62 +8,23 @@ import {
   parseFiniteNumber,
   percentileRankFromSorted,
 } from './matchCalibration.js';
+import { getSourceSong } from './galaxyMap.js';
 import {
-  GALAXY_MAX_CLUSTERS,
-  buildGalaxy,
   chooseGalaxySpace,
-  clusterVectors,
   computeGalaxyTasteOverlay,
-  computeGalaxyWorkerRaw,
   cosine,
-  createGalaxyWorkerHandler,
   energyLabel,
-  frameCoordinates,
-  getSourceSong,
-  hydrateGalaxyFromWorker,
   labelClusters,
-  packSongsForWorker,
-  packVectorsForWorker,
-  projectTo3D,
   resolveSongAudioVector,
 } from './galaxyCompute.js';
 
-export {
-  GALAXY_MAX_CLUSTERS,
-  buildGalaxy,
-  chooseGalaxySpace,
-  clusterVectors,
-  computeGalaxyTasteOverlay,
-  computeGalaxyWorkerRaw,
-  createGalaxyWorkerHandler,
-  frameCoordinates,
-  getSourceSong,
-  hydrateGalaxyFromWorker,
-  labelClusters,
-  packSongsForWorker,
-  packVectorsForWorker,
-  projectTo3D,
-};
+export { chooseGalaxySpace, computeGalaxyTasteOverlay, labelClusters };
 
 const GENERIC_LABELS = new Set(['Open format', 'Discovery']);
 const NULL_CACHE_KEY = Object.freeze({});
 
-// Module-level caches across ConstellationView unmounts.
-let galaxyCache = new WeakMap();
+// Kept when the Galaxy page closes, so opening it again is instant.
 let tasteOverlayCache = new WeakMap();
-const songIndexMapCache = new WeakMap();
-
-const vectorsIdMap = new WeakMap();
-const songsIdMap = new WeakMap();
-let nextSyncId = 1;
-
-let worker;
-let workerFactory;
-let nextRequestId = 1;
-let syncedVectorsId = 0;
-let syncedSongsId = -1;
-const pending = new Map();
-const inflightRequests = [];
 
 function getVectorsKey(gemmaVectors) {
   return gemmaVectors && typeof gemmaVectors === 'object' ? gemmaVectors : NULL_CACHE_KEY;
@@ -75,78 +36,6 @@ function getRevisionLength(songs) {
 
 function getVectorsSize(gemmaVectors) {
   return gemmaVectors?.size ?? 0;
-}
-
-function readVariantMap(outerMap, keyA, keyB) {
-  const byVectors = outerMap.get(keyA);
-  if (!byVectors) return null;
-  return byVectors.get(keyB) || null;
-}
-
-function writeVariantEntry(outerMap, keyA, keyB, variantKey, entry) {
-  let byVectors = outerMap.get(keyA);
-  if (!byVectors) {
-    byVectors = new WeakMap();
-    outerMap.set(keyA, byVectors);
-  }
-  let byVariant = byVectors.get(keyB);
-  if (!byVariant) {
-    byVariant = new Map();
-    byVectors.set(keyB, byVariant);
-  }
-  if (byVariant.size >= 8 && !byVariant.has(variantKey)) {
-    byVariant.delete(byVariant.keys().next().value);
-  }
-  byVariant.set(variantKey, entry);
-}
-
-/**
- * Looks up a cached galaxy result across unmounts, keyed by the identity of
- * (songs array, gemmaVectors, spacePreference) plus cheap length/size revisions.
- */
-export function getCachedGalaxy(songs, { preference = 'auto', gemmaVectors = null, cacheKeyContext = null } = {}) {
-  if (!Array.isArray(songs)) return null;
-  const vecKey = getVectorsKey(gemmaVectors);
-  const vectorsSize = getVectorsSize(gemmaVectors);
-
-  const directMap = readVariantMap(galaxyCache, songs, vecKey);
-  const direct = directMap?.get(preference);
-  if (direct && direct.songsLength === songs.length && direct.vectorsSize === vectorsSize) {
-    return direct.result;
-  }
-
-  const sourceSongs = cacheKeyContext?.sourceSongs;
-  if (Array.isArray(sourceSongs) && sourceSongs !== songs) {
-    const sourceMap = readVariantMap(galaxyCache, sourceSongs, vecKey);
-    const variantKey = `${preference}|${cacheKeyContext.filterMode || 'all'}|${cacheKeyContext.cappedTailKey || ''}`;
-    const entry = sourceMap?.get(variantKey);
-    if (entry && entry.songsLength === sourceSongs.length && entry.vectorsSize === vectorsSize) {
-      return entry.result;
-    }
-  }
-  return null;
-}
-
-export function setCachedGalaxy(songs, { preference = 'auto', gemmaVectors = null, cacheKeyContext = null } = {}, result) {
-  if (!Array.isArray(songs) || !result) return result;
-  const vecKey = getVectorsKey(gemmaVectors);
-  const vectorsSize = getVectorsSize(gemmaVectors);
-  writeVariantEntry(galaxyCache, songs, vecKey, preference, {
-    songsLength: songs.length,
-    vectorsSize,
-    result,
-  });
-
-  const sourceSongs = cacheKeyContext?.sourceSongs;
-  if (Array.isArray(sourceSongs) && sourceSongs !== songs) {
-    const variantKey = `${preference}|${cacheKeyContext.filterMode || 'all'}|${cacheKeyContext.cappedTailKey || ''}`;
-    writeVariantEntry(galaxyCache, sourceSongs, vecKey, variantKey, {
-      songsLength: sourceSongs.length,
-      vectorsSize,
-      result,
-    });
-  }
-  return result;
 }
 
 /**
@@ -209,258 +98,7 @@ export function getCachedGalaxyTasteOverlay(points = [], options = {}) {
 }
 
 export function clearGalaxyCache() {
-  galaxyCache = new WeakMap();
   tasteOverlayCache = new WeakMap();
-}
-
-function defaultCreateWorker() {
-  return new Worker(new URL('../workers/galaxy.worker.js', import.meta.url), { type: 'module' });
-}
-
-function clearWorker() {
-  worker?.terminate?.();
-  worker = undefined;
-  workerFactory = undefined;
-  syncedVectorsId = 0;
-  syncedSongsId = -1;
-}
-
-function failPending(error) {
-  const requests = [...pending.values()];
-  pending.clear();
-  clearWorker();
-  requests.forEach(({ reject }) => reject(error));
-}
-
-export function resetGalaxyWorkerForTests() {
-  failPending(new Error('Galaxy worker reset'));
-}
-
-function getWorker(createWorker) {
-  const factory = createWorker || defaultCreateWorker;
-  if (worker && workerFactory === factory) return worker;
-  if (worker) clearWorker();
-
-  const instance = factory();
-  worker = instance;
-  workerFactory = factory;
-  syncedVectorsId = 0;
-  syncedSongsId = -1;
-  instance.onmessage = event => {
-    const reply = event.data || {};
-    if (reply.type === 'synced-vectors' || reply.type === 'synced-songs') return;
-    const request = pending.get(reply.requestId);
-    if (!request) return;
-    pending.delete(reply.requestId);
-    if (reply.type === 'error' || reply.error) {
-      const err = new Error(reply.error || 'Galaxy worker failed');
-      err.code = reply.code;
-      request.reject(err);
-    } else {
-      request.resolve(reply);
-    }
-  };
-  instance.onerror = event => {
-    event.preventDefault?.();
-    failPending(event.error || new Error(event.message || 'Galaxy worker failed'));
-  };
-  instance.onmessageerror = () => failPending(new Error('Could not read galaxy worker response'));
-  return instance;
-}
-
-function getVectorsSyncState(gemmaVectors) {
-  if (!gemmaVectors?.size) return { id: 0, size: 0 };
-  const cached = vectorsIdMap.get(gemmaVectors);
-  if (cached && cached.size === gemmaVectors.size) return cached;
-  const next = { id: nextSyncId++, size: gemmaVectors.size };
-  vectorsIdMap.set(gemmaVectors, next);
-  return next;
-}
-
-function getSongsSyncState(songs) {
-  const cached = songsIdMap.get(songs);
-  if (cached && cached.length === songs.length) return cached;
-  const next = { id: nextSyncId++, length: songs.length };
-  songsIdMap.set(songs, next);
-  return next;
-}
-
-function computeSubsetIndices(sourceSongs, targetSongs) {
-  if (sourceSongs === targetSongs) return null;
-  let indexMap = songIndexMapCache.get(sourceSongs);
-  if (!indexMap || indexMap.size !== sourceSongs.length) {
-    indexMap = new Map();
-    for (let i = 0; i < sourceSongs.length; i++) {
-      if (!indexMap.has(sourceSongs[i])) indexMap.set(sourceSongs[i], i);
-    }
-    songIndexMapCache.set(sourceSongs, indexMap);
-  }
-  const indices = new Int32Array(targetSongs.length);
-  for (let i = 0; i < targetSongs.length; i++) {
-    const idx = indexMap.get(targetSongs[i]);
-    if (idx === undefined) return null;
-    indices[i] = idx;
-  }
-  return indices;
-}
-
-function matchesInflight(entry, songs, gemmaVectors, preference, cacheKeyContext) {
-  if (entry.preference !== preference) return false;
-  if (entry.gemmaVectors !== gemmaVectors || entry.vectorsSize !== getVectorsSize(gemmaVectors)) return false;
-  if (entry.songs === songs && entry.songsLength === songs.length) return true;
-  const sourceSongs = cacheKeyContext?.sourceSongs;
-  if (
-    sourceSongs
-    && entry.cacheKeyContext?.sourceSongs === sourceSongs
-    && entry.sourceLength === sourceSongs.length
-    && entry.cacheKeyContext?.filterMode === cacheKeyContext.filterMode
-    && entry.cacheKeyContext?.cappedTailKey === cacheKeyContext.cappedTailKey
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function dispatchWorkerBuild(instance, songs, {
-  preference = 'auto',
-  gemmaVectors = null,
-  cacheKeyContext = null,
-  maxClusters = GALAXY_MAX_CLUSTERS,
-  iterations = 24,
-  seed = 7,
-  minAudioSongs = 12,
-  minAudioShare = 0.25,
-} = {}) {
-  const vecState = getVectorsSyncState(gemmaVectors);
-  if (vecState.id > 0 && syncedVectorsId !== vecState.id) {
-    const packedVectors = packVectorsForWorker(gemmaVectors);
-    syncedVectorsId = vecState.id;
-    instance.postMessage({
-      type: 'sync-vectors',
-      vectorsId: vecState.id,
-      keys: packedVectors.keys,
-      models: packedVectors.models,
-      packRevisions: packedVectors.packRevisions,
-      dims: packedVectors.dims,
-      buffer: packedVectors.buffer,
-    }, packedVectors.transfer);
-  }
-
-  let syncSongsTarget = cacheKeyContext?.sourceSongs || songs;
-  let subsetIndices = syncSongsTarget !== songs ? computeSubsetIndices(syncSongsTarget, songs) : null;
-  if (syncSongsTarget !== songs && !subsetIndices) {
-    syncSongsTarget = songs;
-  }
-
-  const songsState = getSongsSyncState(syncSongsTarget);
-  if (syncedSongsId !== songsState.id) {
-    const packedSongs = packSongsForWorker(syncSongsTarget, { includeInlineVectors: vecState.id === 0 });
-    syncedSongsId = songsState.id;
-    instance.postMessage({
-      type: 'sync-songs',
-      songsId: songsState.id,
-      songs: packedSongs.songs,
-      inlineDims: packedSongs.inlineDims,
-      inlineBuffer: packedSongs.inlineBuffer,
-    }, packedSongs.transfer);
-  }
-
-  const requestId = nextRequestId++;
-  const transfer = subsetIndices ? [subsetIndices.buffer] : [];
-  return new Promise((resolve, reject) => {
-    pending.set(requestId, { resolve, reject });
-    try {
-      instance.postMessage({
-        type: 'build-galaxy',
-        requestId,
-        songsId: songsState.id,
-        vectorsId: vecState.id,
-        subsetIndices,
-        preference,
-        maxClusters,
-        iterations,
-        seed,
-        minAudioSongs,
-        minAudioShare,
-      }, transfer);
-    } catch (error) {
-      if (worker === instance) failPending(error);
-      else {
-        pending.delete(requestId);
-        reject(error);
-      }
-    }
-  });
-}
-
-/**
- * Computes the galaxy off the main thread in galaxy.worker.js, reusing synced
- * Float32Array vectors across requests and caching hydrated results at module scope.
- */
-export async function computeGalaxyAsync(songs = [], options = {}) {
-  const {
-    preference = 'auto',
-    gemmaVectors = null,
-    cacheKeyContext = null,
-    createWorker,
-  } = options;
-
-  const cached = getCachedGalaxy(songs, { preference, gemmaVectors, cacheKeyContext });
-  if (cached) return cached;
-
-  if (!songs.length) {
-    const empty = buildGalaxy(songs, options);
-    return setCachedGalaxy(songs, { preference, gemmaVectors, cacheKeyContext }, empty);
-  }
-
-  const existing = inflightRequests.find(entry => matchesInflight(entry, songs, gemmaVectors, preference, cacheKeyContext));
-  if (existing) return existing.promise;
-
-  const canUseWorker = typeof Worker !== 'undefined' || Boolean(createWorker);
-  const run = async () => {
-    if (!canUseWorker) {
-      const result = buildGalaxy(songs, options);
-      return setCachedGalaxy(songs, { preference, gemmaVectors, cacheKeyContext }, result);
-    }
-
-    try {
-      const instance = getWorker(createWorker);
-      let raw;
-      try {
-        raw = await dispatchWorkerBuild(instance, songs, options);
-      } catch (err) {
-        if (err?.code === 'SYNC_REQUIRED') {
-          syncedVectorsId = 0;
-          syncedSongsId = -1;
-          raw = await dispatchWorkerBuild(instance, songs, options);
-        } else {
-          throw err;
-        }
-      }
-      const hydrated = hydrateGalaxyFromWorker(songs, raw);
-      return setCachedGalaxy(songs, { preference, gemmaVectors, cacheKeyContext }, hydrated);
-    } catch {
-      const fallback = buildGalaxy(songs, options);
-      return setCachedGalaxy(songs, { preference, gemmaVectors, cacheKeyContext }, fallback);
-    }
-  };
-
-  const entry = {
-    songs,
-    songsLength: songs.length,
-    sourceLength: cacheKeyContext?.sourceSongs?.length ?? songs.length,
-    gemmaVectors,
-    vectorsSize: getVectorsSize(gemmaVectors),
-    preference,
-    cacheKeyContext,
-    promise: null,
-  };
-  entry.promise = run().finally(() => {
-    const idx = inflightRequests.indexOf(entry);
-    if (idx >= 0) inflightRequests.splice(idx, 1);
-  });
-  inflightRequests.push(entry);
-  return entry.promise;
 }
 
 export function selectNextConstellationSongs({
@@ -468,7 +106,7 @@ export function selectNextConstellationSongs({
   metricsByKey = new Map(),
   currentSong = null,
   anchorSongKey = null,
-  selectedClusterId = -1,
+  onlyKeys = null,
   highlightMode = 'focus',
   hasSignal = false,
   limit = 5,
@@ -477,7 +115,7 @@ export function selectNextConstellationSongs({
   const scope = points.filter(song => song.driveFileId
     && song.songKey !== currentKey
     && (highlightMode === 'shift' || !anchorSongKey || song.songKey !== anchorSongKey)
-    && (selectedClusterId < 0 || song.clusterId === selectedClusterId));
+    && (!onlyKeys || onlyKeys.has(song.songKey)));
 
   return [...scope]
     .sort((a, b) => {
@@ -514,12 +152,11 @@ export function formatNextPathValue({ metric, highlightMode = 'focus', hasSignal
 }
 
 /**
- * Summarises a playing star's musical traits (genre, feel, tempo, key, cluster)
+ * Summarises a playing star's musical traits (genre, feel, tempo, key)
  * and computes how a transition path arrived from the previous star.
  */
 export function describeGalaxyTrackAndTransition(point, {
   prevPoint = null,
-  cluster = null,
   gemmaVectors = null,
   points = null,
 } = {}) {
@@ -629,7 +266,6 @@ export function describeGalaxyTrackAndTransition(point, {
     transition = {
       fromTrack: prevPoint.track || 'Previous track',
       fromArtist: prevPoint.artist || '',
-      sameCluster: prevPoint.clusterId === point.clusterId,
       soundMatchPct,
       soundMatchIsPercentile,
       soundPoolSize,
@@ -648,8 +284,6 @@ export function describeGalaxyTrackAndTransition(point, {
     bpm: bpmVal !== null && bpmVal > 0 ? Math.round(bpmVal) : null,
     musicalKey: point.musicalKey || '',
     energyPct: energyVal !== null ? Math.round(Math.max(0, Math.min(100, energyVal * 100))) : null,
-    clusterLabel: cluster?.label || 'Mixed',
-    clusterSize: cluster?.songs?.length || 0,
     transition,
   };
 }

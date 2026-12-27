@@ -2,7 +2,7 @@ import { createDrivePack } from './drivePack.js';
 
 // One lyrics pack for the whole library, written by the Mac worker (`mac-app/lyrics_backfill.py`).
 export const LYRICS_PACK_FILENAME = 'sisic-lyrics.json';
-const lyricsPack = createDrivePack({ filename: LYRICS_PACK_FILENAME, stateKey: 'lyricsPack' });
+const lyricsPack = createDrivePack({ filename: LYRICS_PACK_FILENAME, stateKey: 'lyricsPack', part: 'lyrics' });
 
 /** Normalises one pack entry to { synced: [{ ms, text }] | null, plain: string }. Null when it has nothing. */
 export function normalizeLyricsEntry(entry) {

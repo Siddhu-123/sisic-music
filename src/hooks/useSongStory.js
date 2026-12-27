@@ -1,12 +1,7 @@
 import { useEffect, useState } from 'react';
 import { displayTrackTitle } from '../services/titleClean.js';
-import { fetchDiscover } from '../services/discover.js';
+import { fetchDetails, fetchDiscover } from '../services/discover.js';
 import { tellStory } from '../services/songStory.js';
-
-const lookUp = song => fetchDiscover('details', {
-  title: displayTrackTitle(song.track || ''), artist: song.artist || '', album: song.album || '',
-  about: [song.sourceTitle, song.sourceUploader, song.filename].filter(Boolean).join(' ').slice(0, 300), seconds: Math.round(Number(song.sourceDuration || song.durationSeconds) || 0),
-});
 
 /** Catalogue facts for a song. `state`: loading, found, missing or failed. */
 export function useCatalogue(song) {
@@ -17,7 +12,7 @@ export function useCatalogue(song) {
     let active = true;
     const save = next => { if (active) setAnswer(previous => ({ ...(previous.key === key ? previous : {}), key, ...next })); };
     save({ state: 'loading' });
-    lookUp(song).then(found => {
+    fetchDetails(song).then(found => {
       save(found.found ? { state: 'found', ...found } : { state: 'missing' });
       // Credits come from a slow, often busy source, so they join when they arrive and are left out when they don't.
       if (found.track?.isrc) return fetchDiscover('credits', { isrc: found.track.isrc }).then(save);

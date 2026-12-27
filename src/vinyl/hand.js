@@ -2,6 +2,7 @@
 // played as it comes, that is a rattle and not music. This finds the steady turn behind the steps.
 // Places are in turns of the record, speeds in turns a second, times in milliseconds.
 const LOOK_BACK = 60;   // the finger's speed is taken over this long
+const CLOSE = 4;        // milliseconds
 const STILL = 34;       // nothing new for this long: the finger has stopped
 const SETTLE = 350;     // turning near the motor's speed for this long, the motor takes the record over
 const NEAR = 0.3, FAR = 0.45; // how far from the motor's speed a finger may be to be taken over, and to stay so
@@ -27,7 +28,9 @@ export function createHand(place, now, turns) {
     /** The finger went `moved` turns further. */
     move(moved, at) {
       const last = trail[trail.length - 1];
-      trail.push({ at: Math.max(at, last.at + 0.1), place: last.place + moved });
+      // Reports this close together are one: read as two, the first touch would fling the record.
+      if (at - last.at < CLOSE) { last.place += moved; return; }
+      trail.push({ at, place: last.place + moved });
       while (at - trail[0].at > SETTLE * 1.5) trail.shift();
     },
     /** Where the record is at `at`. `rides`: a finger turning at about the motor's speed only rests on it, so the song sounds as it should. */

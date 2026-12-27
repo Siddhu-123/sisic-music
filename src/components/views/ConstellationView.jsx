@@ -2,29 +2,23 @@ import { displayTrackTitle } from '../../services/titleClean.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronUp, Hand, Layers, ListPlus, LocateFixed, Minus, Play, Plus, Rotate3d, SlidersHorizontal, X } from 'lucide-react';
 import {
-  buildGalaxy,
-  computeGalaxyAsync,
+  chooseGalaxySpace,
   describeGalaxyTrackAndTransition,
   formatNextPathValue,
   formatSimilarity,
-  getCachedGalaxy,
   getCachedGalaxyTasteOverlay,
-  getSourceSong,
   selectNextConstellationSongs,
-  setCachedGalaxy,
 } from '../../services/galaxyService.js';
+import { buildGalaxyMap, categoryColour } from '../../services/galaxyMap.js';
 import { songLinkProps } from '../songActions.js';
-import { FEEL_WORDS, songTraits } from '../../services/regionLabels.js';
 import { formatPercentile } from '../../services/matchCalibration.js';
 import { useCompactLayout } from '../../hooks/useCompactLayout.js';
 import { PhoneSheet } from '../PhoneLayout.jsx';
 import { AsyncArtworkImage } from '../AsyncArtworkImage.jsx';
 import '../../galaxy.css';
 
-const MAX_CLUSTER_SONGS = 5000;
-// The poster inks from theme.css, as the shader needs numbers.
-const CLUSTER_COLORS = ['#f5b52e', '#ef7a5a', '#6fc7a4', '#7fb6e8', '#e99bbf', '#d9cf8a', '#a99fe6', '#58b9c4'];
 const HIT_RADIUS_PX = 28;
+const MIN_NAMED_SHARE = 0.01; // a handful of songs gets no name on the map, only in the list
 // Points sit inside the unit sphere; at nearest depth perspective magnifies by 2.7 / 1.7.
 const MAP_SCALE = 0.39;
 const MIN_ZOOM = 0.45;
@@ -33,9 +27,6 @@ const MAX_PAN = 3.5;
 const clampZoom = value => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value));
 const clampPan = value => Math.max(-MAX_PAN, Math.min(MAX_PAN, value));
 const PERF_STORAGE_KEY = 'sisic_galaxy_perf';
-const EMPTY_ARRAY = Object.freeze([]);
-const EMPTY_GALAXY = Object.freeze({ mode: 'metadata', audio: null, excluded: 0, points: EMPTY_ARRAY, clusters: EMPTY_ARRAY });
-const categoriesCache = new WeakMap();
 
 const PERF_PRESETS = Object.freeze({
   eco: { label: 'Battery saver', fps: 0, dprCap: 2, simple: 1 },
@@ -51,8 +42,6 @@ const STATUS_META = Object.freeze({
   skipped: { label: 'Skipped often', tone: 'fading' },
   dim: { label: 'Outside your usual', tone: 'dim' },
 });
-
-const clusterColor = clusterId => CLUSTER_COLORS[clusterId % CLUSTER_COLORS.length];
 
 function readInitialPerfMode() {
   try {
@@ -186,7 +175,6 @@ function createPointProgram(gl) {
       attribute vec3 a_position;
       attribute vec3 a_color;
       attribute float a_size;
-      attribute float a_cluster;
       attribute float a_focus;
       attribute float a_delta;
       attribute float a_current;
@@ -198,7 +186,6 @@ function createPointProgram(gl) {
       uniform float u_zoom;
       uniform float u_aspect;
       uniform float u_pov;
-      uniform float u_focus;
       uniform float u_has_category;
       uniform float u_mode;
       uniform float u_time;
@@ -221,8 +208,7 @@ function createPointProgram(gl) {
         float perspective = u_pov > 0.5
           ? clamp(1.15 / max(0.05, proj.w), 0.4, 2.4)
           : clamp(proj.w, 0.35, 2.2);
-        bool clusterMuted = (u_focus >= 0.0 && abs(a_cluster - u_focus) > 0.5)
-          || (u_has_category > 0.5 && a_in_category < 0.5);
+        bool muted = u_has_category > 0.5 && a_in_category < 0.5;
         float twinkle = u_simple > 0.5 ? 1.0 : (1.0 + 0.14 * sin(u_time * 2.4 + a_position.x * 11.0 + a_position.z * 7.0));
         float focusCurve = smoothstep(0.14, 0.94, a_focus);
 
@@ -256,7 +242,7 @@ function createPointProgram(gl) {
 
         // Far stars are dimmer, so the ball of songs reads as a ball.
         if (u_pov < 0.5) alpha *= mix(0.42, 1.0, smoothstep(0.74, 1.4, perspective));
-        if (clusterMuted) {
+        if (muted) {
           alpha *= 0.14;
           sizeScale *= 0.65;
           glow *= 0.3;
@@ -363,7 +349,7 @@ export function ConstellationView({
   onPlaySong,
   onAddToQueue,
   onAddAllToQueue,
-  onPlayCluster,
+  onPlayGroup,
   onGoToArtist,
   onGoToGenre,
 }) {
@@ -394,7 +380,6 @@ export function ConstellationView({
   const activePointersRef = useRef(new Map());
   const pinchRef = useRef(null);
   const zoomSyncRafRef = useRef(0);
-  const focusRef = useRef(-1);
   const categoryRef = useRef('');
   const categorySetRef = useRef(null);
   const categoryBufferRef = useRef(null);
@@ -414,10 +399,8 @@ export function ConstellationView({
   const [spacePanActive, setSpacePanActive] = useState(false);
   const [isPanDragging, setIsPanDragging] = useState(false);
   const [filterMode, setFilterMode] = useState('all');
-  const [spacePreference, setSpacePreference] = useState('auto'); // 'auto' | 'metadata'
   const [highlightMode, setHighlightMode] = useState('focus'); // 'focus' | 'shift' | 'all'
-  const [hoveredClusterId, setHoveredClusterId] = useState(-1);
-  const [selectedClusterId, setSelectedClusterId] = useState(-1);
+  const [hoveredCategory, setHoveredCategory] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedKey, setSelectedKey] = useState(''); // the star last tapped, not necessarily playing
   const [followPlaying, setFollowPlaying] = useState(true);
@@ -453,81 +436,23 @@ export function ConstellationView({
     }
   };
 
-  const activeFocusCluster = selectedClusterId >= 0 ? selectedClusterId : hoveredClusterId;
   const hasUnreadyLoaded = useMemo(() => songs.some(song => !song.driveFileId), [songs]);
   const totalReadyCount = libraryStats?.ready ?? songs.length;
-  const eligibleSongs = useMemo(
+  const shownSongs = useMemo(
     () => (filterMode === 'ready' ? songs.filter(song => song.driveFileId) : songs),
     [filterMode, songs],
   );
-  const isCapped = eligibleSongs.length > MAX_CLUSTER_SONGS;
-  const filteredSongs = useMemo(() => {
-    if (!isCapped) return eligibleSongs;
-    const limited = eligibleSongs.slice(0, MAX_CLUSTER_SONGS);
-    if (currentSong && !limited.some(song => song.songKey === currentSong.songKey)) limited[limited.length - 1] = currentSong;
-    return limited;
-  }, [currentSong, eligibleSongs, isCapped]);
-
-  const cappedTailKey = isCapped ? (filteredSongs[filteredSongs.length - 1]?.songKey || '') : '';
-  const cacheKeyContext = useMemo(
-    () => ({ sourceSongs: songs, filterMode, cappedTailKey }),
-    [cappedTailKey, filterMode, songs],
-  );
-  const cachedGalaxy = useMemo(() => (
-    filteredSongs.length === 0
-      ? EMPTY_GALAXY
-      : getCachedGalaxy(filteredSongs, { preference: spacePreference, gemmaVectors, cacheKeyContext })
-  ), [cacheKeyContext, filteredSongs, gemmaVectors, spacePreference]);
-
-  const [asyncGalaxyState, setAsyncGalaxyState] = useState(null);
-  useEffect(() => {
-    if (cachedGalaxy || filteredSongs.length === 0) return undefined;
-    let cancelled = false;
-    computeGalaxyAsync(filteredSongs, { preference: spacePreference, gemmaVectors, cacheKeyContext })
-      .then(result => {
-        if (cancelled) return;
-        setAsyncGalaxyState({
-          songs: filteredSongs,
-          songsLength: filteredSongs.length,
-          gemmaVectors,
-          vectorsSize: gemmaVectors?.size ?? 0,
-          preference: spacePreference,
-          galaxy: result,
-        });
-      })
-      .catch(error => {
-        if (cancelled) return;
-        console.warn('Galaxy worker compute failed, falling back:', error);
-        const fallback = buildGalaxy(filteredSongs, { preference: spacePreference, gemmaVectors });
-        setCachedGalaxy(filteredSongs, { preference: spacePreference, gemmaVectors, cacheKeyContext }, fallback);
-        setAsyncGalaxyState({
-          songs: filteredSongs,
-          songsLength: filteredSongs.length,
-          gemmaVectors,
-          vectorsSize: gemmaVectors?.size ?? 0,
-          preference: spacePreference,
-          galaxy: fallback,
-        });
-      });
-    return () => { cancelled = true; };
-  }, [cacheKeyContext, cachedGalaxy, filteredSongs, gemmaVectors, spacePreference]);
-
-  const isAsyncMatch = Boolean(
-    asyncGalaxyState
-    && asyncGalaxyState.songs === filteredSongs
-    && asyncGalaxyState.songsLength === filteredSongs.length
-    && asyncGalaxyState.gemmaVectors === gemmaVectors
-    && asyncGalaxyState.vectorsSize === (gemmaVectors?.size ?? 0)
-    && asyncGalaxyState.preference === spacePreference
-  );
-  const galaxy = cachedGalaxy || (isAsyncMatch ? asyncGalaxyState.galaxy : null) || asyncGalaxyState?.galaxy || null;
+  const { points, categories, tags, placed } = useMemo(() => buildGalaxyMap(shownSongs), [shownSongs]);
+  const space = useMemo(() => chooseGalaxySpace(points, { gemmaVectors }), [gemmaVectors, points]);
   const isCompact = useCompactLayout();
-  const [phoneSheet, setPhoneSheet] = useState(''); // '' | 'regions' | 'options' | 'song' (phones only)
-  const isGalaxyReady = Boolean(galaxy);
-  const points = galaxy?.points || EMPTY_ARRAY;
-  const clusters = galaxy?.clusters || EMPTY_ARRAY;
-  const galaxyMode = galaxy?.mode || 'metadata';
-  const clusterById = useMemo(() => new Map(clusters.map(cluster => [cluster.clusterId, cluster])), [clusters]);
+  const [phoneSheet, setPhoneSheet] = useState(''); // '' | 'categories' | 'options' | 'song' (phones only)
+
+  // One group of songs can be picked out: a category (it has a colour) or a tag. Pointing at one shows it for a moment.
+  const activeGroup = useMemo(() => {
+    const label = selectedCategory || hoveredCategory;
+    return (label && [...categories, ...tags].find(entry => entry.label === label)) || null;
+  }, [categories, hoveredCategory, selectedCategory, tags]);
+  const selectedGroup = selectedCategory ? activeGroup : null;
 
   const focusedPoint = points.find(point => point.songKey === focusedKey) || points[0];
   const currentPoint = useMemo(
@@ -538,14 +463,7 @@ export function ConstellationView({
     () => (selectedKey ? points.find(point => point.songKey === selectedKey) || null : null),
     [points, selectedKey],
   );
-  // Region names float at the middle of their stars, biggest region first. A region with nothing clear in common has none.
-  const regionLabels = useMemo(() => clusters.filter(cluster => cluster.label).map(cluster => {
-    const count = cluster.songs.length || 1;
-    const sum = cluster.songs.reduce((acc, song) => ({ x: acc.x + song.x, y: acc.y + song.y, z: acc.z + song.z }), { x: 0, y: 0, z: 0 });
-    return { clusterId: cluster.clusterId, label: cluster.label, count, x: sum.x / count, y: sum.y / count, z: sum.z / count };
-  }).sort((left, right) => right.count - left.count), [clusters]);
-
-  // Everything drawn over the canvas (rings, region names) follows the camera from here.
+  // Everything drawn over the canvas (rings, category names) follows the camera from here.
   useEffect(() => {
     const update = () => {
       const canvas = canvasRef.current;
@@ -572,15 +490,16 @@ export function ConstellationView({
       const hidePlaying = Boolean(playingLabel && pickedLabel && overlaps(playingLabel, pickedLabel));
       playingRef.current?.classList.toggle('is-unnamed', hidePlaying);
 
-      // Song names win over region names, and region names never touch each other.
+      // Song names win over category names, and category names never touch each other.
       const taken = [pickedLabel, hidePlaying ? null : playingLabel].filter(Boolean)
         .flatMap(label => [label, { x: label.starX, y: label.star, half: 20 }]);
       let named = 0;
-      const limit = width < 620 ? 4 : 8;
-      regionLabels.forEach((region, index) => {
+      const limit = width < 620 ? 6 : 12;
+      categories.forEach(({ label, points: { length: size }, spot }, index) => {
         const element = labelsRef.current?.children[index];
         if (!element) return;
-        const position = focusRef.current >= 0 && focusRef.current !== region.clusterId ? null : project(region);
+        const isWanted = activeGroup ? activeGroup.label === label : size > points.length * MIN_NAMED_SHARE;
+        const position = isWanted ? project(spot) : null;
         const half = element.offsetWidth / 2 + 6;
         const fits = position && named < limit
           && position.x > half && position.x < width - half && position.y > 72 && position.y < height - 72
@@ -595,7 +514,7 @@ export function ConstellationView({
     updateRingRef.current = update;
     update();
     redrawRef.current();
-  }, [currentPoint, focusedPoint, keyboardActive, regionLabels, selectedPoint]);
+  }, [activeGroup, categories, currentPoint, focusedPoint, keyboardActive, points.length, selectedPoint]);
 
   const playSong = song => {
     setSelectedKey('');
@@ -633,35 +552,6 @@ export function ConstellationView({
     if (nearest) setFocusedKey(nearest.songKey);
   };
 
-  const categories = useMemo(() => {
-    if (!points.length) return EMPTY_ARRAY;
-    const cached = categoriesCache.get(points);
-    if (cached) return cached;
-    const groups = new Map();
-    for (const point of points) {
-      const { style, feel, language } = songTraits(getSourceSong(point));
-      const labels = new Set(
-        [...style, ...feel.map(name => FEEL_WORDS[name]), ...language],
-      );
-      for (const label of labels) {
-        if (!groups.has(label)) groups.set(label, { label, songs: [], keys: new Set() });
-        const entry = groups.get(label);
-        entry.songs.push(point);
-        entry.keys.add(point.songKey);
-      }
-    }
-    const result = [...groups.values()]
-      .filter(entry => entry.songs.length >= 2)
-      .sort((a, b) => b.songs.length - a.songs.length);
-    categoriesCache.set(points, result);
-    return result;
-  }, [points]);
-
-  const selectedCategoryObj = useMemo(
-    () => (selectedCategory ? categories.find(c => c.label === selectedCategory) || null : null),
-    [categories, selectedCategory],
-  );
-
   // Track previous playing song smoothly whenever currentSong changes.
   useEffect(() => {
     const nextKey = currentSong?.songKey || '';
@@ -680,35 +570,33 @@ export function ConstellationView({
   );
   // The song the cards describe: the star you picked, else what is playing.
   const shownPoint = selectedPoint || currentPoint;
-  const shownCluster = shownPoint && clusterById.get(shownPoint.clusterId);
   const pathFrom = selectedPoint && selectedPoint !== currentPoint ? currentPoint : prevPoint;
   const anchorSong = selectedPoint || currentSong;
 
   const tasteOverlay = useMemo(() => getCachedGalaxyTasteOverlay(points, {
-    mode: galaxyMode,
+    mode: space.mode,
     gemmaVectors,
     playbackEvents,
     likedSongKeys,
     currentSong: anchorSong,
-  }), [anchorSong, galaxyMode, gemmaVectors, likedSongKeys, playbackEvents, points]);
+  }), [anchorSong, gemmaVectors, likedSongKeys, playbackEvents, points, space.mode]);
 
   const trackProfile = useMemo(() => describeGalaxyTrackAndTransition(shownPoint, {
     prevPoint: pathFrom,
-    cluster: shownCluster,
     gemmaVectors,
     points,
-  }), [gemmaVectors, pathFrom, points, shownCluster, shownPoint]);
+  }), [gemmaVectors, pathFrom, points, shownPoint]);
 
   const topGlowingSongs = useMemo(() => selectNextConstellationSongs({
     points,
     metricsByKey: tasteOverlay.metricsByKey,
     currentSong: anchorSong,
     anchorSongKey: tasteOverlay.anchorSongKey,
-    selectedClusterId,
+    onlyKeys: selectedGroup?.keys,
     highlightMode,
     hasSignal: tasteOverlay.hasSignal,
     limit: 5,
-  }), [anchorSong, highlightMode, points, selectedClusterId, tasteOverlay.anchorSongKey, tasteOverlay.hasSignal, tasteOverlay.metricsByKey]);
+  }), [anchorSong, highlightMode, points, selectedGroup, tasteOverlay.anchorSongKey, tasteOverlay.hasSignal, tasteOverlay.metricsByKey]);
 
   const transitionArc = useMemo(
     () => buildCurvedArcVertices(prevPoint, currentPoint, 22),
@@ -720,7 +608,7 @@ export function ConstellationView({
     redrawRef.current();
   }, [povMode]);
 
-  // Fly camera in 3D space toward current song (or selected cluster centroid when isolated).
+  // Fly camera in 3D space toward the current song (or where most of the chosen category is).
   useEffect(() => {
     const computePovPose = (target, standoff) => {
       const len = Math.hypot(target.x, target.y, target.z);
@@ -738,22 +626,15 @@ export function ConstellationView({
       };
     };
 
-    const focusGroupPoints = selectedClusterId >= 0
-      ? (clusterById.get(selectedClusterId)?.songs || [])
-      : (selectedCategoryObj?.songs || []);
-    if (focusGroupPoints.length) {
-      let sx = 0; let sy = 0; let sz = 0;
-      for (const p of focusGroupPoints) { sx += p.x; sy += p.y; sz += p.z; }
-      const n = focusGroupPoints.length;
-      const centroid = { x: sx / n, y: sy / n, z: sz / n };
+    if (selectedGroup) {
       if (povMode) {
-        const pose = computePovPose(centroid, 0.42);
+        const pose = computePovPose(selectedGroup.spot, 0.42);
         camTargetRef.current = pose.eye;
         targetRotYRef.current = pose.rotY;
         targetRotXRef.current = pose.rotX;
         targetZoomRef.current = 1.05;
       } else {
-        const facing = facingRotation(centroid);
+        const facing = facingRotation(selectedGroup.spot);
         camTargetRef.current = { x: 0, y: 0, z: 0 };
         targetRotYRef.current = facing.y;
         targetRotXRef.current = facing.x;
@@ -776,13 +657,13 @@ export function ConstellationView({
         targetRotXRef.current = facing.x;
       }
       redrawRef.current();
-    } else if (!followPlaying && selectedClusterId < 0 && !selectedCategoryObj) {
+    } else if (!followPlaying) {
       camTargetRef.current = povMode ? { x: 0, y: 0, z: -0.35 } : { x: 0, y: 0, z: 0 };
       targetRotYRef.current = povMode ? 0 : null;
       targetRotXRef.current = povMode ? 0.08 : null;
       redrawRef.current();
     }
-  }, [clusterById, currentPoint, followPlaying, povMode, selectedCategoryObj, selectedClusterId]);
+  }, [currentPoint, followPlaying, povMode, selectedGroup]);
 
   const modeNumeric = highlightMode === 'focus' ? 0 : highlightMode === 'shift' ? 1 : 2;
   useEffect(() => {
@@ -793,7 +674,6 @@ export function ConstellationView({
 
   // Adjust canvas resolution when DPR budget changes cleanly with perfMode.
   useEffect(() => {
-    if (!isGalaxyReady) return undefined;
     const wrapper = wrapperRef.current;
     const updateSize = () => {
       const canvas = canvasRef.current;
@@ -813,7 +693,7 @@ export function ConstellationView({
       observer?.disconnect();
       window.removeEventListener('resize', updateSize);
     };
-  }, [isGalaxyReady, perfMode]);
+  }, [perfMode]);
 
   useEffect(() => {
     dragModeRef.current = dragMode;
@@ -825,7 +705,6 @@ export function ConstellationView({
   }, []);
 
   useEffect(() => {
-    if (!isGalaxyReady) return undefined;
     const wrapper = wrapperRef.current;
     if (!wrapper) return undefined;
 
@@ -916,12 +795,11 @@ export function ConstellationView({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [isGalaxyReady]);
+  }, []);
 
-  useEffect(() => { focusRef.current = activeFocusCluster; redrawRef.current(); }, [activeFocusCluster]);
   useEffect(() => {
-    categoryRef.current = selectedCategoryObj?.label || '';
-    categorySetRef.current = selectedCategoryObj?.keys || null;
+    categoryRef.current = activeGroup?.label || '';
+    categorySetRef.current = activeGroup?.keys || null;
     const ref = categoryBufferRef.current;
     if (ref?.gl && ref?.buffer && points.length) {
       const catData = new Float32Array(points.length);
@@ -933,7 +811,7 @@ export function ConstellationView({
       ref.gl.bufferData(ref.gl.ARRAY_BUFFER, catData, ref.gl.DYNAMIC_DRAW);
     }
     redrawRef.current();
-  }, [points, selectedCategoryObj]);
+  }, [activeGroup, points]);
   useEffect(() => { modeRef.current = modeNumeric; redrawRef.current(); }, [modeNumeric]);
 
   useEffect(() => {
@@ -968,7 +846,7 @@ export function ConstellationView({
       };
 
       const pointUniforms = Object.fromEntries(
-        ['u_camera_offset', 'u_pan', 'u_rotation_x', 'u_rotation_y', 'u_zoom', 'u_aspect', 'u_pov', 'u_focus', 'u_has_category', 'u_mode', 'u_time', 'u_simple', 'u_scale']
+        ['u_camera_offset', 'u_pan', 'u_rotation_x', 'u_rotation_y', 'u_zoom', 'u_aspect', 'u_pov', 'u_has_category', 'u_mode', 'u_time', 'u_simple', 'u_scale']
           .map(name => [name, gl.getUniformLocation(program, name)]),
       );
       const edgeUniforms = Object.fromEntries(
@@ -977,11 +855,9 @@ export function ConstellationView({
       );
 
       const isCurrent = point => point.songKey === currentSong?.songKey;
-      const clusterSizes = new Map(clusters.map(cluster => [cluster.clusterId, cluster.songs.length]));
       const posData = new Float32Array(points.length * 3);
       const colorData = new Float32Array(points.length * 3);
       const sizeData = new Float32Array(points.length);
-      const clusterData = new Float32Array(points.length);
       const focusData = new Float32Array(points.length);
       const deltaData = new Float32Array(points.length);
       const currentData = new Float32Array(points.length);
@@ -992,15 +868,14 @@ export function ConstellationView({
         const point = points[i];
         const cur = isCurrent(point);
         const metric = tasteOverlay.metricsByKey.get(point.songKey);
-        const color = clusterColor(point.clusterId);
+        const color = point.colour;
         posData[i * 3] = point.x;
         posData[i * 3 + 1] = point.y;
         posData[i * 3 + 2] = point.z;
         colorData[i * 3] = cur ? 1 : parseInt(color.slice(1, 3), 16) / 255;
         colorData[i * 3 + 1] = cur ? 1 : parseInt(color.slice(3, 5), 16) / 255;
         colorData[i * 3 + 2] = cur ? 1 : parseInt(color.slice(5, 7), 16) / 255;
-        sizeData[i] = cur ? 8 : 4.8 + Math.min(1.4, (clusterSizes.get(point.clusterId) || 0) / 400);
-        clusterData[i] = point.clusterId;
+        sizeData[i] = cur ? 8 : 5.8;
         focusData[i] = metric?.focus ?? 0.65;
         deltaData[i] = metric?.delta ?? 0;
         currentData[i] = cur ? 1 : 0;
@@ -1010,7 +885,6 @@ export function ConstellationView({
       bindInto(program, pointBuffers, 'a_position', posData, 3);
       bindInto(program, pointBuffers, 'a_color', colorData, 3);
       bindInto(program, pointBuffers, 'a_size', sizeData, 1);
-      bindInto(program, pointBuffers, 'a_cluster', clusterData, 1);
       bindInto(program, pointBuffers, 'a_focus', focusData, 1);
       bindInto(program, pointBuffers, 'a_delta', deltaData, 1);
       bindInto(program, pointBuffers, 'a_current', currentData, 1);
@@ -1056,7 +930,7 @@ export function ConstellationView({
         const dtSec = previousTime !== undefined ? Math.min(0.08, (time - previousTime) / 1000) : 0.016;
         previousTime = time;
 
-        // Smooth camera flight through 3D space toward current song/cluster target & 2D pan reset.
+        // Smooth camera flight through 3D space toward current song/category target & 2D pan reset.
         const step = motion.matches ? 1 : 1 - Math.exp(-dtSec * 3.4);
         const curCam = camCurrentRef.current;
         const tgtCam = camTargetRef.current;
@@ -1164,7 +1038,6 @@ export function ConstellationView({
           gl.uniform1f(pointUniforms.u_zoom, zoomRef.current);
           gl.uniform1f(pointUniforms.u_aspect, aspect);
           gl.uniform1f(pointUniforms.u_pov, povValue);
-          gl.uniform1f(pointUniforms.u_focus, focusRef.current);
           gl.uniform1f(pointUniforms.u_has_category, categoryRef.current ? 1.0 : 0.0);
           gl.uniform1f(pointUniforms.u_mode, modeRef.current);
           gl.uniform1f(pointUniforms.u_time, (motion.matches || preset.fps === 0) ? 0 : time * 0.001);
@@ -1206,7 +1079,7 @@ export function ConstellationView({
       const timer = window.setTimeout(() => setWebglReady(false), 0);
       return () => window.clearTimeout(timer);
     }
-  }, [clusters, currentSong?.songKey, points, tasteOverlay, transitionArc]);
+  }, [currentSong?.songKey, points, tasteOverlay, transitionArc]);
 
   const findHovered = event => {
     const canvas = canvasRef.current;
@@ -1217,7 +1090,6 @@ export function ConstellationView({
     let closest = null;
     let distance = HIT_RADIUS_PX;
     points.forEach(point => {
-      if (focusRef.current >= 0 && point.clusterId !== focusRef.current) return;
       if (categoryRef.current && !categorySetRef.current?.has(point.songKey)) return;
       const screen = screenPosition(point, rect.width, rect.height, zoomRef.current, rotationRef.current, camCurrentRef.current, panRef.current, povRef.current);
       if (!screen) return;
@@ -1252,7 +1124,6 @@ export function ConstellationView({
     targetRotYRef.current = povRef.current ? 0 : facing?.y ?? null;
     targetRotXRef.current = povRef.current ? 0.08 : facing?.x ?? null;
     syncZoomPct(1);
-    setSelectedClusterId(-1);
     setSelectedCategory('');
     setSelectedKey('');
     redrawRef.current();
@@ -1382,29 +1253,17 @@ export function ConstellationView({
     else playSong(target);
   };
 
-  const hoveredCluster = hoveredSong && clusterById.get(hoveredSong.clusterId);
   const hoveredMetric = hoveredSong && tasteOverlay.metricsByKey.get(hoveredSong.songKey);
   const hoveredStatus = hoveredMetric ? STATUS_META[hoveredMetric.status] : null;
-  const selectedCluster = selectedClusterId >= 0 ? clusterById.get(selectedClusterId) : null;
-  const playableClusterSongs = useMemo(
-    () => (selectedCluster ? selectedCluster.songs.filter(song => song.driveFileId) : []),
-    [selectedCluster],
+  const playableGroupSongs = useMemo(
+    () => (selectedGroup ? selectedGroup.points.filter(song => song.driveFileId) : []),
+    [selectedGroup],
   );
-  const playableCategorySongs = useMemo(
-    () => (selectedCategoryObj ? selectedCategoryObj.songs.filter(song => song.driveFileId) : []),
-    [selectedCategoryObj],
-  );
-
-  if (!galaxy) {
-    return <div className="view-loading" role="status">Placing your songs…</div>;
-  }
 
   const countLabel = count => `${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}`;
-  const spaceName = galaxy.mode === 'audio' ? galaxy.audio.model : 'tags';
-  const subtitle = `${points.length.toLocaleString()} of ${countLabel(totalReadyCount)}, placed by ${galaxy.mode === 'audio' ? 'how they sound' : 'artist, title and mood'}`;
+  const spaceName = space.audio?.model || 'tags';
   const anchorTitle = tasteOverlay.anchorTrack ? displayTrackTitle(tasteOverlay.anchorTrack) : '';
-  const filterName = selectedCluster ? selectedCluster.label || 'Mixed' : selectedCategory;
-  const closeSheet = () => setPhoneSheet('');
+  const closeSheet = () => { setPhoneSheet(''); setHoveredCategory(''); };
 
   const highlightControl = (
     <div className="segmented" role="group" aria-label="Which songs stand out">
@@ -1439,13 +1298,6 @@ export function ConstellationView({
       {isCompact && <div><h3>Look from</h3>{viewControl}</div>}
       {isCompact && <div><h3>One finger drags to</h3>{dragControl}</div>}
       {isCompact && <div><h3>Zoom</h3>{zoomControl}</div>}
-      <div>
-        <h3>Place songs by</h3>
-        <div className="segmented" role="group" aria-label="Place songs by">
-          <button type="button" aria-pressed={spacePreference !== 'metadata' && galaxy.mode === 'audio'} disabled={!galaxy.audio} title={galaxy.audio ? `Uses ${galaxy.audio.model}` : 'No sound data for these songs yet'} onClick={() => setSpacePreference('auto')}>Sound</button>
-          <button type="button" aria-pressed={spacePreference === 'metadata' || galaxy.mode === 'metadata'} title="Uses title, artist, genre and mood" onClick={() => setSpacePreference('metadata')}>Tags</button>
-        </div>
-      </div>
       {hasUnreadyLoaded && (
         <div>
           <h3>Songs on the map</h3>
@@ -1469,66 +1321,59 @@ export function ConstellationView({
     </div>
   );
 
-  const regionList = (
-    <ul className="galaxy-regions" aria-label="Regions">
-      {clusters.map(({ clusterId, songs: clusterSongs, label: name, facts }) => {
-        const label = name || 'Mixed';
-        const evidence = (facts || []).map(fact => `${fact.label} ${Math.round(fact.share * 100)}%`).join(', ');
-        const stats = tasteOverlay.clusterSummary?.get(clusterId);
-        const fit = tasteOverlay.hasSignal && stats?.count ? Math.round((stats.sumFocus / stats.count) * 100) : null;
-        const playable = clusterSongs.filter(song => song.driveFileId);
-        const isSelected = selectedClusterId === clusterId;
+  const categoryList = (
+    <ul className="galaxy-categories" aria-label="Categories">
+      {categories.map(({ label, points: categorySongs }) => {
+        const stats = tasteOverlay.categorySummary.get(label);
+        const fit = stats ? Math.round((stats.sumFocus / stats.count) * 100) : null;
+        const playable = categorySongs.filter(song => song.driveFileId);
+        const isSelected = selectedCategory === label;
         return (
-          <li key={clusterId} className={isSelected ? 'is-selected' : ''} style={{ '--ink': clusterColor(clusterId) }}>
+          <li key={label} className={isSelected ? 'is-selected' : ''} style={{ '--ink': categoryColour(label) }}>
             <button
               type="button"
-              className="galaxy-regions__pick"
+              className="galaxy-categories__pick"
               aria-pressed={isSelected}
-              onClick={() => { setSelectedCategory(''); setSelectedClusterId(isSelected ? -1 : clusterId); closeSheet(); }}
-              onMouseEnter={() => setHoveredClusterId(clusterId)}
-              onMouseLeave={() => setHoveredClusterId(-1)}
-              onFocus={() => setHoveredClusterId(clusterId)}
-              onBlur={() => setHoveredClusterId(-1)}
+              onClick={() => { setSelectedCategory(isSelected ? '' : label); closeSheet(); }}
+              onMouseEnter={() => setHoveredCategory(label)}
+              onMouseLeave={() => setHoveredCategory('')}
+              onFocus={() => setHoveredCategory(label)}
+              onBlur={() => setHoveredCategory('')}
             >
-              <i /><span><strong>{label}</strong><small title={fit === null ? undefined : 'Average of how well its songs fit your taste'}>{countLabel(clusterSongs.length)}{fit === null ? '' : `, ${fit}% your taste`}</small>{evidence && <small className="galaxy-regions__why" title={`Songs here that are: ${evidence}`}>{evidence}</small>}</span>
+              <i /><span><strong>{label}</strong><small title={fit === null ? undefined : 'Average of how well its songs fit your taste'}>{countLabel(categorySongs.length)}{fit === null ? '' : `, ${fit}% your taste`}</small></span>
             </button>
-            {onPlayCluster && playable.length > 0 && <button type="button" className="icon-btn" aria-label={`Play ${label}`} title={`Play ${label}`} onClick={() => { onPlayCluster(playable); closeSheet(); }}><Play size={16} fill="currentColor" /></button>}
+            {onPlayGroup && playable.length > 0 && <button type="button" className="icon-btn" aria-label={`Play ${label}`} title={`Play ${label}`} onClick={() => { onPlayGroup(playable); closeSheet(); }}><Play size={16} fill="currentColor" /></button>}
           </li>
         );
       })}
     </ul>
   );
-  const tagList = categories.length > 0 && (
+  const tagList = tags.length > 0 && (
     <div className="galaxy-tags" role="group" aria-label="Tags">
-      {categories.map(({ label, songs: tagSongs }) => (
+      {tags.map(({ label, points: tagSongs }) => (
         <button
           key={label}
           type="button"
           className={`explore-chip${selectedCategory === label ? ' is-active' : ''}`}
           aria-pressed={selectedCategory === label}
-          onClick={() => { setSelectedClusterId(-1); setSelectedCategory(selectedCategory === label ? '' : label); closeSheet(); }}
+          onClick={() => { setSelectedCategory(selectedCategory === label ? '' : label); closeSheet(); }}
         >
           {label} <small>{tagSongs.length.toLocaleString()}</small>
         </button>
       ))}
     </div>
   );
-  const mapNotes = (
-    <>
-      {isCapped && <p className="galaxy-note">Showing {filteredSongs.length.toLocaleString()} of {eligibleSongs.length.toLocaleString()} songs. The map holds {MAX_CLUSTER_SONGS.toLocaleString()} at most.</p>}
-      {galaxy.excluded > 0 && <p className="galaxy-note">{countLabel(galaxy.excluded)} not analysed yet. <button type="button" onClick={() => setSpacePreference('metadata')}>Place by tags to see them</button></p>}
-      {spacePreference === 'metadata' && galaxy.audio && <p className="galaxy-note">Placed by tags. <button type="button" onClick={() => setSpacePreference('auto')}>Go back to sound</button></p>}
-    </>
+  const mapNote = placed < points.length && (
+    <p className="galaxy-note">{countLabel(points.length - placed)} not analysed yet, so {points.length - placed === 1 ? 'it sits' : 'they sit'} beside others by the same artist.</p>
   );
 
-  // While a region or tag is chosen, everything else fades; this says so and undoes it.
-  const filterPlayable = selectedCluster ? playableClusterSongs : playableCategorySongs;
-  const filterBar = filterName && (
+  // While a category or tag is chosen, everything else fades; this says so and undoes it.
+  const filterBar = selectedGroup && (
     <div className="galaxy-filter">
-      {selectedCluster && <i style={{ background: clusterColor(selectedCluster.clusterId) }} />}
-      <span>{filterName}</span>
-      {onPlayCluster && filterPlayable.length > 0 && <button type="button" aria-label={`Play ${filterName}`} title="Play these songs" onClick={() => onPlayCluster(filterPlayable)}><Play size={15} fill="currentColor" /></button>}
-      <button type="button" aria-label="Show the whole galaxy" title="Show the whole galaxy" onClick={() => { setSelectedClusterId(-1); setSelectedCategory(''); }}><X size={16} /></button>
+      {categories.includes(selectedGroup) && <i style={{ background: categoryColour(selectedGroup.label) }} />}
+      <span>{selectedGroup.label}</span>
+      {onPlayGroup && playableGroupSongs.length > 0 && <button type="button" aria-label={`Play ${selectedGroup.label}`} title="Play these songs" onClick={() => onPlayGroup(playableGroupSongs)}><Play size={15} fill="currentColor" /></button>}
+      <button type="button" aria-label="Show the whole galaxy" title="Show the whole galaxy" onClick={() => setSelectedCategory('')}><X size={16} /></button>
     </div>
   );
 
@@ -1552,8 +1397,7 @@ export function ConstellationView({
         </div>
       )}
       <dl className="facts">
-        <div><dt>Region</dt><dd><i style={{ background: clusterColor(shownPoint.clusterId) }} />{trackProfile.clusterLabel}</dd></div>
-        {trackProfile.genre && trackProfile.genre !== 'Open format' && <div><dt>Genre</dt><dd><a {...songLinkProps('genre', { ...shownPoint, genre: trackProfile.genre }, onGoToGenre)}>{trackProfile.genre}</a></dd></div>}
+        {trackProfile.genre && trackProfile.genre !== 'Open format' && <div><dt>Genre</dt><dd><i style={{ background: shownPoint.colour }} /><a {...songLinkProps('genre', { ...shownPoint, genre: trackProfile.genre }, onGoToGenre)}>{trackProfile.genre}</a></dd></div>}
         {trackProfile.feel && <div><dt>Feel</dt><dd>{trackProfile.feel}</dd></div>}
         {trackProfile.bpm && <div><dt>Tempo</dt><dd>{trackProfile.bpm} BPM</dd></div>}
         {trackProfile.musicalKey && <div><dt>Key</dt><dd>{trackProfile.musicalKey}</dd></div>}
@@ -1563,7 +1407,7 @@ export function ConstellationView({
         <div className="galaxy-path">
           <h3>Coming from {displayTrackTitle(path.fromTrack)}</h3>
           <dl className="facts">
-            <div><dt>Move</dt><dd>{path.sameCluster ? 'Stays in the region' : 'Crosses to another region'}</dd></div>
+            {pathFrom.category && shownPoint.category && <div><dt>Move</dt><dd>{pathFrom.category === shownPoint.category ? `Stays in ${shownPoint.category}` : `${pathFrom.category} to ${shownPoint.category}`}</dd></div>}
             {path.soundMatchPct !== null && (
               <div title={path.soundMatchIsPercentile ? `Rank among ${path.soundPoolSize.toLocaleString()} songs (${path.soundSpaceLabel})` : `Direct similarity (${path.soundSpaceLabel})`}>
                 <dt>{path.soundSpaceLabel === 'metadata tags' ? 'Shared tags' : 'Similar sound'}</dt><dd>{rank(path.soundMatchPct, path.soundMatchIsPercentile)}</dd>
@@ -1581,7 +1425,8 @@ export function ConstellationView({
     </section>
   );
 
-  const nextTitle = highlightMode === 'shift' ? 'Rising this week' : anchorTitle ? `Closest to ${anchorTitle}` : 'Try next';
+  const isByCloseness = Number.isFinite(tasteOverlay.metricsByKey.get(topGlowingSongs[0]?.songKey)?.similarity);
+  const nextTitle = highlightMode === 'shift' ? 'Rising this week' : anchorTitle && isByCloseness ? `Closest to ${anchorTitle}` : 'Try next';
   const nextSongs = topGlowingSongs.length > 0 && (
     <section className="galaxy-next" aria-label="Where to go next">
       <h3>{nextTitle}</h3>
@@ -1610,7 +1455,7 @@ export function ConstellationView({
   );
 
   return (
-    <div className={`galaxy${filterName ? ' has-filter' : ''}`}>
+    <div className={`galaxy${selectedGroup ? ' has-filter' : ''}`}>
       <div
         className={`galaxy-map ${isPanDragging ? 'is-pan-dragging' : (dragMode === 'pan' || spacePanActive ? 'is-pan-cursor' : '')}`}
         ref={wrapperRef}
@@ -1636,7 +1481,7 @@ export function ConstellationView({
           onBlur={() => { keyboardActiveRef.current = false; setKeyboardActive(false); }}
         />
         <div className="galaxy-labels" ref={labelsRef} aria-hidden="true">
-          {regionLabels.map(region => <span key={region.clusterId}><i style={{ background: clusterColor(region.clusterId) }} />{region.label}</span>)}
+          {categories.map(({ label }) => <span key={label}><i style={{ background: categoryColour(label) }} />{label}</span>)}
         </div>
         {currentPoint && <span ref={playingRef} className={`galaxy-mark galaxy-mark--playing${isPlaying ? ' is-playing' : ''}`} aria-hidden="true"><b>{displayTrackTitle(currentPoint.track)}</b></span>}
         {selectedPoint && selectedPoint !== currentPoint && <span ref={pickedRef} className="galaxy-mark galaxy-mark--picked" aria-hidden="true"><b>{displayTrackTitle(selectedPoint.track)}</b></span>}
@@ -1646,10 +1491,10 @@ export function ConstellationView({
         </span>
 
         <div className="galaxy-top" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
-          <div className="galaxy-title"><h1>Galaxy</h1>{!isCompact && !filterBar && <p title={galaxy.mode === 'audio' ? `Sound data: ${galaxy.audio.model}` : undefined}>{countLabel(points.length)}</p>}</div>
+          <div className="galaxy-title"><h1>Galaxy</h1>{!isCompact && !filterBar && <p>{countLabel(points.length)}</p>}</div>
           {isCompact ? (
             <>
-              {filterBar || <button type="button" className="galaxy-btn" aria-haspopup="dialog" onClick={() => setPhoneSheet('regions')}><Layers size={17} /> Regions</button>}
+              {filterBar || <button type="button" className="galaxy-btn" aria-haspopup="dialog" onClick={() => setPhoneSheet('categories')}><Layers size={17} /> Categories</button>}
               <button type="button" className="galaxy-btn galaxy-btn--round" aria-label="Back to the middle" onClick={resetView}><LocateFixed size={19} /></button>
               <button type="button" className="galaxy-btn galaxy-btn--round" aria-label="Galaxy options" aria-haspopup="dialog" onClick={() => setPhoneSheet('options')}><SlidersHorizontal size={19} /></button>
             </>
@@ -1681,7 +1526,7 @@ export function ConstellationView({
           <div className="galaxy-tooltip" style={{ '--x': `${tooltipPos.x}px`, '--y': `${tooltipPos.y}px` }}>
             <strong>{displayTrackTitle(hoveredSong.track) || 'Unknown song'}</strong>
             <span>{hoveredSong.artist || 'Unknown artist'}</span>
-            {hoveredCluster && <span><i style={{ background: clusterColor(hoveredCluster.clusterId) }} />{hoveredCluster.label || 'Mixed'}</span>}
+            {hoveredSong.category && <span><i style={{ background: hoveredSong.colour }} />{hoveredSong.category}</span>}
             {hoveredStatus && (
               <span>
                 {hoveredStatus.label}
@@ -1707,7 +1552,7 @@ export function ConstellationView({
                 </span>
                 <span className="track-row__name">
                   <strong>{selectedPoint ? displayTrackTitle(shownPoint.track) : nextTitle}</strong>
-                  <small>{selectedPoint ? shownPoint.artist : `${countLabel(topGlowingSongs.length)} to try next`}</small>
+                  <small>{selectedPoint ? shownPoint.artist : `${countLabel(topGlowingSongs.length)}${nextTitle === 'Try next' ? '' : ' to try next'}`}</small>
                 </span>
                 {!selectedPoint && <ChevronUp size={20} />}
               </button>
@@ -1720,12 +1565,11 @@ export function ConstellationView({
               </>
             )}
           </div>
-          <PhoneSheet open={phoneSheet === 'regions'} title="Regions" onClose={closeSheet}>
-            {regionList}
+          <PhoneSheet open={phoneSheet === 'categories'} title="Categories" onClose={closeSheet}>
+            {categoryList}
             {tagList && <h3 className="galaxy-sheet-title">Tags</h3>}
             {tagList}
-            <p className="galaxy-note">{subtitle}.</p>
-            {mapNotes}
+            {mapNote}
           </PhoneSheet>
           <PhoneSheet open={phoneSheet === 'options'} title="Galaxy options" onClose={closeSheet}>{optionsBody}</PhoneSheet>
           <PhoneSheet open={phoneSheet === 'song'} title={selectedPoint ? 'Song' : 'From here'} onClose={closeSheet}>{songDetails}{nextSongs}</PhoneSheet>
@@ -1735,9 +1579,9 @@ export function ConstellationView({
           {songDetails}
           {nextSongs}
           <section>
-            <h3>Regions</h3>
-            {regionList}
-            {mapNotes}
+            <h3>Categories</h3>
+            {categoryList}
+            {mapNote}
           </section>
           {tagList && <section><h3>Tags</h3>{tagList}</section>}
         </aside>

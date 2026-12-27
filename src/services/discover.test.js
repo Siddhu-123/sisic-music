@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchLibrary, readYouTubeLink, toSong } from './discover.js';
+import { matchLibrary, readYouTubeLink, requestFacts, toSong } from './discover.js';
 import { getSongKey } from '../songIdentity.js';
 import { discover, newReleases, readVideo, similarSongs, youtubePlaylist } from '../../functions/api/discover/_sources.js';
 import { handleDiscoverRequest } from '../../functions/api/discover/[[path]].js';
@@ -110,4 +110,12 @@ test('without a key YouTube lists say so instead of failing, and a stranger gets
   const env = { AUTH_DB: { prepare: () => ({ bind: () => ({ first: async () => null }) }) } };
   const response = await handleDiscoverRequest({ request: new Request('https://sisic.test/api/discover/chart'), env, fetchImpl: () => assert.fail('asked a source') });
   assert.equal(response.status, 401);
+});
+
+test('a download request carries what the catalogues know, and never waits long for it', async () => {
+  const details = { found: true, track: { released: '2014-05-02', seconds: 251 }, album: { title: 'Manam', released: '2014-05-01', genres: ['Films', 'Telugu'], cover: 'https://img/1.jpg' } };
+  assert.deepEqual(await requestFacts({}, Promise.resolve(details)), { album: 'Manam', genre: 'Films, Telugu', releaseDate: '2014-05-02', coverArtUrl: 'https://img/1.jpg', durationSeconds: 251 });
+  assert.deepEqual(await requestFacts({}, Promise.resolve({ found: false })), {});
+  assert.deepEqual(await requestFacts({}, Promise.reject(new Error('offline'))), {});
+  assert.deepEqual(await requestFacts({}, new Promise(() => {}), 5), {});
 });

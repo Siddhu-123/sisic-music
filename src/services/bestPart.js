@@ -2,7 +2,7 @@ import { createDrivePack, entryForSong } from './drivePack.js';
 
 // YouTube's most-replayed 30 s of each song, written by `mac-app/best_part_backfill.py`.
 export const BEST_PART_FILENAME = 'sisic-best-part.json';
-const bestPartPack = createDrivePack({ filename: BEST_PART_FILENAME, stateKey: 'bestPartPack' });
+const bestPartPack = createDrivePack({ filename: BEST_PART_FILENAME, stateKey: 'bestPartPack', part: 'bestPart' });
 
 /** Start of the best part in seconds, or null when unknown, when YouTube's copy is a different length, or past the end. */
 export function bestPartStart(entry, duration) {

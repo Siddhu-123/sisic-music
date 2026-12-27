@@ -351,7 +351,7 @@ select {
 .async-boundary__btn:first-child { background: var(--accent); color: var(--accent-ink); }
 
 .toast-container { position: fixed; left: 50%; bottom: calc(var(--dock-h, 96px) + 16px); z-index: 21000; display: grid; gap: var(--s2); width: max-content; max-width: min(460px, calc(100vw - 32px)); transform: translateX(-50%); pointer-events: none; }
-.toast { display: flex; align-items: center; gap: var(--s4); min-height: 44px; padding: var(--s2) var(--s4); border-radius: var(--r-md); background: var(--text); color: var(--bg); font-size: var(--fs-14); font-weight: 500; box-shadow: var(--lift); pointer-events: auto; animation: sheet-in .2s var(--ease); }
+.toast { display: flex; align-items: center; gap: var(--s4); min-height: 44px; padding: var(--s2) var(--s4); border-radius: var(--r-md); background: var(--text); color: var(--bg); font-size: var(--fs-14); font-weight: 500; box-shadow: var(--lift); animation: sheet-in .2s var(--ease); }
 /* Over the full-screen player on phones the bottom is all buttons. */
 @media (max-width: 960px) {
   body:has(.expanded-player) .toast-container { top: calc(env(safe-area-inset-top, 0px) + 64px); bottom: auto; }
@@ -359,7 +359,7 @@ select {
 /* A dialog's buttons sit at its foot; the message must not cover them. */
 body:has(.modal-backdrop:not(.modal-backdrop--side), .modal-overlay) .toast-container { top: calc(env(safe-area-inset-top, 0px) + 16px); bottom: auto; }
 .toast__message { overflow-wrap: anywhere; }
-.toast__action { min-height: 32px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.toast__action { pointer-events: auto; min-height: 32px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }

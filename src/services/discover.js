@@ -1,4 +1,5 @@
 import { getSongKey, normalizeText } from '../songIdentity.js';
+import { displayTrackTitle } from './titleClean.js';
 
 export const CHART_COUNTRIES = [['in', 'India'], ['au', 'Australia'], ['us', 'USA'], ['gb', 'UK']];
 
@@ -22,6 +23,20 @@ export function fetchDiscover(what, params = {}) {
   const url = `/api/discover/${what}?${new URLSearchParams(params)}`;
   if (!asked.has(url)) asked.set(url, load(url).catch(error => { asked.delete(url); throw error; }));
   return asked.get(url);
+}
+
+/** Everything the public catalogues know about one song and its album. */
+export const fetchDetails = song => fetchDiscover('details', {
+  title: displayTrackTitle(song.track || ''), artist: song.artist || '', album: song.album || '',
+  about: [song.sourceTitle, song.sourceUploader, song.filename].filter(Boolean).join(' ').slice(0, 300), seconds: Math.round(Number(song.sourceDuration || song.durationSeconds) || 0),
+});
+
+const FACTS_WAIT = 4000;
+
+/** The details a download request carries, so the Mac only has to fetch the sound; {} when nothing is known in time. */
+export async function requestFacts(song, details = fetchDetails(song), wait = FACTS_WAIT) {
+  const { found, track, album } = await Promise.race([details.catch(() => ({})), new Promise(resolve => { setTimeout(resolve, wait, {}); })]);
+  return found ? { album: album.title, genre: album.genres.join(', '), releaseDate: track.released || album.released, coverArtUrl: album.cover, durationSeconds: track.seconds } : {};
 }
 
 async function load(url) {

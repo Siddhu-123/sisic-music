@@ -10,18 +10,10 @@ import {
   percentileRankFromSorted,
 } from './matchCalibration.js';
 
-export const GALAXY_MAX_CLUSTERS = 8;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const FRAME_SHELL = 1.2;
 
 const validatedGemmaVectorCache = new WeakMap();
 const validatedInlineVectorCache = new WeakMap();
-const sourceSongByPointCache = new WeakMap();
-
-export function getSourceSong(point) {
-  return (point && sourceSongByPointCache.get(point)) || point;
-}
-
 function validateAndNormalizeUnit(vector, expectedDimensions) {
   if (!vector || (!Array.isArray(vector) && !ArrayBuffer.isView(vector))) return null;
   const length = vector.length;
@@ -92,8 +84,12 @@ export function resolveSongAudioVector(song, gemmaVectors) {
   return null;
 }
 
-function chooseGalaxySpaceInternal(songs = [], {
-  preference = 'auto',
+/**
+ * Picks ONE vector space for the whole map. Learned-audio embeddings are
+ * used when enough songs share the same model and size; otherwise every
+ * song uses the metadata embedding. Mixing spaces would make distances meaningless.
+ */
+export function chooseGalaxySpace(songs = [], {
   minAudioSongs = 12,
   minAudioShare = 0.25,
   gemmaVectors = null,
@@ -112,12 +108,10 @@ function chooseGalaxySpaceInternal(songs = [], {
         dimensions,
         ...(packRevision ? { packRevision } : {}),
         items: [],
-        indices: [],
       };
       groups.set(id, group);
     }
     group.items.push({ song, vector: resolved.vector });
-    group.indices.push(i);
   }
   let best = null;
   for (const group of groups.values()) {
@@ -133,282 +127,24 @@ function chooseGalaxySpaceInternal(songs = [], {
     ...(best.packRevision ? { packRevision: best.packRevision } : {}),
   } : null;
 
-  if (audioAvailable && preference !== 'metadata') {
+  if (audioAvailable) {
     return {
       mode: 'audio',
       audio,
       items: best.items,
-      indices: Int32Array.from(best.indices),
       excluded: songs.length - best.items.length,
     };
   }
   const items = new Array(songs.length);
-  const indices = new Int32Array(songs.length);
   for (let i = 0; i < songs.length; i++) {
     items[i] = { song: songs[i], vector: getSongEmbedding(songs[i]) };
-    indices[i] = i;
   }
   return {
     mode: 'metadata',
     audio,
     items,
-    indices,
     excluded: 0,
   };
-}
-
-/**
- * Picks ONE vector space for the whole map. Learned-audio embeddings are
- * used when enough songs share the same model and size; otherwise every
- * song uses the metadata embedding. Mixing spaces would make distances meaningless.
- */
-export function chooseGalaxySpace(songs = [], options = {}) {
-  const { mode, audio, items, excluded } = chooseGalaxySpaceInternal(songs, options);
-  return { mode, audio, items, excluded };
-}
-
-// Small deterministic PRNG so the same library always draws the same map.
-function mulberry32(seed) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6D2B79F5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function squaredDistance(a, b, dims) {
-  let sum = 0;
-  for (let i = 0; i < dims; i++) {
-    const delta = a[i] - b[i];
-    sum += delta * delta;
-  }
-  return sum;
-}
-
-function clusterVectorsTyped(vectors = [], {
-  k: requestedK,
-  maxClusters = GALAXY_MAX_CLUSTERS,
-  iterations = 24,
-  seed = 7,
-} = {}) {
-  const n = vectors.length;
-  if (!n) return { assignments: new Int32Array(0), k: 0 };
-  const dims = vectors[0].length;
-  const k = Math.max(1, Math.min(n, maxClusters, requestedK || Math.round(Math.sqrt(n / 2)) || 1));
-  const random = mulberry32(seed + n);
-  const centroids = [Float32Array.from(vectors[Math.floor(random() * n)])];
-  const nearest = new Float64Array(n);
-  const firstCentroid = centroids[0];
-  for (let i = 0; i < n; i++) {
-    nearest[i] = squaredDistance(vectors[i], firstCentroid, dims);
-  }
-  while (centroids.length < k) {
-    let total = 0;
-    for (let i = 0; i < n; i++) total += nearest[i];
-    let target = random() * total;
-    let index = 0;
-    while (index < n - 1 && target > nearest[index]) {
-      target -= nearest[index];
-      index++;
-    }
-    if (!total) index = centroids.length % n;
-    const latest = Float32Array.from(vectors[index]);
-    centroids.push(latest);
-    for (let i = 0; i < n; i++) {
-      const dist = squaredDistance(vectors[i], latest, dims);
-      if (dist < nearest[i]) nearest[i] = dist;
-    }
-  }
-
-  const assignments = new Int32Array(n);
-  assignments.fill(-1);
-  const sums = new Array(k);
-  for (let c = 0; c < k; c++) sums[c] = new Float32Array(dims);
-  const counts = new Int32Array(k);
-
-  for (let iteration = 0; iteration < iterations; iteration++) {
-    let changed = false;
-    for (let i = 0; i < n; i++) {
-      const vector = vectors[i];
-      let best = 0;
-      let bestDistance = Infinity;
-      for (let c = 0; c < k; c++) {
-        const distance = squaredDistance(vector, centroids[c], dims);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          best = c;
-        }
-      }
-      if (assignments[i] !== best) {
-        assignments[i] = best;
-        changed = true;
-      }
-    }
-    if (!changed) break;
-    counts.fill(0);
-    for (let c = 0; c < k; c++) sums[c].fill(0);
-    for (let i = 0; i < n; i++) {
-      const c = assignments[i];
-      counts[c]++;
-      const sum = sums[c];
-      const vector = vectors[i];
-      for (let d = 0; d < dims; d++) sum[d] += vector[d];
-    }
-    for (let c = 0; c < k; c++) {
-      const count = counts[c];
-      if (!count) continue;
-      const sum = sums[c];
-      const centroid = centroids[c];
-      for (let d = 0; d < dims; d++) centroid[d] = sum[d] / count;
-    }
-  }
-
-  // Renumber clusters largest-first so colours and legend order are stable.
-  const sizes = new Map();
-  for (let i = 0; i < n; i++) {
-    const c = assignments[i];
-    sizes.set(c, (sizes.get(c) || 0) + 1);
-  }
-  const order = [...sizes.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([c]) => c);
-  const remap = new Int32Array(k);
-  for (let index = 0; index < order.length; index++) {
-    remap[order[index]] = index;
-  }
-  const remapped = new Int32Array(n);
-  for (let i = 0; i < n; i++) {
-    remapped[i] = remap[assignments[i]];
-  }
-  return { assignments: remapped, k: order.length };
-}
-
-/** k-means with k-means++ seeding (seeded, so stable) that stops once assignments settle. */
-export function clusterVectors(vectors = [], options = {}) {
-  const { assignments, k } = clusterVectorsTyped(vectors, options);
-  return { assignments: Array.from(assignments), k };
-}
-
-function principalAxis(centered, dims, seed, previous) {
-  const n = centered.length;
-  const axis = new Float32Array(dims);
-  const next = new Float32Array(dims);
-  for (let d = 0; d < dims; d++) axis[d] = Math.sin((d + 1) * seed) + 0.01;
-  for (let iteration = 0; iteration < 16; iteration++) {
-    for (let p = 0; p < previous.length; p++) {
-      const prior = previous[p];
-      let projection = 0;
-      for (let d = 0; d < dims; d++) projection += axis[d] * prior[d];
-      for (let d = 0; d < dims; d++) axis[d] -= projection * prior[d];
-    }
-    next.fill(0);
-    for (let i = 0; i < n; i++) {
-      const row = centered[i];
-      let dot = 0;
-      for (let d = 0; d < dims; d++) dot += row[d] * axis[d];
-      for (let d = 0; d < dims; d++) next[d] += dot * row[d];
-    }
-    let norm = 0;
-    for (let d = 0; d < dims; d++) norm += next[d] * next[d];
-    norm = Math.sqrt(norm) || 1;
-    for (let d = 0; d < dims; d++) axis[d] = next[d] / norm;
-  }
-  return axis;
-}
-
-/** PCA to three axes for any vector size (64D metadata or 200D audio). */
-export function projectTo3D(vectors = []) {
-  const n = vectors.length;
-  if (!n) return [];
-  const dims = vectors[0].length;
-  const mean = new Float32Array(dims);
-  for (let i = 0; i < n; i++) {
-    const vector = vectors[i];
-    for (let d = 0; d < dims; d++) mean[d] += vector[d] / n;
-  }
-  const centered = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const vector = vectors[i];
-    const row = new Float32Array(dims);
-    for (let d = 0; d < dims; d++) row[d] = vector[d] - mean[d];
-    centered[i] = row;
-  }
-  const axes = [];
-  for (let axis = 1; axis <= 3; axis++) axes.push(principalAxis(centered, dims, axis, axes));
-  const ax0 = axes[0];
-  const ax1 = axes[1];
-  const ax2 = axes[2];
-  const projected = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const row = centered[i];
-    let s0 = 0;
-    let s1 = 0;
-    let s2 = 0;
-    for (let d = 0; d < dims; d++) {
-      const v = row[d];
-      s0 += v * ax0[d];
-      s1 += v * ax1[d];
-      s2 += v * ax2[d];
-    }
-    projected[i] = [s0, s1, s2];
-  }
-  return projected;
-}
-
-function frameCoordinatesFlat(coords = []) {
-  const n = coords.length;
-  if (!n) return new Float64Array(0);
-  const centres = new Float64Array(3);
-  const spreads = new Float64Array(3);
-  const values = new Float64Array(n);
-  const loIdx = Math.floor((n - 1) * 0.05);
-  const hiIdx = Math.ceil((n - 1) * 0.95);
-  for (let axis = 0; axis < 3; axis++) {
-    for (let i = 0; i < n; i++) values[i] = coords[i][axis];
-    values.sort();
-    const low = values[loIdx];
-    const high = values[hiIdx];
-    centres[axis] = (low + high) / 2;
-    spreads[axis] = (high - low) / 2 || 1;
-  }
-  const out = new Float64Array(n * 3);
-  const c0 = centres[0];
-  const c1 = centres[1];
-  const c2 = centres[2];
-  const s0 = spreads[0];
-  const s1 = spreads[1];
-  const s2 = spreads[2];
-  for (let i = 0; i < n; i++) {
-    const p = coords[i];
-    const x = (p[0] - c0) / s0;
-    const y = (p[1] - c1) / s1;
-    const z = (p[2] - c2) / s2;
-    const length = Math.hypot(x, y, z);
-    const scale = (length > FRAME_SHELL ? FRAME_SHELL / length : 1) / FRAME_SHELL;
-    const base = i * 3;
-    out[base] = x * scale;
-    out[base + 1] = y * scale;
-    out[base + 2] = z * scale;
-  }
-  return out;
-}
-
-/**
- * Centres the 5th-95th percentile box of each axis, pulls far outliers onto
- * a shell, and returns points inside the unit sphere, so the whole cloud
- * stays on screen at any rotation and a few outliers can't squash the rest.
- */
-export function frameCoordinates(coords = []) {
-  const n = coords.length;
-  if (!n) return [];
-  const flat = frameCoordinatesFlat(coords);
-  const out = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const base = i * 3;
-    out[i] = [flat[base], flat[base + 1], flat[base + 2]];
-  }
-  return out;
 }
 
 export function energyLabel(energy) {
@@ -421,96 +157,6 @@ export function energyLabel(energy) {
 /** Names groups of songs after what they measurably share; "Mixed" where nothing stands out. */
 export function labelClusters(songGroups) {
   return describeRegions(songGroups).map(({ label }) => label || 'Mixed');
-}
-
-/**
- * Pure worker-ready galaxy compute: produces transferable typed arrays and
- * compact cluster labels without cloning full song records into points.
- */
-export function computeGalaxyWorkerRaw(songs = [], options = {}) {
-  const space = chooseGalaxySpaceInternal(songs, options);
-  const count = space.items.length;
-  const vectors = new Array(count);
-  for (let i = 0; i < count; i++) vectors[i] = space.items[i].vector;
-  const { assignments } = clusterVectorsTyped(vectors, options);
-  const coords = frameCoordinatesFlat(projectTo3D(vectors));
-
-  const byCluster = new Map();
-  for (let i = 0; i < count; i++) {
-    const clusterId = assignments[i];
-    let bucket = byCluster.get(clusterId);
-    if (!bucket) {
-      bucket = [];
-      byCluster.set(clusterId, bucket);
-    }
-    bucket.push(space.items[i].song);
-  }
-  const clusterEntries = [...byCluster.entries()].sort((a, b) => a[0] - b[0]);
-  const regions = describeRegions(clusterEntries.map(([, groupSongs]) => groupSongs));
-  const clustersMeta = clusterEntries.map(([clusterId], index) => ({ clusterId, ...regions[index] }));
-
-  return {
-    mode: space.mode,
-    audio: space.audio,
-    excluded: space.excluded,
-    indices: space.indices,
-    assignments,
-    coords,
-    clustersMeta,
-  };
-}
-
-/** Reconstructs the public buildGalaxy shape on the main thread from transferred arrays. */
-export function hydrateGalaxyFromWorker(songs = [], raw = {}) {
-  const {
-    mode = 'metadata',
-    audio = null,
-    excluded = 0,
-    indices = [],
-    assignments = [],
-    coords = [],
-    clustersMeta = [],
-  } = raw;
-  const count = indices.length;
-  const points = new Array(count);
-  const byCluster = new Map();
-
-  for (let i = 0; i < count; i++) {
-    const song = songs[indices[i]];
-    const clusterId = assignments[i];
-    const base = i * 3;
-    const point = {
-      ...song,
-      songKey: song.songKey || getSongKey(song),
-      clusterId,
-      x: coords[base],
-      y: coords[base + 1],
-      z: coords[base + 2],
-    };
-    sourceSongByPointCache.set(point, song);
-    points[i] = point;
-    let bucket = byCluster.get(clusterId);
-    if (!bucket) {
-      bucket = [];
-      byCluster.set(clusterId, bucket);
-    }
-    bucket.push(point);
-  }
-
-  const clusters = clustersMeta.map(({ clusterId, label, facts }) => ({
-    clusterId,
-    songs: byCluster.get(clusterId) || [],
-    label,
-    facts,
-  }));
-
-  return { mode, audio, excluded, points, clusters };
-}
-
-/** Everything the galaxy view needs: one consistent space, clusters, framed 3D points and labels. */
-export function buildGalaxy(songs = [], options = {}) {
-  const raw = computeGalaxyWorkerRaw(songs, options);
-  return hydrateGalaxyFromWorker(songs, raw);
 }
 
 export function cosine(a, b) {
@@ -555,7 +201,7 @@ function percentileRange(values, loP = 0.08, hiP = 0.94) {
 
 /**
  * Computes per-song taste focus, recent-vs-baseline interest shift, status labels,
- * and constellation neighbor links without mutating or re-clustering 3D geometry.
+ * and constellation neighbor links.
  */
 export function computeGalaxyTasteOverlay(points = [], {
   mode = 'metadata',
@@ -570,7 +216,7 @@ export function computeGalaxyTasteOverlay(points = [], {
     return {
       metricsByKey: new Map(),
       edges: [],
-      clusterSummary: new Map(),
+      categorySummary: new Map(),
       hasSignal: false,
       anchorIndex: -1,
       anchorSongKey: null,
@@ -719,7 +365,7 @@ export function computeGalaxyTasteOverlay(points = [], {
   }
   const rawFocusSpan = Math.max(1, maxRawFocus - minRawFocus + 1);
   const metricsByKey = new Map();
-  const clusterSummary = new Map();
+  const categorySummary = new Map();
   const focusEntries = [];
 
   for (let i = 0; i < points.length; i++) {
@@ -765,17 +411,12 @@ export function computeGalaxyTasteOverlay(points = [], {
     metricsByKey.set(point.songKey, entry);
     if (focusRankScore !== null) focusEntries.push({ entry, score: focusRankScore });
 
-    let summary = clusterSummary.get(point.clusterId);
-    if (!summary) {
-      summary = { sumFocus: 0, count: 0, risingCount: 0, coreCount: 0 };
-      clusterSummary.set(point.clusterId, summary);
-    }
     if (focus !== null) {
+      let summary = categorySummary.get(point.category);
+      if (!summary) categorySummary.set(point.category, summary = { sumFocus: 0, count: 0 });
       summary.sumFocus += focus;
       summary.count += 1;
-      if (focus >= 0.6) summary.coreCount += 1;
     }
-    if (status === 'rising') summary.risingCount += 1;
   }
 
   if (hasSignal && focusEntries.length > 0) {
@@ -869,250 +510,11 @@ export function computeGalaxyTasteOverlay(points = [], {
   return {
     metricsByKey,
     edges,
-    clusterSummary,
+    categorySummary,
     hasSignal,
     anchorIndex,
     anchorSongKey,
     anchorTrack,
     similarityPoolSize,
-  };
-}
-
-/**
- * Packs a gemmaVectors Map into a single contiguous Float32Array so the worker
- * receives one transferable buffer per vector-map revision instead of cloning
- * thousands of arrays repeatedly.
- */
-export function packVectorsForWorker(gemmaVectors) {
-  if (!gemmaVectors?.size) {
-    return {
-      keys: [],
-      models: [],
-      packRevisions: [],
-      dims: new Uint16Array(0),
-      buffer: new Float32Array(0),
-      transfer: [],
-    };
-  }
-  const entries = [];
-  let totalFloats = 0;
-  for (const [key, entry] of gemmaVectors.entries()) {
-    const vec = entry?.vector;
-    if (!vec || !vec.length) continue;
-    const d = entry.dimensions || vec.length;
-    if (d !== vec.length) continue;
-    entries.push([key, entry, vec, d]);
-    totalFloats += d;
-  }
-  const count = entries.length;
-  const keys = new Array(count);
-  const models = new Array(count);
-  const packRevisions = new Array(count);
-  const dims = new Uint16Array(count);
-  const buffer = new Float32Array(totalFloats);
-  let offset = 0;
-  for (let i = 0; i < count; i++) {
-    const [key, entry, vec, d] = entries[i];
-    keys[i] = key;
-    models[i] = entry.embeddingModel || 'embeddinggemma-2';
-    packRevisions[i] = entry.packRevision || '';
-    dims[i] = d;
-    buffer.set(vec, offset);
-    offset += d;
-  }
-  return {
-    keys,
-    models,
-    packRevisions,
-    dims,
-    buffer,
-    transfer: [dims.buffer, buffer.buffer],
-  };
-}
-
-/**
- * Packs lightweight song descriptors (with precomputed genres/moods and optional
- * inline vectors in a single transferable Float32Array) for worker execution.
- */
-export function packSongsForWorker(songs = [], { includeInlineVectors = false } = {}) {
-  const descriptors = new Array(songs.length);
-  let totalInlineFloats = 0;
-  const inlineDims = includeInlineVectors ? new Uint16Array(songs.length) : null;
-  const inlineRaw = includeInlineVectors ? new Array(songs.length) : null;
-
-  for (let i = 0; i < songs.length; i++) {
-    const song = songs[i];
-    const desc = {
-      songKey: song.songKey || getSongKey(song),
-      track: song.track,
-      artist: song.artist,
-      album: song.album,
-      genre: song.genre,
-      year: song.year,
-      releaseDate: song.releaseDate,
-      energy: song.energy,
-      styles: song.styles,
-      feel: song.feel,
-      language: song.language,
-    };
-    if (song.vectorType !== undefined) desc.vectorType = song.vectorType;
-    if (song.embeddingType !== undefined) desc.embeddingType = song.embeddingType;
-    if (song.model !== undefined) desc.model = song.model;
-    if (song.embeddingModel !== undefined) desc.embeddingModel = song.embeddingModel;
-    if (song.dimensions !== undefined) desc.dimensions = song.dimensions;
-    if (song.embeddingDimensions !== undefined) desc.embeddingDimensions = song.embeddingDimensions;
-    if (song.provider !== undefined) desc.provider = song.provider;
-    if (song.embeddingProvider !== undefined) desc.embeddingProvider = song.embeddingProvider;
-    if (song.modelVersion !== undefined) desc.modelVersion = song.modelVersion;
-
-    if (includeInlineVectors) {
-      const vec = Array.isArray(song.vector) || ArrayBuffer.isView(song.vector)
-        ? song.vector
-        : (Array.isArray(song.embedding) || ArrayBuffer.isView(song.embedding) ? song.embedding : null);
-      if (vec?.length) {
-        inlineDims[i] = vec.length;
-        inlineRaw[i] = vec;
-        totalInlineFloats += vec.length;
-      }
-    }
-    descriptors[i] = desc;
-  }
-
-  let inlineBuffer = null;
-  const transfer = [];
-  if (includeInlineVectors && totalInlineFloats > 0) {
-    inlineBuffer = new Float32Array(totalInlineFloats);
-    let offset = 0;
-    for (let i = 0; i < songs.length; i++) {
-      const vec = inlineRaw[i];
-      if (!vec) continue;
-      inlineBuffer.set(vec, offset);
-      offset += vec.length;
-    }
-    transfer.push(inlineDims.buffer, inlineBuffer.buffer);
-  }
-
-  return {
-    songs: descriptors,
-    inlineDims: inlineBuffer ? inlineDims : null,
-    inlineBuffer,
-    transfer,
-  };
-}
-
-/**
- * Creates a pure stateful message handler for galaxy.worker.js. Keeping this pure
- * allows unit tests to verify worker caching, sync reuse, and output parity directly.
- */
-export function createGalaxyWorkerHandler() {
-  let cachedVectorsId = 0;
-  let cachedVectorsMap = null;
-  let cachedSongsId = -1;
-  let cachedSongs = null;
-
-  return function handleGalaxyWorkerMessage(message = {}) {
-    const { type, requestId } = message;
-
-    if (type === 'sync-vectors') {
-      const { vectorsId = 0, keys = [], models = [], packRevisions = [], dims = [], buffer } = message;
-      const map = new Map();
-      let offset = 0;
-      for (let i = 0; i < keys.length; i++) {
-        const d = dims[i];
-        const vec = buffer.subarray(offset, offset + d);
-        offset += d;
-        const entry = {
-          songKey: keys[i],
-          embeddingModel: models[i],
-          dimensions: d,
-          vector: vec,
-        };
-        if (packRevisions[i]) entry.packRevision = packRevisions[i];
-        map.set(keys[i], entry);
-      }
-      cachedVectorsId = vectorsId;
-      cachedVectorsMap = map;
-      return { reply: { type: 'synced-vectors', requestId, vectorsId }, transfer: [] };
-    }
-
-    if (type === 'sync-songs') {
-      const { songsId, songs = [], inlineDims = null, inlineBuffer = null } = message;
-      if (inlineBuffer && inlineDims) {
-        let offset = 0;
-        for (let i = 0; i < songs.length; i++) {
-          const d = inlineDims[i];
-          if (d > 0) {
-            songs[i].vector = inlineBuffer.subarray(offset, offset + d);
-            offset += d;
-          }
-        }
-      }
-      cachedSongsId = songsId;
-      cachedSongs = songs;
-      return { reply: { type: 'synced-songs', requestId, songsId }, transfer: [] };
-    }
-
-    if (type === 'build-galaxy') {
-      const {
-        songsId,
-        vectorsId = 0,
-        subsetIndices = null,
-        preference = 'auto',
-        maxClusters = GALAXY_MAX_CLUSTERS,
-        iterations = 24,
-        seed = 7,
-        minAudioSongs = 12,
-        minAudioShare = 0.25,
-      } = message;
-
-      if (songsId !== cachedSongsId || !cachedSongs || (vectorsId > 0 && vectorsId !== cachedVectorsId)) {
-        return {
-          reply: {
-            type: 'error',
-            requestId,
-            code: 'SYNC_REQUIRED',
-            error: 'Galaxy worker dataset sync required.',
-          },
-          transfer: [],
-        };
-      }
-
-      const vectorsMap = vectorsId > 0 ? cachedVectorsMap : null;
-      let targetSongs = cachedSongs;
-      if (subsetIndices) {
-        targetSongs = new Array(subsetIndices.length);
-        for (let i = 0; i < subsetIndices.length; i++) {
-          targetSongs[i] = cachedSongs[subsetIndices[i]];
-        }
-      }
-
-      const raw = computeGalaxyWorkerRaw(targetSongs, {
-        preference,
-        gemmaVectors: vectorsMap,
-        maxClusters,
-        iterations,
-        seed,
-        minAudioSongs,
-        minAudioShare,
-      });
-
-      return {
-        reply: {
-          type: 'galaxy-result',
-          requestId,
-          ...raw,
-        },
-        transfer: [
-          raw.indices.buffer,
-          raw.assignments.buffer,
-          raw.coords.buffer,
-        ],
-      };
-    }
-
-    return {
-      reply: { type: 'error', requestId, error: `Unknown galaxy worker message: ${type}` },
-      transfer: [],
-    };
   };
 }
