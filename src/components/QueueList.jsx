@@ -7,6 +7,7 @@ import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 import { pickedByLabel } from '../services/memoryView.js';
 import { isAppPick } from '../services/listeningMemory.js';
 import { queueEdits } from '../services/queueEdits.js';
+import { useSongMenu } from '../hooks/useSongMenu.js';
 
 const STEP = 50;
 
@@ -39,6 +40,7 @@ export function QueueStatus({ song, jobBySongKey, onRetry }) {
  */
 export function QueueList({ player, jobBySongKey, onRetry, addToast, onPlayItem, editing = true, lead = false, leaving = null }) {
   const { queue, queueIndex, currentSong, reorderQueue } = player;
+  const songMenu = useSongMenu();
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(STEP);
   const [dragTarget, setDragTarget] = useState(null);
@@ -108,7 +110,7 @@ export function QueueList({ player, jobBySongKey, onRetry, addToast, onPlayItem,
         {found.slice(0, limit).map(({ song, position }) => {
           const key = String(queueItemKey(song)), title = displayTrackTitle(song.track);
           return (
-            <div key={key} data-song-key={key} className={`queue-item${dragTarget === key ? ' queue-item--drop-target' : ''}${leaving === position ? ' is-leaving' : ''}`}>
+            <div key={key} data-song-key={key} {...songMenu.hold(song, () => onPlayItem(position))} className={`queue-item${dragTarget === key ? ' queue-item--drop-target' : ''}${leaving === position ? ' is-leaving' : ''}`}>
               {editing && <button type="button" className="icon-btn queue-drag-handle" aria-label={`Drag to reorder ${title}, or use the up and down keys`} title="Drag to reorder"
                 onPointerDown={event => {
                   if (event.button !== 0) return;

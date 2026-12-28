@@ -286,7 +286,9 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .navigation-confirm__actions { justify-content: flex-end; }
 .navigation-actions-backdrop { z-index: 11000; }
 .navigation-actions { width: min(360px, 100%); padding: var(--s3); gap: 2px; }
-.navigation-actions .panel-action-btn { justify-content: flex-start; min-height: 48px; background: transparent; }
+.navigation-actions .panel-action-btn { flex: none; justify-content: flex-start; gap: var(--s3); min-height: 48px; background: transparent; box-shadow: none; }
+.song-menu__head { display: flex; flex: none; align-items: center; gap: var(--s3); padding: var(--s1) 0 var(--s2) var(--s2); }
+.song-menu__art { flex: none; width: 48px; height: 48px; border-radius: var(--r-xs); object-fit: cover; }
 
 .phone-sheet-backdrop { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: flex-end; background: var(--scrim); animation: fade-in .16s ease-out; }
 .phone-sheet { width: 100%; max-height: 86dvh; display: flex; flex-direction: column; border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--surface); padding-bottom: env(safe-area-inset-bottom, 0px); animation: sheet-in .22s var(--ease); }
@@ -294,6 +296,11 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .phone-sheet__header h2 { font-size: var(--fs-20); font-weight: 800; }
 .phone-sheet__close { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; color: var(--muted); }
 .phone-sheet__body { padding: 0 var(--s5) var(--s5); overflow-y: auto; overscroll-behavior: contain; }
+
+@media (max-width: 768px) {
+  .navigation-actions-backdrop { align-items: flex-end; padding: 0; }
+  .navigation-actions { width: 100%; max-height: 88dvh; padding-bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); border-radius: var(--r-lg) var(--r-lg) 0 0; }
+}
 
 @media (max-width: 768px) {
   /* Phone type steps: 12, 14, 16, 18, 20, 24, 28. */

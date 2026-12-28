@@ -3,6 +3,7 @@ import { X, Shuffle, Repeat } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { QueueList, QueueStatus } from './QueueList.jsx';
 import { queueEdits } from '../services/queueEdits.js';
+import { useSongMenu } from '../hooks/useSongMenu.js';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 
 const SHUFFLE_LABELS = { off: 'Off', shuffle: 'Shuffle', smart: 'Smart' };
@@ -13,6 +14,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
   const panelRef = useDialogFocus(true, onClose);
   const { currentSong, queue, queueIndex, shuffleMode, toggleShuffle, repeatMode, toggleRepeat, playQueueItem } = player;
   const edits = queueEdits(player, addToast);
+  const songMenu = useSongMenu();
   const waiting = Math.max(0, queue.length - (currentSong ? queueIndex + 1 : queueIndex));
 
   return (
@@ -37,7 +39,7 @@ export function QueuePanel({ player, jobBySongKey, onClose, onRetry, addToast })
       {currentSong && (
         <div className="queue-section">
           <div className="queue-section__label">Playing</div>
-          <div className="queue-item queue-item--active">
+          <div className="queue-item queue-item--active" {...songMenu.hold(currentSong, null)}>
             <button type="button" className="queue-item__play" onClick={() => playQueueItem(queueIndex)} title="Pause or resume">
               <span className={`queue-item__bars ${player.isPlaying ? '' : 'queue-item__bars--paused'}`}><span /><span /><span /></span>
               <AsyncArtworkImage song={currentSong} size={96} sizes="44px" alt="" className="queue-item__art" />

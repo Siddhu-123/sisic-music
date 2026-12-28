@@ -6,9 +6,11 @@ import { getSongKey } from '../songIdentity.js';
 import { loadPreferredSongVectors, gemmaNeighbors } from '../services/gemmaVectors.js';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { useSongMenu } from '../hooks/useSongMenu.js';
 
 export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs = [], onPlaySong, onAddToQueue, onRecommendationShown }) {
   const dialogRef = useDialogFocus(Boolean(isOpen && targetSong), onClose);
+  const songMenu = useSongMenu();
   const seedKey = targetSong ? (targetSong.songKey || getSongKey(targetSong)) : '';
   // Lookup result is tagged with its seed so a quick A -> B switch never shows or logs A's list for B.
   const [gemmaLookup, setGemmaLookup] = useState({ seedKey: '', recommendations: null });
@@ -84,7 +86,7 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
                 ? '—'
                 : `${Math.round(Math.max(0, Math.min(1, score)) * 100)}%`;
               return (
-                <div key={song.songKey} className="recommendation-card">
+                <div key={song.songKey} className="recommendation-card" {...songMenu.hold(song, () => { onPlaySong(song); onClose(); })}>
                   <AsyncArtworkImage song={song} size={96} sizes="48px" alt="" className="recommendation-card__art" />
                   <div className="recommendation-info">
                     <div className="recommendation-track">{displayTrackTitle(song.track)}</div>

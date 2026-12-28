@@ -223,7 +223,8 @@
   .page-head__tools .search-box { flex: 1; width: auto; }
   .main-view .search-box input[type="search"], .taste-card, .flow-row button, .segmented { background: var(--surface); }
   .tabs { justify-content: space-between; gap: min(var(--s3), 2vw); margin-bottom: var(--s4); }
-  .tabs__tab { font-size: min(var(--fs-14), 3.7vw); }
+  .tabs__tab { font-size: min(var(--fs-14), 3.5vw); }
+  .tabs__tab small { display: none; }
   .segmented button { min-height: 44px; }
   .text-btn { min-height: 44px; }
   .songs-grid, .shelf-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

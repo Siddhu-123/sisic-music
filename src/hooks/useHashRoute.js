@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 
-const screens = { home: 'home', explore: 'explore', library: 'library', ready: 'library', duplicates: 'duplicates', downloads: 'downloads', galaxy: 'constellation' };
+const screens = { home: 'home', explore: 'explore', library: 'library', ready: 'library', duplicates: 'duplicates', deleted: 'deleted', downloads: 'downloads', galaxy: 'constellation' };
 const panels = new Set(['taste', 'eq', 'storage', 'queue', 'info', 'expanded', 'review', 'playlist', 'delete-playlist', 'similar', 'confirm', 'actions', 'ask', 'lyrics', 'drawer', 'sleeve']);
 // What opens inside a panel closes with it.
 const inside = { expanded: ['lyrics', 'drawer', 'sleeve'] };
@@ -36,7 +36,7 @@ export function parseHashRoute(hash = '') {
   else if (kind === 'album' && segments.length === 3 && first && second) { view = 'library'; filter = { type: kind, artist: first, name: second }; }
   else if (!view || segments.length !== 1) view = 'home';
   const panelStack = params.getAll('panel').filter(panel => panels.has(panel));
-  return { path: view === 'home' && kind !== 'home' ? '/home' : path, view, kind, playlistKey, filter, libraryTab, params, panels: panelStack, panel: panelStack.at(-1) || null };
+  return { path: view === 'home' && kind !== 'home' ? '/home' : path, view, kind, playlistKey, filter, libraryTab, params, panels: panelStack, panel: panelStack.filter(panel => panel !== 'actions').at(-1) || null }; // the song menu stands over a panel, which stays
 }
 
 export function buildRouteHash(path, params = new URLSearchParams()) {
@@ -96,7 +96,7 @@ export function createHashNavigation(browser) {
     if (waiting) { waiting.push(() => openPanel(panel, values)); return; }
     const current = parseHashRoute(browser.location.hash);
     const params = new URLSearchParams(current.params);
-    if (current.panel !== panel) params.append('panel', panel);
+    if (current.panels.at(-1) !== panel) params.append('panel', panel);
     for (const [key, value] of Object.entries(values)) params.set(key, value);
     navigate(current.path, { params });
   };

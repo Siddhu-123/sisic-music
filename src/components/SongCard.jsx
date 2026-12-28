@@ -1,5 +1,5 @@
 import { displayTrackTitle } from '../services/titleClean.js';
-import { songActions, songLinkProps } from './songActions.js';
+import { allSongActions, songLinkProps } from './songActions.js';
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownToLine, Disc3, FolderOpen, ListMinus, LoaderCircle, UserRound } from 'lucide-react';
@@ -118,8 +118,12 @@ const ACTION_GLYPHS = {
   like: likeGlyph,
   similar: similarIcon,
   info: infoGlyph,
+  download: downloadIcon,
+  duplicate: duplicateGlyph,
+  review: reviewIcon,
+  delete: deleteIcon,
 };
-const ACTION_ICONS = { artist: UserRound, album: Disc3 };
+const ACTION_ICONS = { artist: UserRound, album: Disc3, 'playlist-remove': ListMinus, offline: ArrowDownToLine, restore: FolderOpen };
 
 let reducedMotionQuery = null;
 let reducedMotionMatches = false;
@@ -240,22 +244,10 @@ function SongCardMenu({
     items[nextIndex].focus();
   };
 
-  const actionItems = [
-    ...songActions(song, { onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum }, isLiked).filter(item => !(item.disabled && ['artist', 'album'].includes(item.slot))).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot], Icon: ACTION_ICONS[item.slot] })),
-    onRemoveFromPlaylist && {
-      label: activePlaylistName ? `Remove from ${activePlaylistName}` : 'Remove from playlist',
-      Icon: ListMinus,
-      action: onRemoveFromPlaylist,
-      danger: true,
-      slot: 'playlist-remove',
-    },
-    onPrepare && !song.driveFileId && { label: 'Save to Drive', glyph: downloadIcon, action: onPrepare, disabled: isDownloading, busy: isDownloading, slot: 'download' },
-    song.driveFileId && !song.isDeleted && { label: offlineUi.actionLabel, title: offlineUi.failed && offlineUi.badgeTitle ? offlineUi.badgeTitle : offlineUi.actionLabel, Icon: ArrowDownToLine, action: onToggleOffline, disabled: offlineUi.busy, busy: offlineUi.busy, danger: offlineUi.failed, slot: 'offline' },
-    onMarkDuplicate && !onRestoreDuplicate && { label: 'Mark as duplicate', glyph: duplicateGlyph, action: onMarkDuplicate, slot: 'duplicate' },
-    onRestoreDuplicate && { label: 'Restore', Icon: FolderOpen, action: onRestoreDuplicate, slot: 'restore' },
-    onReview && { label: 'Fix source', glyph: reviewIcon, action: onReview, slot: 'review' },
-    { label: 'Delete', glyph: deleteIcon, action: onDeleteReady, disabled: !song.driveFileId || song.isDeleted, danger: true, slot: 'delete' },
-  ].filter(Boolean);
+  const actionItems = allSongActions(song, {
+    onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum,
+    onRemoveFromPlaylist, onPrepare, onToggleOffline, onMarkDuplicate, onRestoreDuplicate, onReview, onDelete: onDeleteReady,
+  }, { isLiked, isDownloading, offline: offlineUi, playlistName: activePlaylistName }).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot], Icon: ACTION_ICONS[item.slot] }));
 
   const renderAction = item => {
     const Icon = item.Icon;
@@ -564,7 +556,7 @@ export const SongCard = memo(function SongCard({
           handleCardKeyDown(event);
           if (!event.defaultPrevented && ['Enter', ' '].includes(event.key)) { event.preventDefault(); playSong(song); }
         }}
-        aria-label={`${isCurrentSong ? 'Resume' : 'Play'} ${displayTrackTitle(song.track)} by ${song.artist}`}
+        aria-label={`${song.isDeleted ? 'Get again:' : isCurrentSong ? 'Resume' : 'Play'} ${displayTrackTitle(song.track)} by ${song.artist}`}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? menuId : undefined}

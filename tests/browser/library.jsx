@@ -117,6 +117,7 @@ const jobs = songs.length && state !== 'offline' ? [
 ] : [];
 const jobSongs = jobs.map(({ songKey, track, artist }) => asSongRecord({ songKey, track, artist }));
 const duplicates = ready.slice(40, 47).map(song => ({ songKey: song.songKey, driveFileId: song.driveFileId, track: song.track, artist: song.artist, markedAt: minutesAgo(600) }));
+const deleted = ['Old Harbour', 'Rain on Tin', 'Second Hand Sun'].map((track, index) => ({ songKey: `sample-deleted::${index}`, track, artist: 'Low Tide Club', album: '', deletedAt: minutesAgo(900 + index), previousDriveFileId: `gone-${index}` }));
 
 setLyricsPack({ songs: Object.fromEntries(ready.map((song, index) => [song.driveFileId, index % 5 === 4 ? { miss: true } : {
   synced: Array.from({ length: 34 }, (_, line) => [4000 + line * 5200, ['Sample line for layout checks', 'The words of the song go here', 'A longer sample line that has to wrap on a narrow phone screen', 'Short line', '', 'Another sample line'][line % 6]]),
@@ -142,7 +143,7 @@ Object.assign(driveService, {
   getAudioFileMetadata: async id => ({ id, mimeType: trackFor(id).mimeType, size: trackFor(id).size }),
   loadDriveIndexes: async () => {
     if (state === 'drive-error') throw new Error('Google Drive did not answer. Check your connection and try again.');
-    return { songs, playlists: await getPlaylistSnapshotForDrive(), jobs, deleted: [], duplicates, playbackEvents: snapshot.playbackEvents };
+    return { songs, playlists: await getPlaylistSnapshotForDrive(), jobs, deleted, duplicates, playbackEvents: snapshot.playbackEvents };
   },
   listDownloadJobs: async () => jobs,
   readSongIndex: async () => ({ songs }),
@@ -152,6 +153,9 @@ for (const name of ['requestSongDownload', 'writePlaylistIndex', 'appendPlayback
   'recordSourceFeedback', 'retryDownloadSearch', 'selectDownloadCandidate', 'trashDownloadRequest', 'deleteReadySong', 'addDuplicateSong',
   'removeDuplicateSong', 'removeDuplicateSongs', 'removeDeletedSong', 'confirmSongIndexMatch']) {
   driveService[name] = async () => ({ ok: true });
+}
+for (const name of ['deleteReadySong', 'addDuplicateSong']) {
+  driveService[name] = async (folder, { songKey, track, artist, album, driveFileId }) => ({ songKey, track, artist, album, driveFileId, deletedAt: minutesAgo(0) });
 }
 // A request behaves like the real one: queued, then downloading, then in Drive (7 s in all; "Nila" fails instead).
 driveService.requestSongDownload = async song => {

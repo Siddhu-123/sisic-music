@@ -44,6 +44,8 @@ import { SisicMark } from './components/SisicMark.jsx';
 import { StudioTopBar, TasteDeckHud } from './components/TasteDeckHud.jsx';
 import { getSoundMatchDisplay } from './components/studioDisplay.js';
 import { CompactShelf, PhoneSheet } from './components/PhoneLayout.jsx';
+import { SongMenu } from './components/SongMenu.jsx';
+import { SongMenuContext } from './hooks/useSongMenu.js';
 import { hydrateFromDevCache } from './services/devCacheHydration.js';
 import { ToastContainer } from './components/Toast.jsx';
 import { AsyncBoundary } from './components/AsyncBoundary.jsx';
@@ -145,7 +147,7 @@ const RecommendationsModal = lazyWithRetry(() => import('./components/Recommenda
 const loadTasteProfile = () => import('./components/TasteProfileModal.jsx');
 const TasteProfileModal = lazyWithRetry(loadTasteProfile, 'TasteProfileModal');
 
-const VIEWS = { HOME: 'home', EXPLORE: 'explore', LIBRARY: 'library', DUPLICATES: 'duplicates', DOWNLOADS: 'downloads', CONSTELLATION: 'constellation' };
+const VIEWS = { HOME: 'home', EXPLORE: 'explore', LIBRARY: 'library', DUPLICATES: 'duplicates', DELETED: 'deleted', DOWNLOADS: 'downloads', CONSTELLATION: 'constellation' };
 const EMPTY_LIBRARY = { songs: [], playlists: [], downloadJobs: [], importJobs: [], embeddingJobs: [], syncOutbox: [], playbackEvents: [], error: '' };
 const EMPTY_SONGS = [];
 const EMPTY_METRICS = {};
@@ -496,6 +498,7 @@ function App() {
   const setSearchQuery = useCallback(value => updateParams({ q: value }), [updateParams]);
   const [playlistFilterQuery, setPlaylistFilterQuery] = useState('');
   const [duplicatesFilterQuery, setDuplicatesFilterQuery] = useState('');
+  const [deletedFilterQuery, setDeletedFilterQuery] = useState('');
   // "Find in this list" belongs to one list: going to another starts it empty.
   const listKey = `${selectedPlaylistKey || ''}|${route.filter?.type || ''}|${route.filter?.name || ''}`;
   const [filteredListKey, setFilteredListKey] = useState(listKey);
@@ -991,6 +994,13 @@ function App() {
       .map(song => ({ ...song, isDuplicate: true }))
       .sort((a, b) => TRACK_COLLATOR.compare(a.track || '', b.track || ''));
   }, [allSongsByKey, deletedSongKeySet, driveDuplicateSongs, jobBySongKey]));
+
+  // The last one deleted comes first. Its file is gone, whatever an older copy of the song says.
+  const deletedSongs = useSteadySongs(useMemo(() => (
+    [...new Map(driveDeletedSongs.filter(entry => entry.songKey).map(entry => [entry.songKey, entry])).values()]
+      .sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')))
+      .map(entry => ({ ...mergeJob(allSongsByKey.get(entry.songKey) || asSongRecord(entry), jobBySongKey), driveFileId: null, isDeleted: true }))
+  ), [allSongsByKey, driveDeletedSongs, jobBySongKey]));
 
   const removableDuplicateSongs = useMemo(() => (
     duplicateSongs.filter(song => song.driveFileId)
@@ -2701,6 +2711,21 @@ function App() {
   const cardInfo = useEventCallback(setSongInfo);
   const cardReview = useEventCallback(setReviewSong);
   const cardSimilar = useEventCallback(setRecommendationTarget);
+  const cardGetAgain = useEventCallback(async song => {
+    if (await confirmAction(`Your Mac downloads “${displayTrackTitle(song.track)}” and puts it back in Drive.`, { title: 'Get this song again?', action: 'Get it' })) handlePrepare(song);
+  });
+  // The song menu, for songs shown anywhere but on a tile.
+  const [songMenu, setSongMenu] = useState(null); // { song, play }
+  const openSongMenu = useEventCallback((song, play = () => handlePlaySong(song, [song])) => {
+    setSongMenu({ song, play });
+    openPanel('actions');
+  });
+  const closeSongMenu = useEventCallback(() => { setSongMenu(null); closePanel('actions'); });
+  const menuSong = useMemo(() => {
+    if (!songMenu) return null;
+    const songKey = getSongKey(songMenu.song);
+    return { ...(allSongsByKey.get(songKey) || songMenu.song), songKey, isDeleted: deletedSongKeySet.has(songKey) };
+  }, [allSongsByKey, deletedSongKeySet, songMenu]);
   const cardModels = useRef(new WeakMap()).current;
 
   const activeLibraryQuery = (selectedPlaylist || route.filter) ? playlistFilterQuery : searchQuery;
@@ -2720,6 +2745,10 @@ function App() {
     if (trimmedDuplicatesQuery.length < 1) return duplicateSongs;
     return substringMatchSongs(trimmedDuplicatesQuery, duplicateSongs);
   }, [duplicateSongs, trimmedDuplicatesQuery]);
+
+  const filteredDeletedSongs = useMemo(() => (
+    deletedFilterQuery.trim() ? substringMatchSongs(deletedFilterQuery.trim(), deletedSongs) : deletedSongs
+  ), [deletedFilterQuery, deletedSongs]);
 
   const libraryTab = view === VIEWS.LIBRARY && !selectedPlaylistKey && !route.filter ? route.libraryTab : null;
   const libraryGroups = useMemo(() => {
@@ -2843,7 +2872,7 @@ function App() {
     setSelectedPlaylistKey(null);
     setSearchQuery('');
   };
-  const isCurrentNav = item => (item.id === VIEWS.LIBRARY && view === VIEWS.DUPLICATES)
+  const isCurrentNav = item => (item.id === VIEWS.LIBRARY && [VIEWS.DUPLICATES, VIEWS.DELETED].includes(view))
     || (view === item.id && !selectedPlaylistKey && !route.filter);
   const activeDownloads = workerTasks.filter(task => ['queued', 'downloading'].includes(task.workerJob?.status)).length;
   const signOut = async () => {
@@ -2882,8 +2911,9 @@ function App() {
   );
   const libraryTabs = (
     <div className="tabs" role="tablist" aria-label="Group library">
-      {[['', 'Songs'], ['playlists', 'Playlists'], ['albums', 'Albums'], ['artists', 'Artists'], ['duplicates', 'Duplicates']].map(([tab, label]) => {
-        const selected = view === VIEWS.DUPLICATES ? tab === 'duplicates' : (libraryTab || '') === tab;
+      {[['', 'Songs'], ['playlists', 'Playlists'], ['albums', 'Albums'], ['artists', 'Artists'], ['duplicates', 'Duplicates'], ['deleted', 'Deleted']].map(([tab, label]) => {
+        const selected = [VIEWS.DUPLICATES, VIEWS.DELETED].includes(view) ? tab === view : (libraryTab || '') === tab;
+        const count = { duplicates: libraryStats.duplicates, deleted: deletedSongs.length }[tab];
         return (
           <button
             key={label}
@@ -2891,9 +2921,9 @@ function App() {
             role="tab"
             aria-selected={selected}
             className={`tabs__tab${selected ? ' is-active' : ''}`}
-            onClick={() => (tab === 'duplicates' ? goTo(VIEWS.DUPLICATES) : navigate(tab ? `/library/${tab}` : '/library'))}
+            onClick={() => (count !== undefined ? goTo(tab) : navigate(tab ? `/library/${tab}` : '/library'))}
           >
-            {label}{tab === 'duplicates' && libraryStats.duplicates > 0 ? <small>{libraryStats.duplicates.toLocaleString()}</small> : null}
+            {label}{count > 0 ? <small>{count.toLocaleString()}</small> : null}
           </button>
         );
       })}
@@ -2922,7 +2952,7 @@ function App() {
       <SongCard
         key={song.songKey}
         song={model}
-        onPlay={cardPlay}
+        onPlay={options.onPlay || cardPlay}
         songList={list}
         getSongList={options.getSongList}
         isSearch={options.isSearch}
@@ -2945,8 +2975,8 @@ function App() {
         onDragToDrive={setDraggedSong}
         onMoreLikeThis={cardSimilar}
         onDeleteReady={cardDelete}
-        onMarkDuplicate={!selectedPlaylistKey && view !== VIEWS.DUPLICATES ? cardDuplicate : undefined}
-        onRestoreDuplicate={view === VIEWS.DUPLICATES ? cardRestore : undefined}
+        onMarkDuplicate={isDuplicate ? undefined : cardDuplicate}
+        onRestoreDuplicate={isDuplicate ? cardRestore : undefined}
         isReadyLoose={!selectedPlaylistKey && view === VIEWS.LIBRARY}
         isCurrentSong={(streamKey || player.currentSongKey) === song.songKey}
         isPlaying={streamKey ? streamKey === song.songKey : player.currentSongKey === song.songKey && player.isPlaying}
@@ -2956,6 +2986,7 @@ function App() {
   };
 
   return (
+    <SongMenuContext.Provider value={openSongMenu}>
     <div className={`app-shell${stream ? ' has-stream' : ''}`}>
       <aside className="sidebar" aria-label="Main">
         <button type="button" className="wordmark" onClick={() => goTo(VIEWS.HOME)} aria-label="Go to Sisic Music home" title="Home">
@@ -3362,6 +3393,33 @@ function App() {
           </>
         )}
 
+        {view === VIEWS.DELETED && (
+          <>
+            <header className="page-head">
+              <div>
+                <h1>Library</h1>
+                <p>{deletedSongs.length.toLocaleString()} {deletedSongs.length === 1 ? 'song' : 'songs'} you deleted. Tap one to get it again.</p>
+              </div>
+              <div className="page-head__tools">
+                <div className="search-box">
+                  <Search size={18} className="search-box__icon" />
+                  <input type="search" placeholder="Find" aria-label="Filter deleted songs" value={deletedFilterQuery} onChange={event => setDeletedFilterQuery(event.target.value)} autoComplete="off" />
+                </div>
+              </div>
+            </header>
+            {libraryTabs}
+            {filteredDeletedSongs.length === 0 ? (
+              <div className="empty-state">
+                <Trash2 size={40} />
+                <h3>{deletedFilterQuery.trim() ? 'No matching songs' : 'No deleted songs'}</h3>
+                <p>{deletedFilterQuery.trim() ? `No deleted songs matching "${deletedFilterQuery.trim()}".` : 'Songs you delete are listed here, so you can get them again.'}</p>
+              </div>
+            ) : (
+              <VirtualSongGrid songs={filteredDeletedSongs} renderSong={song => renderSongCard(song, null, { onPlay: cardGetAgain })} />
+            )}
+          </>
+        )}
+
         {view === VIEWS.CONSTELLATION && (
           <AsyncBoundary label="Galaxy" variant="inline">
             <Suspense fallback={<div className="view-loading" role="status">Mapping your music…</div>}>
@@ -3671,7 +3729,6 @@ function App() {
       )}
       <PlayerBar
         player={player}
-        onPlay={song => handlePlaySong(song, [song])}
         onToggleLike={handleToggleLike}
         isLiked={likedSongKeys.includes(player.currentSongKey)}
         onGoToArtist={song => goToMetadata('artist', song)}
@@ -3687,8 +3744,6 @@ function App() {
         onDelete={handleDeleteReadySong}
         onReview={song => setReviewSong(allSongsByKey.get(song.songKey) || song)}
         onPrepare={handlePrepare}
-        onPlayNext={song => { player.enqueueNext(song); addToast(`Playing "${displayTrackTitle(song.track)}" next`); }}
-        onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
         onOpenEqualizer={() => setIsEqOpen(true)}
         onMoreLikeThis={song => setRecommendationTarget(song)}
         onSearchLibrary={query => {
@@ -3697,6 +3752,21 @@ function App() {
           setSearchQuery(query);
         }}
       />
+      {menuSong && route.panels.includes('actions') && (
+        <SongMenu
+          key={menuSong.songKey}
+          song={menuSong}
+          isLiked={likedSongKeySet.has(menuSong.songKey)}
+          isDownloading={downloadingKeys.has(menuSong.songKey)}
+          onClose={closeSongMenu}
+          handlers={{
+            ...(songMenu.play && { onPlay: songMenu.play, onPlayNext: cardNext, onAddToQueue: cardQueue }),
+            onAddToPlaylist: cardPlaylist, onToggleLike: cardLike, onMoreLikeThis: cardSimilar, onInfo: cardInfo, onGoToArtist: cardArtist, onGoToAlbum: cardAlbum,
+            onPrepare: cardPrepare, onReview: cardReview, onDelete: cardDelete,
+            ...(duplicateSongKeySet.has(menuSong.songKey) ? { onRestoreDuplicate: cardRestore } : { onMarkDuplicate: cardDuplicate }),
+          }}
+        />
+      )}
       {route.panel === 'confirm' && confirmation && <ConfirmDialog {...confirmation} onClose={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
@@ -3828,6 +3898,7 @@ function App() {
         </div>
       </PhoneSheet>
     </div>
+    </SongMenuContext.Provider>
   );
 }
 

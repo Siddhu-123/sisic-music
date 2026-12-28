@@ -9,6 +9,7 @@ import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useCoverColour } from '../hooks/useCoverColour.js';
 import { calibrateMatchCosine } from '../services/matchCalibration.js';
 import { getDriveChipLabel, getPrecisionTracklist, getSearchShortcutLabel } from './studioDisplay.js';
+import { useSongMenu } from '../hooks/useSongMenu.js';
 
 const COMPACT_SEARCH_QUERY = '(max-width: 768px), (pointer: coarse), (hover: none)';
 
@@ -98,6 +99,7 @@ function calibratedMatchPct(song, tasteVectors, gemmaVectors, packRevision) {
 
 function TrackList({ title, songs, getMatchPercent, onPlaySong, matchLabel }) {
   const { rows, showBpm, showMatch } = getPrecisionTracklist(songs, getMatchPercent);
+  const songMenu = useSongMenu();
   return (
     <section className="track-list">
       <header>
@@ -106,7 +108,7 @@ function TrackList({ title, songs, getMatchPercent, onPlaySong, matchLabel }) {
         {showMatch && <span>{matchLabel}</span>}
       </header>
       {rows.map(({ song, bpm, match }, index) => (
-        <button key={`${song.songKey}-${index}`} type="button" className="track-row" onClick={() => onPlaySong?.(song, songs)}>
+        <button key={`${song.songKey}-${index}`} type="button" className="track-row" {...songMenu.hold(song, () => onPlaySong?.(song, songs))} onClick={() => onPlaySong?.(song, songs)}>
           <span className="track-row__art">
             <AsyncArtworkImage song={song} size={96} alt="" />
             <Play size={16} fill="currentColor" aria-hidden="true" />

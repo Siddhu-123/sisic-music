@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { songActions, songLinkProps } from '../components/songActions.js';
 import { parseHashRoute, buildRouteHash, metadataPath, createHashNavigation, withoutInner } from './useHashRoute.js';
 
-for (const [path, view] of Object.entries({ home: 'home', explore: 'explore', library: 'library', ready: 'library', duplicates: 'duplicates', downloads: 'downloads', galaxy: 'constellation' })) {
+for (const [path, view] of Object.entries({ home: 'home', explore: 'explore', library: 'library', ready: 'library', duplicates: 'duplicates', deleted: 'deleted', downloads: 'downloads', galaxy: 'constellation' })) {
   test(`restores ${path}`, () => assert.equal(parseHashRoute(`#/${path}`).view, view));
 }
 test('playlist and metadata routes decode each segment', () => {

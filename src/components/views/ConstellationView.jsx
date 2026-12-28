@@ -1,6 +1,6 @@
 import { displayTrackTitle } from '../../services/titleClean.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronUp, Hand, Layers, ListPlus, LocateFixed, Minus, Play, Plus, Rotate3d, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronUp, Hand, Layers, ListPlus, LocateFixed, Minus, MoreHorizontal, Play, Plus, Rotate3d, SlidersHorizontal, X } from 'lucide-react';
 import {
   chooseGalaxySpace,
   describeGalaxyTrackAndTransition,
@@ -13,6 +13,7 @@ import { buildGalaxyMap, categoryColour } from '../../services/galaxyMap.js';
 import { songLinkProps } from '../songActions.js';
 import { formatPercentile } from '../../services/matchCalibration.js';
 import { useCompactLayout } from '../../hooks/useCompactLayout.js';
+import { useSongMenu } from '../../hooks/useSongMenu.js';
 import { PhoneSheet } from '../PhoneLayout.jsx';
 import { AsyncArtworkImage } from '../AsyncArtworkImage.jsx';
 import '../../galaxy.css';
@@ -446,6 +447,7 @@ export function ConstellationView({
   const space = useMemo(() => chooseGalaxySpace(points, { gemmaVectors }), [gemmaVectors, points]);
   const isCompact = useCompactLayout();
   const [phoneSheet, setPhoneSheet] = useState(''); // '' | 'categories' | 'options' | 'song' (phones only)
+  const songMenu = useSongMenu({ onOpen: () => setPhoneSheet('') }); // what the menu opens would lie under the sheet
 
   // One group of songs can be picked out: a category (it has a colour) or a tag. Pointing at one shows it for a moment.
   const activeGroup = useMemo(() => {
@@ -1388,6 +1390,7 @@ export function ConstellationView({
           <strong>{displayTrackTitle(shownPoint.track)}</strong>
           {shownPoint.artist && <a {...songLinkProps('artist', shownPoint, onGoToArtist)}>{shownPoint.artist}</a>}
         </div>
+        {songMenu.open && <button type="button" className="icon-btn" aria-haspopup="dialog" aria-label="Song options" title="Song options" onClick={() => songMenu.open(shownPoint, shownPoint === currentPoint ? null : () => playSong(shownPoint))}><MoreHorizontal size={20} /></button>}
         {selectedPoint && !isCompact && <button type="button" className="icon-btn" aria-label="Clear chosen song" onClick={() => setSelectedKey('')}><X size={18} /></button>}
       </div>
       {shownPoint !== currentPoint && (
@@ -1441,7 +1444,7 @@ export function ConstellationView({
               : Number.isFinite(metric?.focusPct) ? 'How well it fits your taste, ranked against every song on the map' : undefined;
           return (
             <li key={song.songKey}>
-              <button type="button" className="track-row" onClick={() => { playSong(song); closeSheet(); }}>
+              <button type="button" className="track-row" {...songMenu.hold(song, () => { playSong(song); closeSheet(); })} onClick={() => { playSong(song); closeSheet(); }}>
                 <span className="track-row__art"><AsyncArtworkImage song={song} size={96} sizes="48px" alt="" /><Play fill="currentColor" /></span>
                 <span className="track-row__name"><strong>{displayTrackTitle(song.track)}</strong><small>{song.artist}</small></span>
                 {value !== null && <span className="galaxy-next__value" title={valueTitle}>{value}</span>}
@@ -1546,7 +1549,7 @@ export function ConstellationView({
         <>
           <div className="galaxy-card">
             {shownPoint ? (
-              <button type="button" className="galaxy-card__song" aria-haspopup="dialog" onClick={() => setPhoneSheet('song')}>
+              <button type="button" className="galaxy-card__song" aria-haspopup="dialog" {...(selectedPoint ? songMenu.hold(selectedPoint, selectedPoint === currentPoint ? null : () => playSong(selectedPoint)) : {})} onClick={() => setPhoneSheet('song')}>
                 <span className="galaxy-card__covers">
                   {(selectedPoint ? [selectedPoint] : topGlowingSongs.slice(0, 3)).map(song => <AsyncArtworkImage key={song.songKey} song={song} size={96} sizes="48px" alt="" className="galaxy-card__art" />)}
                 </span>

@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, ListPlus, Play, X } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus';
+import { useSongMenu } from '../hooks/useSongMenu.js';
 import { displayTrackTitle } from '../services/titleClean.js';
 
 const SHOWN = 4;
 
 function Reply({ message, onPlay, onQueue, onOpenPlaylist, onUndo }) {
   const [all, setAll] = useState(false);
+  const songMenu = useSongMenu();
   const songs = message.songs || [];
   return (
     <div className="ask-reply">
@@ -16,7 +18,7 @@ function Reply({ message, onPlay, onQueue, onOpenPlaylist, onUndo }) {
         <ul className="ask-songs">
           {(all ? songs : songs.slice(0, SHOWN)).map(song => (
             <li key={song.songKey}>
-              <button type="button" className="queue-item" onClick={() => onPlay(song, songs)}>
+              <button type="button" className="queue-item" {...songMenu.hold(song, () => onPlay(song, songs))} onClick={() => onPlay(song, songs)}>
                 <AsyncArtworkImage song={song} size={96} sizes="44px" alt="" className="queue-item__art" />
                 <span className="queue-item__info">
                   <span className="queue-item__title">{displayTrackTitle(song.track)}</span>

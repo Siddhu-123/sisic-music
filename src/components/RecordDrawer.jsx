@@ -103,7 +103,9 @@ export function RecordDrawer({ pageRef, upNext, open, onOpenChange, onPlayItem, 
     }
     const before = document.activeElement;
     boxRef.current?.focus({ preventScroll: true });
-    const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } };
+    // What stands over the drawer shuts first.
+    const above = () => document.activeElement !== document.body && !layerRef.current?.contains(document.activeElement);
+    const onKey = event => { if (event.key === 'Escape' && !above()) { event.preventDefault(); event.stopPropagation(); close(); } };
     window.addEventListener('keydown', onKey, true);
     return () => { window.removeEventListener('keydown', onKey, true); before?.focus?.({ preventScroll: true }); };
   }, [close, open]);

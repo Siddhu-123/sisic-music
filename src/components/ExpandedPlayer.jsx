@@ -11,7 +11,7 @@ import { useBestPartStart } from '../services/bestPart.js';
 import { createPlaybackProgressStore } from '../services/playbackProgressStore.js';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Flame, Search, Sliders, Sparkles } from 'lucide-react';
+import { ChevronDown, Flame, MoreHorizontal, Search, Sliders, Sparkles } from 'lucide-react';
 import { Turntable } from './Turntable.jsx';
 import { formatTime } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
@@ -20,6 +20,7 @@ import { useSwipeDown } from '../hooks/useSwipeDown.js';
 import { useCoverColour } from '../hooks/useCoverColour.js';
 import { useCompactLayout } from '../hooks/useCompactLayout.js';
 import { useHashRoute } from '../hooks/useHashRoute.js';
+import { useSongMenu } from '../hooks/useSongMenu.js';
 import { NextRecords, RecordDrawer } from './RecordDrawer.jsx';
 import { RecordSleeve, SleeveLabel, SleeveTools } from './RecordSleeve.jsx';
 import { PlaybackSettings } from './PlaybackSettings.jsx';
@@ -62,6 +63,7 @@ export function ExpandedPlayer({
   queueTools,
 }) {
   const { currentSong, queue, queueIndex, playQueueItem } = player;
+  const songMenu = useSongMenu();
   const [libraryQuery, setLibraryQuery] = useState('');
   const routing = useHashRoute({ inner: true });
   const [lyricsOpen, setLyricsOpen] = useLayer('lyrics', routing);
@@ -162,6 +164,11 @@ export function ExpandedPlayer({
           {onMoreLikeThis && (
             <button type="button" className="icon-btn" onClick={() => onMoreLikeThis(currentSong)} aria-label="Similar songs" title="Similar songs">
               <Sparkles size={20} />
+            </button>
+          )}
+          {songMenu.open && (
+            <button type="button" className="icon-btn" onClick={() => songMenu.open(currentSong, null)} aria-haspopup="dialog" aria-label="Song options" title="Song options">
+              <MoreHorizontal size={22} />
             </button>
           )}
         </div>
