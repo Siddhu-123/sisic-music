@@ -59,7 +59,7 @@ const START_LISTING_MS = 15000;
 const CLIENT_INSTANCE_STORAGE_KEY = 'sisic_client_instance_id';
 const JOB_FILE_FIELDS = 'files(id,name,modifiedTime,appProperties)';
 const AUDIO_FILE_FIELDS = 'files(id,name,mimeType,size,modifiedTime,appProperties)';
-const FILE_METADATA_FIELDS = 'id,name,mimeType,size,appProperties';
+const FILE_METADATA_FIELDS = 'id,name,mimeType,size,appProperties,trashed';
 
 function safeSessionGet(key) {
   try {
@@ -711,6 +711,7 @@ export class GoogleDriveService {
             this.driveUserListeners.forEach(listener => listener());
             return requester;
           } catch {
+            if (tokenVersion === this.tokenVersion) this.driveUserPromise = null; // ask again next time
             return null;
           }
         })();
@@ -1033,8 +1034,9 @@ export class GoogleDriveService {
   }
 
   async syncSongIndex(folderId) {
-    const audioFiles = await this.listAudioFiles(folderId);
+    // Read before the listing, so a song the Mac adds meanwhile is merged in, not taken for a removed one.
     const previous = await this.readJsonIndex(folderId, SONG_INDEX_FILENAME, indexBody('songs', []));
+    const audioFiles = await this.listAudioFiles(folderId);
     const previousSongs = Array.isArray(previous.songs) ? previous.songs : [];
     const previousByKey = new Map(previousSongs.filter(item => item.songKey).map(item => [item.songKey, item]));
     const previousByFileId = new Map(previousSongs.filter(item => item.driveFileId).map(item => [item.driveFileId, item]));
@@ -1049,7 +1051,7 @@ export class GoogleDriveService {
         : entry;
     }).sort((a, b) => a.songKey.localeCompare(b.songKey));
     const body = indexBody('songs', songs, previous);
-    await this.writeJsonIndex(folderId, SONG_INDEX_FILENAME, body);
+    await this.writeJsonIndex(folderId, SONG_INDEX_FILENAME, body, previous);
     this.songIndexCache = body;
     return body;
   }
@@ -1158,16 +1160,19 @@ export class GoogleDriveService {
     const jobs = await this.listDownloadJobFiles(folderId);
     const previous = current;
     const body = indexBody('jobs', jobs.map(normalizeQueueIndexJob).filter(Boolean), previous);
-    await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body);
+    await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, current);
     return body.jobs;
   }
 
   async readQueueIndex(folderId) {
     const body = await this.readJsonIndex(folderId, QUEUE_INDEX_FILENAME, indexBody('jobs', []));
-    return {
+    const queue = {
       ...body,
       jobs: Array.isArray(body.jobs) ? body.jobs : [],
     };
+    // The copy remembers which Drive version it came from, for merging when it is written back.
+    if (this.indexSnapshots?.has(body)) this.indexSnapshots.set(queue, this.indexSnapshots.get(body));
+    return queue;
   }
 
   async upsertQueueIndexJob(folderId, job) {
@@ -1177,7 +1182,7 @@ export class GoogleDriveService {
     const jobsById = new Map(current.jobs.map(item => [item.jobId, item]));
     jobsById.set(normalized.jobId, normalized);
     const body = indexBody('jobs', [...jobsById.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))), current);
-    await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body);
+    await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, current);
     return body;
   }
 
@@ -1200,7 +1205,7 @@ export class GoogleDriveService {
       current,
     );
     if (current.storageMode === CANONICAL_QUEUE_STORAGE_MODE) body.storageMode = CANONICAL_QUEUE_STORAGE_MODE;
-    await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body);
+    await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, current);
     return updated;
   }
 
@@ -1308,6 +1313,7 @@ export class GoogleDriveService {
       sourceTitle: '',
       sourceUploader: '',
       sourceDuration: '',
+      ...(existing.replacementForFileId ? { durationSeconds: null } : {}), // may be the replaced file's length
       sourceSelectionMode: '',
       reviewState: 'search-again',
       reviewDecision: '',
@@ -1481,7 +1487,11 @@ export class GoogleDriveService {
     const song = asSongRecord(songInput);
     const previousDriveFileId = song.driveFileId;
     if (!previousDriveFileId) throw new Error('This Ready song does not have a Drive file ID.');
-    await this.trashFile(previousDriveFileId);
+    try {
+      await this.trashFile(previousDriveFileId);
+    } catch (error) {
+      if (!/\b404\b/.test(String(error?.message))) throw error; // already gone
+    }
     await this.mutateJsonIndex(folderId, SONG_INDEX_FILENAME, 'songs', [], songs => (
       songs.filter(item => item.songKey !== song.songKey && item.driveFileId !== previousDriveFileId)
     ));
@@ -1627,10 +1637,11 @@ export class GoogleDriveService {
         'Drive audio metadata'
       );
       const file = await resp.json();
-      return isAudioFileMetadata(file) ? file : null;
+      return isAudioFileMetadata(file) && !file.trashed ? file : null;
     } catch (error) {
-      console.warn('Drive audio metadata validation failed:', fileId, error);
-      return null;
+      // Only a 404 says the file is gone. A dropped connection or a rate limit must not make a song look missing.
+      if (/Drive API 404\b/.test(String(error?.message))) return null;
+      throw error;
     }
   }
 
@@ -1742,7 +1753,7 @@ export class GoogleDriveService {
         currentQueue,
       );
       body.storageMode = CANONICAL_QUEUE_STORAGE_MODE;
-      await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body);
+      await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, currentQueue);
       return normalized;
     }
 
@@ -1889,7 +1900,8 @@ export class GoogleDriveService {
     if (existing && ['queued', 'downloading'].includes(existing.status)) {
       return { queued: false, alreadyQueued: existing.status !== 'done', job: existing };
     }
-    if (existing?.status === 'done' && !replaceExisting) {
+    // Finished once, but its file may have been deleted since.
+    if (existing?.status === 'done' && !replaceExisting && await this.getAudioFileMetadata(existing.uploadedFileId)) {
       return { queued: false, alreadyQueued: false, job: existing };
     }
 
@@ -1915,7 +1927,8 @@ export class GoogleDriveService {
       updatedAt: now,
       uploadedFileId: '',
       sourceUrl,
-      durationSeconds: getKnownDurationSeconds({ ...song, durationSeconds }) || found.durationSeconds || null,
+      // A replaced file's length is the wrong version's length; matching on it would reject the right one.
+      durationSeconds: getKnownDurationSeconds(replaceExisting ? { durationSeconds } : { ...song, durationSeconds }) || found.durationSeconds || null,
       durationLimitExceeded: false,
       allowLongDownload: Boolean(allowLongDownload),
       qualityStatus: reviewAction === 'reject-video' ? 'pending-replacement' : '',

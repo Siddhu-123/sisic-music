@@ -13,6 +13,7 @@ import { importGemmaVectors } from '../../src/services/gemmaVectors.js';
 import { soundPack } from '../../src/services/assistant.js';
 import { packCoverFor, setCoversPack } from '../../src/services/covers.js';
 import { setStylesPack } from '../../src/services/songStyles.js';
+import { setBestPartsPack } from '../../src/services/bestPart.js';
 import { setLyricsPack } from '../../src/services/syncedLyrics.js';
 import { GROOVES_FILENAME, shortCode } from '../../src/services/groovePictures.js';
 import { asSongRecord } from '../../src/songIdentity.js';
@@ -123,6 +124,7 @@ setLyricsPack({ songs: Object.fromEntries(ready.map((song, index) => [song.drive
   synced: Array.from({ length: 34 }, (_, line) => [4000 + line * 5200, ['Sample line for layout checks', 'The words of the song go here', 'A longer sample line that has to wrap on a narrow phone screen', 'Short line', '', 'Another sample line'][line % 6]]),
 }])) });
 
+setBestPartsPack({ songs: Object.fromEntries(ready.map((song, index) => [song.driveFileId, index % 7 === 6 ? { miss: true } : { startSec: 12 + (index % 5) * 20 }])) });
 if (snapshot.covers) setCoversPack({ songs: snapshot.covers });
 if (snapshot.sounds) soundPack.set({ songs: snapshot.sounds });
 if (snapshot.styles && params.get('styles') !== 'off') setStylesPack({ songs: snapshot.styles });

@@ -34,22 +34,18 @@ export function DeckDisplay({ player, status, lyrics, open, onToggle }) {
 }
 
 /**
- * The same panel on a phone, where it also has the song's time and tools: it stands on the deck between the record and
- * the keys, and grows over the record while the lyrics are being read.
+ * The same panel on a phone, where it also has the song's time: it stands on the deck between the record and the keys,
+ * and grows over the record while the lyrics are being read. `note` says what the hand is doing, in place of the lines.
  */
-export function DeckPanel({ player, song, status, lyrics, open, onToggle, tools, time }) {
+export function DeckPanel({ player, song, note, lyrics, open, onToggle, time }) {
   const { words, ...sung } = useWords(player, lyrics);
   const reading = open && words;
   return (
     <section className={`deck-panel${reading ? ' is-reading' : ''}`} aria-label="Display">
-      <div className="deck-panel__top">
-        <span className="deck-panel__status" aria-live="polite">{status}</span>
-        {tools}
-        {words && <button type="button" className="sleeve__tool" onClick={onToggle} aria-expanded={reading} aria-label={reading ? 'Close the lyrics' : 'Open the lyrics'}>{reading ? <Minimize2 /> : <Maximize2 />}</button>}
-      </div>
+      {words && <button type="button" className="deck-panel__open" onClick={onToggle} aria-expanded={reading} aria-label={reading ? 'Close the lyrics' : 'Open the lyrics'}>{reading ? <Minimize2 /> : <Maximize2 />}</button>}
       {reading
         ? <div className="deck-panel__words"><LyricsPanel player={player} song={song} /></div>
-        : <div className="deck-panel__lines" onClick={words ? onToggle : undefined}><SungLines {...sung} words={words} /></div>}
+        : <div className="deck-panel__lines" onClick={words ? onToggle : undefined}>{note ? <span className="sung-lines" aria-live="polite"><strong>{note}</strong></span> : <SungLines {...sung} words={words} />}</div>}
       {time}
     </section>
   );

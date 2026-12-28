@@ -65,6 +65,7 @@
   cursor: pointer;
   pointer-events: auto;
 }
+.song-prototype-art img { pointer-events: none; -webkit-user-drag: none; }
 
 .song-prototype-actions { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 /* Right-anchored flex: a hovered pill grows left and pushes its neighbours aside instead of covering them. */
@@ -125,15 +126,7 @@
   .song-prototype-action:hover .song-prototype-action__label { max-width: 240px; padding-right: 12px; opacity: 1; }
 }
 .song-prototype-action:focus-visible .song-prototype-action__label { max-width: 240px; padding-right: 12px; opacity: 1; }
-/* Touch screens have no hover: the side buttons keep their label, the top row gets a caption above. */
 .song-prototype-action__caption { display: none; }
-@media (hover: none), (max-width: 768px) {
-  .song-prototype-actions__row .song-prototype-action { overflow: visible; }
-  .song-prototype-actions__row .song-prototype-action__label { display: none; }
-  .song-prototype-action__caption { position: absolute; left: 50%; bottom: calc(100% + 4px); display: block; color: #e6ece7; font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; transform: translateX(-50%); }
-  .song-prototype-actions__column .song-prototype-action { flex-direction: row-reverse; }
-  .song-prototype-actions__column .song-prototype-action__label { max-width: 240px; margin: 0 -4px 0 0; padding: 0 0 0 14px; font-size: 14px; opacity: 1; }
-}
 /* Rest positions: buttons start tucked behind the card and spring out. */
 .song-prototype-actions__row .song-prototype-action { --rest-transform: translate(0, 60px); }
 .song-prototype-actions__row .song-prototype-action--similar { --rest-transform: translate(-69px, 52px); }
@@ -169,6 +162,24 @@
 .song-prototype-portal.is-closing .song-prototype-action { transform: translate(0, 0); transition: none; }
 .song-prototype-portal.is-closing .song-prototype-stage,
 .song-prototype-portal.is-closing .song-prototype-scrim { opacity: 0; transition: opacity .3s ease-out; }
+
+/* Without hover the buttons are a frame around a smaller cover, each with a caption under it: see frameCell in SongCard.jsx. */
+@media (hover: none), (max-width: 768px) {
+  .song-prototype-stage { height: 462px; }
+  .song-prototype-art { top: 66px; width: 285px; height: 320px; box-shadow: none; }
+  .song-prototype-actions { display: grid; grid-template: repeat(7, 66px) / repeat(6, 1fr); justify-items: center; z-index: 3; }
+  .song-prototype-actions :is(.song-prototype-actions__row, .song-prototype-actions__column) { display: contents; }
+  .song-prototype-actions .song-prototype-action { flex-direction: column; overflow: visible; box-shadow: none; --rest-transform: scale(.8); transition: transform .22s ease-out, opacity .22s ease-out; }
+  .song-prototype-action::after { content: ""; position: absolute; inset: 0 -6px -18px; }
+  .song-prototype-actions .song-prototype-action__label { display: none; }
+  .song-prototype-action__caption { position: absolute; left: 50%; top: calc(100% + 2px); display: block; color: #e6ece7; font-size: 11px; font-weight: 600; line-height: 15px; white-space: nowrap; transform: translateX(-50%); }
+  .song-prototype-action.is-danger { color: #ffb4ab; }
+  .song-prototype-action.is-danger .song-prototype-action__caption { color: #ffb4ab; }
+  .song-prototype-action.is-lit { background: var(--accent); color: var(--accent-ink); }
+  .song-prototype-action:active { background: #3d5548; }
+  .song-prototype-action.is-lit:active { background: var(--accent-hover); }
+  .song-prototype-portal.is-opening .song-prototype-action { opacity: 0; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .song-prototype-action,

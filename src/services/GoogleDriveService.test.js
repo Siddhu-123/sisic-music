@@ -293,3 +293,103 @@ test('a start finds all its index files with one listing, versions included', as
   assert.equal(urls.filter(url => url.includes('alt=media')).length, 2);
   assert.equal(urls.length, 3);
 });
+
+test('a replacement job never expects the length of the file it replaces', async () => {
+  const service = new GoogleDriveService();
+  service.readDeletedIndex = async () => ({ deleted: [] });
+  service.findDeletedMatch = () => null;
+  service.findDownloadJob = async () => null;
+  service.createJobFile = async job => ({ ...job, jobFileId: 'queue:1' });
+  const song = { artist: 'Artist', track: 'Track', songKey: 'artist::track', driveFileId: 'old-audio', durationSeconds: 245, sourceDuration: 245 };
+
+  const official = await service.requestSongDownload(song, 'folder-id', '', { replaceExisting: true, facts: { durationSeconds: 288 } });
+  const unknown = await service.requestSongDownload(song, 'folder-id', '', { replaceExisting: true });
+  const picked = await service.requestSongDownload(song, 'folder-id', '', { replaceExisting: true, durationSeconds: 200 });
+
+  assert.equal(official.job.durationSeconds, 288);
+  assert.equal(unknown.job.durationSeconds, null);
+  assert.equal(picked.job.durationSeconds, 200);
+});
+
+test('a finished download whose file has gone from Drive can be requested again', async () => {
+  const service = new GoogleDriveService();
+  const song = { artist: 'Artist', track: 'Track', songKey: 'artist::track' };
+  const done = { jobId: 'old', songKey: song.songKey, status: 'done', uploadedFileId: 'audio' };
+  let file = { id: 'audio', name: 'Artist - Track.mp3', mimeType: 'audio/mpeg', trashed: true };
+  service.readDeletedIndex = async () => ({ deleted: [] });
+  service.findDownloadJob = async () => done;
+  service.createJobFile = async job => ({ ...job, jobFileId: 'queue:1' });
+  service.driveGet = async () => Response.json(file);
+  assert.equal(await service.getAudioFileMetadata('audio'), null, 'a file in the Drive trash is not playable');
+  const again = await service.requestSongDownload(song, 'folder-id', '', { allowRedownload: true });
+  assert.equal(again.queued, true);
+  assert.notEqual(again.job.jobId, 'old');
+  file = { ...file, trashed: false };
+  assert.equal((await service.requestSongDownload(song, 'folder-id', '', { allowRedownload: true })).job, done);
+});
+
+test('a look-up that fails for another reason than a missing file does not call the song gone', async () => {
+  const service = new GoogleDriveService();
+  service.authorizedFetch = async () => Response.json({ error: { message: 'File not found' } }, { status: 404 });
+  assert.equal(await service.getAudioFileMetadata('audio'), null);
+  service.authorizedFetch = async () => Response.json({ error: { message: 'Rate limit' } }, { status: 403 });
+  await assert.rejects(service.getAudioFileMetadata('audio'), /403/);
+  service.authorizedFetch = async () => { throw new TypeError('Load failed'); };
+  await assert.rejects(service.getAudioFileMetadata('audio'), /Load failed/);
+});
+
+test('a song whose file is already gone from Drive can still be deleted', async () => {
+  const service = new GoogleDriveService();
+  const written = {};
+  service.mutateJsonIndex = async (folder, name, key, start, change) => ({ [key]: written[name] = await change([]) });
+  const song = { artist: 'Artist', track: 'Track', songKey: 'artist::track', driveFileId: 'audio' };
+  service.authorizedFetch = async () => new Response('File not found', { status: 404 });
+  assert.equal((await service.deleteReadySong('folder', song)).songKey, song.songKey);
+  service.authorizedFetch = async () => new Response('no', { status: 403 });
+  await assert.rejects(service.deleteReadySong('folder', song), /403/);
+});
+
+test('a song the Mac adds while the list is rebuilt stays in the list', async () => {
+  const service = new GoogleDriveService();
+  service.findJsonIndexFile = async () => ({ id: 'index' });
+  let version = 1, remote = { songs: [{ songKey: 'a::a', driveFileId: '1' }] };
+  service.listAudioFiles = async () => {
+    const files = [{ id: '1', name: 'a - a.mp3', appProperties: { sisicSongKey: 'a::a' } }];
+    version += 1; remote = { songs: [...remote.songs, { songKey: 'b::b', driveFileId: '2' }] };
+    return files;
+  };
+  service.authorizedFetch = async (url, options) => {
+    if (options.method === 'PATCH') { remote = JSON.parse(options.body); return Response.json({ id: 'index' }); }
+    return Response.json(url.includes('alt=media') ? remote : { id: 'index', version: String(version) });
+  };
+  await service.syncSongIndex('folder');
+  assert.deepEqual(remote.songs.map(song => song.songKey).sort(), ['a::a', 'b::b']);
+});
+
+test('one failed look-up of the Drive user is not remembered', async () => {
+  const service = new GoogleDriveService();
+  service.getValidAccessToken = async () => 'token';
+  let down = true;
+  service.driveGet = async () => { if (down) throw new Error('offline'); return Response.json({ user: { permissionId: 'me' } }); };
+  assert.equal(await service.getCurrentDriveUser(), null);
+  down = false;
+  assert.equal((await service.getCurrentDriveUser())?.permissionId, 'me');
+});
+
+test('a job change keeps what the Mac wrote while the queue was being changed', async () => {
+  const service = new GoogleDriveService();
+  service.findJsonIndexFile = async () => ({ id: 'index' });
+  const job = (jobId, status, updatedAt) => ({ jobId, songKey: `${jobId}::song`, artist: jobId, track: 'song', status, updatedAt });
+  let version = 1, remote = { storageMode: 'canonical-queue-index', jobs: [job('a', 'queued', '2026-01-01'), job('b', 'queued', '2026-01-01')] };
+  service.authorizedFetch = async (url, options) => {
+    if (options.method === 'PATCH') { remote = JSON.parse(options.body); version += 1; return Response.json({ id: 'index' }); }
+    return Response.json(url.includes('alt=media') ? remote : { id: 'index', version: String(version) });
+  };
+  service.assertJobRequester = async () => {
+    // The Mac finishes job b, and the app's own poll reads that, between our read and our write.
+    version += 1; remote = { ...remote, jobs: [remote.jobs[0], job('b', 'done', '2026-01-02')] };
+    await service.readQueueIndex('folder');
+  };
+  await service.updateQueueIndexJob('folder', { jobId: 'a' }, { status: 'cancelled' });
+  assert.deepEqual(Object.fromEntries(remote.jobs.map(item => [item.jobId, item.status])), { a: 'cancelled', b: 'done' });
+});

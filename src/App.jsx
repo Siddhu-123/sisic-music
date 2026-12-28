@@ -1453,19 +1453,6 @@ function App() {
 
   const queueSongReplacement = useCallback(async (song, sourceUrl = '', reviewAction = 'reject-video', options = {}) => {
     if (!DRIVE_FOLDER_ID) throw new Error('Missing required config: VITE_DRIVE_FOLDER_ID.');
-    const decision = await downloadDurationDecision(song, options, confirmAction);
-    if (!decision.allowed) {
-      const discarded = await discardDownloadRequest(song);
-      return {
-        queued: false,
-        alreadyQueued: false,
-        durationLimitExceeded: true,
-        requestTrashed: Boolean(decision.requestTrashed),
-        durationSeconds: decision.durationSeconds,
-        message: decision.message,
-        job: discarded.job || null,
-      };
-    }
     let replacementForFileId = '';
     if (song.driveFileId) {
       const currentAudio = await driveService.getAudioFileMetadata(song.driveFileId);
@@ -1480,16 +1467,16 @@ function App() {
       replaceExisting: true,
       replacementForFileId,
       reviewAction,
-      allowLongDownload: Boolean(decision.allowLongDownload),
-      durationSeconds: decision.durationSeconds || null,
-      facts: requestFacts(song),
+      allowLongDownload: Boolean(options.allowLongDownload),
+      // The file being replaced has the wrong length, so the catalogue is asked without it.
+      facts: requestFacts({ ...song, durationSeconds: undefined, sourceDuration: undefined }),
     });
     if (result.job) {
       await syncDownloadJobsToDb([result.job]);
       setHasPendingJobs(true);
     }
     return result;
-  }, [discardDownloadRequest, confirmAction]);
+  }, []);
 
   const handleQueueDownload = useCallback(async (song, { allowRedownload = false } = {}) => {
     try {
@@ -2201,7 +2188,7 @@ function App() {
       }
       if (!fileId) {
         const found = await driveService.findSongFile(localSong, DRIVE_FOLDER_ID);
-        if (found) {
+        if (found && found.similarity?.confidence !== 'medium') { // a song that is only alike is not this one
           fileId = found.id;
           await markSongPlayable(localSong.songKey, fileId);
         }
@@ -2410,7 +2397,9 @@ function App() {
     const feedback = { liked, pending: true };
     updateLikeFeedback(key, feedback);
     player.event(liked ? 'song-like' : 'song-unlike', song, { userInitiated: true });
-    addToast(liked ? `Liked "${displayTrackTitle(song.track)}"` : `Removed "${displayTrackTitle(song.track)}" from liked songs`, !liked && withUndo ? {
+    // In the open player the heart on the cover already says so; a message would only cover it.
+    const heartInView = getSongKey(player.currentSong || {}) === key && document.querySelector('.expanded-player');
+    if (!heartInView) addToast(liked ? `Liked "${displayTrackTitle(song.track)}"` : `Removed "${displayTrackTitle(song.track)}" from liked songs`, !liked && withUndo ? {
       duration: TOAST_DURATIONS.undo, actionLabel: 'Undo', onAction: () => setSongLiked(song, true, false),
     } : undefined);
 

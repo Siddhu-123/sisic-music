@@ -1550,7 +1550,7 @@ export class PlaybackController {
     const nextIndex = Math.max(0, queue.findIndex(song => keyOf(song) === currentKey));
     const manualQueue = syncManualQueueOrder(queue, nextIndex, this.state.manualQueue);
     if (manualQueue !== this.state.manualQueue) this.update({ manualQueue });
-    this.editQueue(queue);
+    this.editQueue(queue, this.originalQueue);
     return queue;
   };
   playQueueItem = index => {

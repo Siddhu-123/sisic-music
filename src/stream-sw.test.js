@@ -198,3 +198,15 @@ test('a cover stored inside the song is renamed without moving a byte', async ()
   assert.equal(String.fromCharCode(...bytes.slice(40, 44)), 'XPIC');
   assert.deepEqual(bytes.slice(44, 2000), withCover.slice(44, 2000));
 });
+
+test('a 403 on the song size does not sign the listener out, a 401 does', async () => {
+  for (const [status, asked] of [[403, 0], [401, 1]]) {
+    const { context, get } = songWorker(song);
+    const messages = [];
+    context.self.clients = { matchAll: async () => [{ postMessage: message => messages.push(message.type) }] };
+    context.fetch = async () => new Response('userRateLimitExceeded', { status });
+    const response = await get('bytes=0-');
+    assert.notEqual(response.status, 206);
+    assert.equal(messages.filter(type => type === 'SISIC_DRIVE_AUTH_ERROR').length, asked, `${status}`);
+  }
+});

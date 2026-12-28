@@ -201,7 +201,7 @@ async function cacheShellResponse(cache, response) {
     const existing = await cache.match(url.href);
     if (existing) return;
     const asset = await fetch(url.href);
-    if (!asset.ok || asset.status !== 200) throw new Error('Unable to fetch app shell asset.');
+    if (!asset.ok || asset.status !== 200 || isPage(asset)) throw new Error('Unable to fetch app shell asset.');
     await cache.put(url.href, asset);
   }));
   // Publish the new HTML only once every referenced asset is available.
@@ -362,11 +362,15 @@ function shellResponse() {
   return { response, done: update.then(() => {}) };
 }
 
+// The site answers a file it no longer has with the app page. Kept as a script, that part of the app would stay broken.
+const isPage = response => /^text\/html\b/i.test(response.headers.get('Content-Type') || '');
+
 async function assetResponse(request) {
   const cache = await shellCache();
   const cached = await cache.match(request);
   if (cached) return cached;
   const response = await fetch(request);
+  if (isPage(response)) return new Response('Not found.', { status: 404, headers: { 'Cache-Control': 'no-store' } });
   if (response.ok && response.status === 200) {
     await cache.put(request, response.clone()).catch(() => {});
   }
@@ -781,7 +785,8 @@ async function getFileMetadata(fileId, signal) {
 
   if (!response.ok) {
     const message = await response.text();
-    if (response.status === 401 || response.status === 403) {
+    // 403 can be a rate limit or this file's permission; only 401 means the sign-in is gone.
+    if (response.status === 401) {
       await notifyDriveAuthFailure(message || 'Google Drive access expired.', requestVersion);
     }
     const error = new Error(message || `Drive metadata failed: ${response.status}`);

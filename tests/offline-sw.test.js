@@ -265,3 +265,16 @@ test('failed install for an unchanged shell preserves the existing active shell 
   assert.ok((await caches.keys()).includes(activeShellName));
   assert.equal(await (await existingShell.match('https://example.test/app/index.html')).text(), 'working shell');
 });
+
+test('the app page sent for a missing script is never kept or served as that script', async () => {
+  const { context, caches } = setup();
+  context.fetch = async () => new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  context.req = new Request('https://example.test/app/assets/part-12345678.js');
+  const response = await vm.runInContext('assetResponse(req)', context);
+  assert.equal(response.status, 404);
+  for (const name of await caches.keys()) assert.equal(await (await caches.open(name)).match(context.req), undefined);
+
+  context.cache = await caches.open('new-shell');
+  context.page = new Response('<script src="/app/assets/part-12345678.js"></script>');
+  await assert.rejects(vm.runInContext('cacheShellResponse(cache, page)', context));
+});

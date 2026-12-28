@@ -1917,3 +1917,14 @@ test('loudness levelling turns a loud song down and can be switched off', async 
   assert.equal(c.audio.levelFactor, 1);
   assert.equal(c.state.loudnessLevelling, false);
 });
+
+test('moving a song while shuffled keeps the original order for when shuffle goes off', async t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs); await settle();
+  const original = c.state.queue.map(song => song.songKey);
+  c.toggleShuffle();
+  c.reorderQueue(1, c.state.queue.length - 1);
+  c.toggleShuffle(); c.toggleShuffle();
+  assert.equal(c.state.shuffleMode, 'off');
+  assert.deepEqual(c.state.queue.map(song => song.songKey), original);
+});

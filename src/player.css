@@ -64,9 +64,11 @@
 .expanded-progress { width: var(--deck-w); margin-top: calc(var(--s4) + 6px); }
 .expanded-progress input.playback-progress { display: block; --line-strong: color-mix(in srgb, var(--room) 74%, #fff); --faint: color-mix(in srgb, var(--room) 60%, #fff); }
 .expanded-progress__times { display: flex; align-items: center; justify-content: space-between; min-height: 28px; color: var(--muted); font-size: var(--fs-13); font-variant-numeric: tabular-nums; }
-.best-part-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: var(--r-pill); color: var(--text); font-weight: 600; }
-.best-part-btn:hover { background: var(--raised); }
-.best-part-btn svg { color: var(--accent-text); }
+.expanded-progress__bar { position: relative; }
+/* The most replayed part, a thicker stretch behind the bar. The bar takes the taps; the button is there for the keyboard. */
+.best-part { position: absolute; top: 50%; height: 14px; min-width: 14px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 55%, transparent); transform: translateY(-50%); pointer-events: none; }
+.best-part:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.expanded-progress__bar input { position: relative; }
 
 /* --- The sleeve ----------------------------------------------------------------------- */
 .sleeve { position: relative; width: var(--sleeve); container-type: inline-size; transition: opacity .2s; }
@@ -357,8 +359,8 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
    sleeve and the next records stand behind it, in whatever height is left. */
 @media (max-width: 960px) {
   .expanded-player { overflow: hidden auto; overscroll-behavior: contain; --deck-w: min(100vw - 16px, 560px); --sleeve: calc(var(--deck-w) * .755);
-    --bars: calc(56px + env(safe-area-inset-top, 0px) + max(14px, env(safe-area-inset-bottom, 0px))); --plate: calc(var(--deck-w) * .845); --keys: 82px;
-    --panel: clamp(min(158px, 26.5dvh), 100dvh - var(--bars) - var(--plate) - var(--keys) - 104px, 184px); --peek: clamp(40px, 100dvh - var(--bars) - var(--plate) - var(--keys) - var(--panel) - 12px, 190px); }
+    --bars: calc(56px + env(safe-area-inset-top, 0px) + max(14px, env(safe-area-inset-bottom, 0px))); --plate: calc(var(--deck-w) * .876); --keys: 82px;
+    --panel: clamp(116px, 100dvh - var(--bars) - var(--plate) - var(--keys) - 104px, 143px); --peek: clamp(40px, 100dvh - var(--bars) - var(--plate) - var(--keys) - var(--panel) - 12px, 190px); }
   .expanded-player__header { position: sticky; top: 0; z-index: 9; grid-template-columns: 1fr auto; height: calc(56px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px); background: inherit; }
   .expanded-player__search { display: none; }
   .expanded-player__tools { grid-column: 2; }
@@ -373,21 +375,16 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
   .turntable-shell { position: relative; z-index: 1; --pivot-x: 88%; --pivot-y: 16%; }
   .turntable { height: calc(var(--plate) + var(--panel) + var(--keys)); border-radius: 18px; box-shadow: 0 5px 0 var(--plinth-edge), 0 14px 24px rgba(0, 0, 0, .34); }
   .turntable__top { height: var(--plate); aspect-ratio: auto; }
-  .turntable__platter-bed { left: 3%; top: calc(var(--deck-w) * .03); width: 78%; }
+  .turntable__platter-bed { left: 3%; top: calc(var(--deck-w) * .03); width: 82%; }
   .turntable__armbase { width: 15%; }
 
-  /* The panel is the only place for the song's words, its time and its tools. */
-  .deck-panel { position: absolute; z-index: 7; left: 12px; right: 12px; top: var(--plate); height: var(--panel); display: flex; flex-direction: column; padding: 4px 14px 4px; overflow: hidden; border-radius: 10px; background: #14100a; box-shadow: inset 0 2px 7px rgba(0, 0, 0, .9), 0 0 0 2px #a5a99f; color: #ffb74a; transition: top .36s var(--ease), height .36s var(--ease); }
+  /* The panel is the only place for the song's words and its time. */
+  .deck-panel { position: absolute; z-index: 7; left: 12px; right: 12px; top: var(--plate); height: var(--panel); display: flex; flex-direction: column; padding: 10px 14px 4px; overflow: hidden; border-radius: 10px; background: #14100a; box-shadow: inset 0 2px 7px rgba(0, 0, 0, .9), 0 0 0 2px #a5a99f; color: #ffb74a; transition: top .36s var(--ease), height .36s var(--ease); }
   .deck-panel.is-reading { top: 12px; height: calc(var(--plate) + var(--panel) - 12px); }
-  .deck-panel__top { flex: none; display: flex; align-items: center; height: 34px; margin-right: -10px; }
-  .deck-panel__status { flex: 1; min-width: 0; overflow: hidden; font-size: var(--fs-13); font-weight: 500; font-variant-numeric: tabular-nums; opacity: .8; text-overflow: ellipsis; white-space: nowrap; }
-  .deck-panel .sleeve__tools { margin: 0; }
-  .deck-panel .sleeve__tool { color: inherit; opacity: .8; }
-  .deck-panel .sleeve__tool:hover { background: none; }
-  .deck-panel .sleeve__tool.is-on { color: #ff6a52; opacity: 1; }
-  .deck-panel__top > .sleeve__tool svg { width: 17px; height: 17px; }
+  .deck-panel__open { position: absolute; z-index: 1; top: 0; right: 0; display: grid; place-items: center; width: 44px; height: 44px; color: inherit; opacity: .8; }
+  .deck-panel__open svg { width: 17px; height: 17px; }
   /* As many whole lines as there is room for: one that does not fit wraps into a column nobody sees. */
-  .deck-panel__lines { flex: 1; min-height: 0; overflow: hidden; }
+  .deck-panel__lines { flex: 1; min-height: 0; margin-right: 26px; overflow: hidden; }
   .deck-panel__lines .sung-lines { display: flex; flex-flow: column wrap; height: 100%; font-size: 1.125rem; }
   .deck-panel__lines .sung-lines > * { width: 100%; padding-bottom: 3px; }
   .deck-panel__lines .sung-lines strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; padding-bottom: 0; margin-bottom: 3px; }
@@ -396,12 +393,11 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
   .deck-panel__words .synced-lyric-line { color: #ffb74a; opacity: .5; font-size: 1.1875rem; }
   .deck-panel__words .synced-lyric-line--past { opacity: .34; }
   .deck-panel__words .synced-lyric-line--active { color: #ffd9a0; opacity: 1; }
-  .deck-panel .expanded-progress { flex: none; width: auto; margin: 0; }
+  .deck-panel .expanded-progress { flex: none; width: auto; margin: -6px 0 0; }
   .deck-panel .expanded-progress input.playback-progress { --line-strong: #4a3818; --faint: #6d5423; }
   .deck-panel .expanded-progress__times { min-height: 26px; color: inherit; }
   .deck-panel .time-label { color: inherit; opacity: .85; }
-  .deck-panel .best-part-btn { min-height: 26px; color: inherit; font-weight: 600; }
-  .deck-panel .best-part-btn svg { color: inherit; }
+  .deck-panel .best-part { background: #a86f1c; }
 
   /* The keys, pressed into the front of the plinth */
   .turntable__front { position: absolute; left: 12px; right: 12px; bottom: 0; display: grid; grid-template-columns: 1fr 1.15fr 1.7fr 1.15fr 1fr; align-items: center; gap: 8px; height: var(--keys); padding: 0 0 3px; }

@@ -7,11 +7,11 @@ import { DeckPanel } from './DeckDisplay.jsx';
 import { SleeveBack } from './SleeveBack.jsx';
 import { readGroovePicture } from '../services/groovePictures.js';
 import { useSongLyrics } from '../services/syncedLyrics.js';
-import { useBestPartStart } from '../services/bestPart.js';
+import { BEST_PART_SECONDS, useBestPartStart } from '../services/bestPart.js';
 import { createPlaybackProgressStore } from '../services/playbackProgressStore.js';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Flame, MoreHorizontal, Search, Sliders, Sparkles } from 'lucide-react';
+import { ChevronDown, MoreHorizontal, Search, Sliders, Sparkles } from 'lucide-react';
 import { Turntable } from './Turntable.jsx';
 import { formatTime } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
@@ -108,8 +108,8 @@ export function ExpandedPlayer({
 
   const closeSleeve = () => setSleeveOpen(false);
   const openLyrics = () => setLyricsOpen(!lyricsOpen);
-  const tools = <SleeveTools song={currentSong} isLiked={isLiked} onLike={onToggleLike} shelf={shelf} onShelf={setShelf} />;
-  // A phone has no room for this: there the name is written on the cover and the tools stand in the deck's display.
+  // A phone has no room for this: there the name is written on the cover, which is tapped twice to like the song and held
+  // to put it away. The menu on top has both too.
   const about = (
     <div className="expanded-player__song">
       <div className="expanded-player__info">
@@ -117,7 +117,7 @@ export function ExpandedPlayer({
         <p className="expanded-player__artist"><a {...songLinkProps('artist', currentSong, onGoToArtist)}>{currentSong.artist}</a></p>
         {(currentSong.album || currentSong.year) && <p className="expanded-player__subtitle">{currentSong.album && <a {...songLinkProps('album', currentSong, onGoToAlbum)}>{currentSong.album}</a>}{currentSong.album && currentSong.year ? ' · ' : ''}{currentSong.year}</p>}
       </div>
-      {tools}
+      <SleeveTools song={currentSong} isLiked={isLiked} onLike={onToggleLike} shelf={shelf} onShelf={setShelf} />
     </div>
   );
   const time = <PlayerProgress player={player} aimStore={aimStore} />;
@@ -211,7 +211,7 @@ export function ExpandedPlayer({
             after={after}
             sleeveRef={sleeveRef}
             aimStore={aimStore}
-            display={stacked ? status => <DeckPanel status={status} player={player} song={currentSong} lyrics={lyrics} open={lyricsOpen} onToggle={openLyrics} tools={tools} time={time} /> : null}
+            display={stacked ? note => <DeckPanel note={note} player={player} song={currentSong} lyrics={lyrics} open={lyricsOpen} onToggle={openLyrics} time={time} /> : null}
           />
           {!stacked && time}
         </div>
@@ -230,16 +230,15 @@ function PlayerProgress({ player, aimStore }) {
   const { aim } = useSyncExternalStore(aimStore.subscribe, aimStore.getSnapshot);
   const progress = aim ?? played;
   const bestPartAt = useBestPartStart(player.currentSong, duration);
+  const bestPart = bestPartAt != null && duration > 0 ? { from: (bestPartAt / duration) * 100, to: Math.min(100, ((bestPartAt + BEST_PART_SECONDS) / duration) * 100) } : null;
   return (
     <div className="expanded-progress">
-      <ProgressSlider key={player.currentSongKey} player={player} progress={progress} held={aim != null} />
+      <div className="expanded-progress__bar">
+        {bestPart && <button type="button" className="best-part" style={{ left: `${bestPart.from}%`, width: `${bestPart.to - bestPart.from}%` }} onClick={() => player.seek(bestPart.from)} aria-label={`Play the best part, at ${formatTime(bestPartAt)}`} />}
+        <ProgressSlider key={player.currentSongKey} player={player} progress={progress} held={aim != null} mark={bestPart} />
+      </div>
       <div className="expanded-progress__times">
         <span className="time-label">{formatTime((progress / 100) * duration)}</span>
-        {bestPartAt != null && duration > 0 && (
-          <button type="button" className="best-part-btn" onClick={() => player.seek((bestPartAt / duration) * 100)} title="Jump to the most replayed part">
-            <Flame size={15} /> Best part at {formatTime(bestPartAt)}
-          </button>
-        )}
         <span className="time-label">{formatTime(duration)}</span>
       </div>
     </div>

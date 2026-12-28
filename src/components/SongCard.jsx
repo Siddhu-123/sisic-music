@@ -31,9 +31,12 @@ import deleteIcon from '../assets/song-tile/delete.png';
 // Room for nine actions down the side, so Delete is always on screen without scrolling.
 const MENU_HEIGHT = 520;
 const ROW_SLOTS = ['next', 'play', 'queue', 'playlist', 'like', 'similar'];
-// Captions over the row on touch screens, where there is no hover to reveal the full label.
-const SHORT_LABELS = { next: 'Next', queue: 'Queue', playlist: 'Playlist', similar: 'Similar' };
-const CAPTION_ROOM = 28;
+// Without hover to reveal the labels, the buttons stand in a frame around the cover with a caption under each: six
+// across the top, five down the right side, and the rest along the bottom. Nothing overlaps.
+const TOUCH_MENU = '(hover: none), (max-width: 768px)';
+const TOUCH_CELL = 66;
+const CAPTIONS = { next: 'Next', queue: 'Queue', playlist: 'Playlist', similar: 'Similar', info: 'Info', artist: 'Artist', album: 'Album', 'playlist-remove': 'Remove', download: 'Get song', duplicate: 'Duplicate', offline: 'Offline' };
+const frameCell = (index, count, inRow) => (inRow ? { gridColumn: 6 - (count - 1 - index), gridRow: 1 } : index < 5 ? { gridColumn: 6, gridRow: index + 2 } : { gridColumn: 6 - (count - 1 - index), gridRow: 7 });
 
 function sameStringList(a, b) {
   if (a === b) return true;
@@ -249,15 +252,19 @@ function SongCardMenu({
     onRemoveFromPlaylist, onPrepare, onToggleOffline, onMarkDuplicate, onRestoreDuplicate, onReview, onDelete: onDeleteReady,
   }, { isLiked, isDownloading, offline: offlineUi, playlistName: activePlaylistName }).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot], Icon: ACTION_ICONS[item.slot] }));
 
-  const renderAction = item => {
+  // Lit buttons are what the song already is; pressing one takes it back.
+  const lit = { like: isLiked && 'Liked', offline: offlineUi.status === 'saved' && 'Saved' };
+  const captionOf = ({ slot, label }) => lit[slot] || (slot === 'offline' && offlineUi.failed && 'Retry') || (slot === 'offline' && offlineUi.busy && label.replace('Saving ', '')) || CAPTIONS[slot] || label;
+
+  const renderAction = (item, index, group) => {
     const Icon = item.Icon;
-    return <button key={item.slot} type="button" role="menuitem" className={`song-prototype-action song-prototype-action--${item.slot}${item.danger ? ' is-danger' : ''}`} data-dialog-autofocus={item.slot === 'play' || undefined} onClick={event => runAction(event, item.action)} disabled={!menuOpen || item.disabled} aria-label={item.label} title={item.title || item.label}>
+    return <button key={item.slot} type="button" role="menuitem" className={`song-prototype-action song-prototype-action--${item.slot}${item.danger ? ' is-danger' : ''}${lit[item.slot] ? ' is-lit' : ''}`} style={frameCell(index, group.length, ROW_SLOTS.includes(item.slot))} data-dialog-autofocus={item.slot === 'play' || undefined} onClick={event => runAction(event, item.action)} disabled={!menuOpen || item.disabled} aria-label={item.label} title={item.title || item.label}>
       <span className="song-prototype-action__icon">
         {item.glyph && <span className="song-prototype-action__glyph" style={{ '--glyph': `url("${item.glyph}")` }} aria-hidden="true" />}
         {Icon && <Icon className="song-prototype-action__restore" size={22} strokeWidth={2.5} aria-hidden="true" />}
       </span>
       <span className="song-prototype-action__label">{item.label}</span>
-      {ROW_SLOTS.includes(item.slot) && <span className="song-prototype-action__caption" aria-hidden="true">{SHORT_LABELS[item.slot] || item.label}</span>}
+      <span className="song-prototype-action__caption" aria-hidden="true">{captionOf(item)}</span>
       {item.busy && <LoaderCircle className="song-prototype-spinner" size={18} aria-label="Downloading" />}
     </button>;
   };
@@ -414,13 +421,24 @@ export const SongCard = memo(function SongCard({
   const updateMenuPosition = useCallback(() => {
     if (!cardRef.current) return;
     const rect = cardRef.current.getBoundingClientRect();
+    if (window.matchMedia(TOUCH_MENU).matches) {
+      const height = TOUCH_CELL * 7;
+      const scale = Math.min((window.innerWidth - 16) / 352, (window.innerHeight - 40) / height, 1);
+      const middle = rect.left + (rect.width - (352 * scale)) / 2;
+      setMenuPosition({
+        left: window.innerWidth <= 768 ? (window.innerWidth - (352 * scale)) / 2 : Math.max(8, Math.min(middle, window.innerWidth - (352 * scale) - 8)),
+        top: Math.max(12, Math.min(rect.top - (TOUCH_CELL * scale), window.innerHeight - (height * scale) - 28)),
+        scale,
+      });
+      return;
+    }
     const viewportScale = Math.min((window.innerWidth - 16) / 352, (window.innerHeight - 16) / MENU_HEIGHT, 1);
     const cardScale = Math.min(rect.width / 300, rect.height / 336, 1);
-    const scale = window.innerWidth <= 768 ? viewportScale : Math.min(Math.max(cardScale, .84), viewportScale);
+    const scale = Math.min(Math.max(cardScale, .84), viewportScale);
     const stageWidth = 352 * scale;
     const stageHeight = MENU_HEIGHT * scale;
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - stageWidth - 8));
-    const top = Math.max(window.innerWidth <= 768 ? CAPTION_ROOM : 8, Math.min(rect.top - 52 * scale, window.innerHeight - stageHeight - 8));
+    const top = Math.max(8, Math.min(rect.top - 52 * scale, window.innerHeight - stageHeight - 8));
     setMenuPosition({ left, top, scale });
   }, []);
 

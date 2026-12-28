@@ -148,8 +148,10 @@ body {
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
 }
-/* Held on a touch screen, a song opens its menu; Safari would also select the text nearest to the finger. */
+/* Held on a touch screen, a song opens its menu; Safari would also select the text nearest to the finger, and lift the
+   picture under it, larger and over everything, to be dragged away. */
 @media (hover: none) and (pointer: coarse) {
+  img, a { -webkit-user-drag: none; }
   body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 }
 input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; }

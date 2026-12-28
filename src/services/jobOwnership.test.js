@@ -128,14 +128,15 @@ test('about lookup is shared by concurrent callers and cached until the token ch
   assert.equal(harness.aboutCalls(), 2);
 });
 
-test('failed about lookups are cached for the session and can recover after token change', async () => {
+test('a failed about lookup is asked again the next time, and after a token change', async () => {
   const harness = makeService({ aboutFails: true });
-  assert.equal(await harness.service.getCurrentDriveUser(), null);
-  assert.equal(await harness.service.getCurrentDriveUser(), null);
+  assert.deepEqual(await Promise.all([harness.service.getCurrentDriveUser(), harness.service.getCurrentDriveUser()]), [null, null]);
   assert.equal(harness.aboutCalls(), 1);
+  assert.equal(await harness.service.getCurrentDriveUser(), null);
+  assert.equal(harness.aboutCalls(), 2);
   harness.service._persistToken('new-test-token', Date.now() + 3600000);
   await harness.service.getCurrentDriveUser();
-  assert.equal(harness.aboutCalls(), 2);
+  assert.equal(harness.aboutCalls(), 3);
 });
 
 test('sign-out during an about lookup discards the former user', async () => {

@@ -3,14 +3,18 @@ import { useEffect, useRef, useState } from 'react';
 
 const PROGRESS_UPDATE_MS = 250;
 
-/** `held`: `progress` is a place being chosen elsewhere, so the sound's own place must not be drawn over it. */
-export function ProgressSlider({ player, progress: previewProgress, held = false }) {
+/**
+ * `held`: `progress` is a place being chosen elsewhere, so the sound's own place must not be drawn over it.
+ * `mark` ({ from, to } in percent): a tap inside it goes to its start.
+ */
+export function ProgressSlider({ player, progress: previewProgress, held = false, mark = null }) {
   const { progress: liveProgress, duration, buffered } = usePlaybackProgress(player);
   const progress = previewProgress ?? liveProgress;
   const [preview, setPreview] = useState(null);
   const inputRef = useRef(null);
   const dragRef = useRef(null);
   const committedRef = useRef(null);
+  const pressXRef = useRef(0);
   const { isPlaying, seek, audioRef, currentSongKey } = player;
   const displayed = preview ?? progress;
 
@@ -53,7 +57,7 @@ export function ProgressSlider({ player, progress: previewProgress, held = false
     value={safeDisplayed} disabled={!safeDuration} aria-label="Playback position"
     aria-valuetext={safeDuration ? `${Math.floor(safeDisplayed / 100 * safeDuration)} of ${Math.floor(safeDuration)} seconds` : undefined}
     style={{ '--progress': `${safeDisplayed}%`, '--buffered': `${Math.max(safeBuffered, safeDisplayed)}%` }}
-    onPointerDown={event => { committedRef.current = null; dragRef.current = Number(event.currentTarget.value); event.currentTarget.setPointerCapture?.(event.pointerId); }}
+    onPointerDown={event => { pressXRef.current = event.clientX; committedRef.current = null; dragRef.current = Number(event.currentTarget.value); event.currentTarget.setPointerCapture?.(event.pointerId); }}
     onChange={event => {
       const value = Number(event.currentTarget.value);
       if (committedRef.current === value) return;
@@ -61,7 +65,13 @@ export function ProgressSlider({ player, progress: previewProgress, held = false
       else seek(value);
     }}
     onKeyDown={() => { committedRef.current = null; }}
-    onPointerUp={() => { const value = dragRef.current; committedRef.current = value; cancel(); if (value != null) seek(value); }}
+    onPointerUp={event => {
+      const value = dragRef.current, box = event.currentTarget.getBoundingClientRect(), at = (event.clientX - box.left) / box.width * 100;
+      const onMark = mark && Math.abs(event.clientX - pressXRef.current) < 6 && at >= mark.from && at <= mark.to;
+      committedRef.current = value;
+      cancel();
+      if (value != null) seek(onMark ? mark.from : value);
+    }}
     onPointerCancel={cancel} onLostPointerCapture={cancel} onBlur={cancel}
   />;
 }

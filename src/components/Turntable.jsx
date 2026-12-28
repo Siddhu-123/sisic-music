@@ -555,7 +555,7 @@ export function Turntable({ player, song, artwork, lyrics, lyricsOpen, onToggleL
 
         </div>
 
-        {display?.(status)}
+        {display?.(note)}
 
         <div className="turntable__front" role="group" aria-label="Turntable controls">
           <button type="button" className={`turntable__start${running && !stopped ? ' is-on' : ''}${stage === 'press' ? ' is-pressed' : ''}`} onClick={player.togglePlay} aria-label={running ? 'Pause' : 'Play'} title={running ? 'Stop' : 'Start'}>
