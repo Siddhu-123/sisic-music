@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { importWithRetry, isChunkLoadError } from './lazyWithRetry.js';
+import { importWithRetry, isChunkLoadError, forgetFailedLoads, lazyWithRetry } from './lazyWithRetry.js';
 
 describe('lazyWithRetry', () => {
   it('detects stale deployment chunk errors across browser messages', () => {
@@ -41,5 +41,21 @@ describe('lazyWithRetry', () => {
       /Failed to fetch dynamically imported module/,
     );
     assert.equal(failedCalls, 2);
+  });
+
+  it('loads a view again after its load failed for good, once the failures are forgotten', async () => {
+    let calls = 0, down = true;
+    const View = lazyWithRetry(async () => { calls += 1; if (down) throw new Error('offline'); return { Panel: () => 'here' }; }, 'Panel');
+    const show = async () => { for (;;) { const { type } = View({}); try { return type._init(type._payload)({}); } catch (thrown) { if (!thrown?.then) throw thrown; await thrown.then(() => {}, () => {}); } } };
+    await assert.rejects(show(), /offline/);
+    await assert.rejects(show(), /offline/);
+    assert.equal(calls, 1, 'React keeps the failure');
+    down = false;
+    forgetFailedLoads();
+    assert.equal(await show(), 'here');
+    assert.equal(calls, 2);
+    forgetFailedLoads();
+    assert.equal(await show(), 'here');
+    assert.equal(calls, 2, 'a view that loaded is not loaded again');
   });
 });

@@ -4,12 +4,21 @@ import Dexie from 'dexie';
 import { asSongRecord, getPlaylistKey, getSongKey } from './songIdentity.js';
 import { parseDurationSeconds } from './services/downloadPolicy.js';
 import { sanitizeRhythm } from './services/djBeatMath.js';
-import { activeDeletedPlaylistKeys, buildDrivePlaylistSnapshot } from './services/playlistSyncPolicy.js';
+import { activeDeletedPlaylistKeys, buildDrivePlaylistSnapshot, mergePlaylists } from './services/playlistSyncPolicy.js';
 import { formatStorageError, runWithQuotaGuard } from './services/storageQuota.js';
 import { createNewestPlaybackEventsReader, getPlaybackSummaries, schedulePlaybackRetention } from './services/playbackRetention.js';
 import { useSteadySongs } from './hooks/useSteadySongs.js';
+import { forAccount, setOwnerStore } from './services/accountStore.js';
 
-export const db = new Dexie('SisicMusicDB');
+export const db = new Dexie(forAccount('SisicMusicDB'));
+const OWNED = ['songs', 'playlists', 'playbackEvents', 'syncOutbox'];
+setOwnerStore(decide => db.transaction('rw', db.metadata, ...OWNED.map(name => db.table(name)), async () => {
+  const owner = (await db.metadata.get('owner'))?.value || '';
+  const counts = await Promise.all(OWNED.map(name => db.table(name).count()));
+  const next = decide(owner, counts.every(count => !count));
+  if (next !== owner) await db.metadata.put({ key: 'owner', value: next });
+  return next;
+}));
 
 const LEGACY_AUDIO_FIELDS = new Set([
   'blob',
@@ -360,7 +369,9 @@ function withoutLegacyAudioState(song) {
 async function putPlaylistMembership(tables, playlistName, songKey, source = 'spotify') {
   if (!playlistName) return false;
   const playlistKey = getPlaylistKey(playlistName);
-  await tables.playlists.put({ playlistKey, name: playlistName, source, updatedAt: new Date().toISOString() });
+  // An imported playlist stays one when a song is added here: it tells the account's other devices that the export is in.
+  const before = (await tables.playlists.get(playlistKey))?.source;
+  await tables.playlists.put({ playlistKey, name: playlistName, source: String(before).startsWith('spotify') ? before : source, updatedAt: new Date().toISOString() });
   await tables.playlistSongs.put({
     playlistKey,
     songKey,
@@ -404,6 +415,7 @@ export async function upsertSongToDb(input, playlistName = '') {
     if (playlistName) {
       await clearPlaylistDeleteTombstones(db, getPlaylistKey(playlistName));
       await putPlaylistMembership(db, playlistName, incoming.songKey, input.source || 'spotify');
+      await playlistsChanged();
     }
     return await db.songs.where('songKey').equals(incoming.songKey).first();
   }));
@@ -526,10 +538,15 @@ export async function updateSyncOutbox(opId, updates = {}, claimId = null) {
     const existing = await db.syncOutbox.get(opId);
     if (!existing || (claimId && existing.claimId !== claimId)) return null;
     const next = { ...existing, ...updates, updatedAt: jobTimestamp() };
-    await db.syncOutbox.put(next);
+    // Only what still has to be sent is kept; the change itself is in its own table.
+    if (next.status === 'done') await db.syncOutbox.delete(opId);
+    else await db.syncOutbox.put(next);
     return next;
   });
 }
+
+/** Rows that earlier versions kept after sending them. */
+export const forgetSentOutbox = () => db.syncOutbox.where('status').equals('done').delete();
 
 export async function updateSongPipelineStatus(songKey, updates = {}) {
   const song = await db.songs.where('songKey').equals(songKey).first();
@@ -571,6 +588,9 @@ function songNeedsDbUpdate(previous, merged) {
   return false;
 }
 
+// Noted together with the change itself, so closing the app in between cannot leave a change that is never sent.
+const playlistsChanged = () => enqueueSyncOutbox({ entityType: 'playlist-index', entityKey: 'playlists' });
+
 export async function addSongToPlaylist(songInput, playlistName, source = 'sisic') {
   const song = normalizeSongInput(songInput);
   const cleanName = String(playlistName || '').trim();
@@ -587,6 +607,7 @@ export async function addSongToPlaylist(songInput, playlistName, source = 'sisic
       await db.songs.add(merged);
     }
     await putPlaylistMembership(db, cleanName, song.songKey, source);
+    await playlistsChanged();
     return shouldWriteSong ? await db.songs.where('songKey').equals(song.songKey).first() : previous;
   }));
 }
@@ -601,12 +622,15 @@ export async function addSongsToPlaylist(songs, playlistName, source = 'sisic') 
 export async function removeSongFromPlaylist(songKeyOrSong, playlistKey) {
   const songKey = typeof songKeyOrSong === 'string' ? songKeyOrSong : getSongKey(songKeyOrSong);
   if (!songKey || !playlistKey) return false;
-  await db.playlistSongs.delete([playlistKey, songKey]);
+  await removeSongsFromPlaylist([songKey], playlistKey);
   return true;
 }
 
 export async function removeSongsFromPlaylist(songKeys, playlistKey) {
-  await db.playlistSongs.bulkDelete(songKeys.map(songKey => [playlistKey, songKey]));
+  await db.transaction('rw', db.playlistSongs, db.syncOutbox, async () => {
+    await db.playlistSongs.bulkDelete(songKeys.map(songKey => [playlistKey, songKey]));
+    await playlistsChanged();
+  });
 }
 
 export async function markSongPlayable(songKeyOrSong, driveFileId) {
@@ -643,18 +667,24 @@ export async function createPlaylist(name) {
     if (existing) return existing;
     const playlist = { playlistKey, name: cleanName, source: 'sisic', updatedAt: new Date().toISOString() };
     await db.playlists.put(playlist);
+    await playlistsChanged();
     return playlist;
   }));
 }
 
+async function dropPlaylist(playlistKey) {
+  await db.playlistSongs.where('playlistKey').equals(playlistKey).delete();
+  await db.playlists.delete(playlistKey);
+}
+
 export async function deletePlaylist(playlistKey) {
   if (!playlistKey) return null;
-  return await db.transaction('rw', db.playlists, db.playlistSongs, async () => {
+  return await db.transaction('rw', db.playlists, db.playlistSongs, db.syncOutbox, async () => {
     const existing = await db.playlists.get(playlistKey);
     if (!existing) return null;
     const songs = await db.playlistSongs.where('playlistKey').equals(playlistKey).toArray();
-    await db.playlistSongs.where('playlistKey').equals(playlistKey).delete();
-    await db.playlists.delete(playlistKey);
+    await dropPlaylist(playlistKey);
+    await enqueueSyncOutbox({ entityType: 'playlist-delete', entityKey: playlistKey, payload: { playlistKey, name: existing.name } });
     return {
       playlist: existing,
       songKeys: songs.map(s => s.songKey),
@@ -680,22 +710,47 @@ export async function restorePlaylist(playlist, songKeys = []) {
         addedAt: Date.now(),
       });
     }
+    await playlistsChanged();
     return true;
   });
 }
 
-export async function recordPlaybackEvent(event = {}) {
+/** Kept here and noted for the account in one step. `sendAfter`: until then this page sends it by itself. */
+export async function recordPlaybackEvent(event = {}, { sendAfter = '' } = {}) {
   if (!event?.id) return null;
   const row = { eventId: event.id, ...event };
-  await runWithQuotaGuard(() => db.playbackEvents.put(row));
+  await runWithQuotaGuard(() => db.transaction('rw', db.playbackEvents, db.syncOutbox, async () => {
+    await db.playbackEvents.put(row);
+    await enqueueSyncOutbox({ entityType: 'playback-event', entityKey: event.id, payload: event, nextAttemptAt: sendAfter });
+  }));
   return row;
 }
 
-export async function syncLibraryToDb(songs) {
-  const syncResult = await runWithQuotaGuard(() => db.transaction('rw', db.songs, db.playlists, db.playlistSongs, db.metadata, async () => {
+/** The account has these events. */
+export async function playbackEventsSent(events) {
+  const ids = new Set(events.map(event => event.id));
+  await db.syncOutbox.where('entityType').equals('playback-event').filter(item => ids.has(item.entityKey)).delete();
+}
+
+const IMPORTED_LINKS = 'importedLinks';
+/** Whether this device remembers which songs of the Spotify export it has put into playlists. */
+export const knowsImportedLinks = async () => Boolean((await db.metadata.get(IMPORTED_LINKS))?.value || (!await db.metadata.get(IMPORTED_LINKS) && await db.metadata.get('lastSync')));
+
+/**
+ * A song of the export goes into its playlist once: when it is missing there later, it was taken out.
+ * `alreadyLinked`: the account has the playlists of the export already, from another device.
+ */
+export async function syncLibraryToDb(songs, { alreadyLinked = false } = {}) {
+  const syncResult = await runWithQuotaGuard(() => db.transaction('rw', db.songs, db.playlists, db.playlistSongs, db.metadata, db.syncOutbox, async () => {
     let added = 0;
     let updated = 0;
     let playlistLinks = 0;
+    let newLinks = 0;
+    const remembered = await db.metadata.get(IMPORTED_LINKS);
+    const known = new Set(remembered?.value || []), before = known.size;
+    const knownPlaylists = new Set([...known].map(link => link.split('\n')[0]));
+    // Before this was remembered, every sync put all of them in.
+    const allIn = !remembered?.value && (alreadyLinked || (!remembered && Boolean(await db.metadata.get('lastSync'))));
 
     for (const raw of songs) {
       const incoming = normalizeSongInput(raw);
@@ -709,10 +764,19 @@ export async function syncLibraryToDb(songs) {
         added++;
       }
       if (raw.playlistName) {
-        const linked = await putPlaylistMembership(db, raw.playlistName, incoming.songKey, raw.source || 'spotify');
-        if (linked) playlistLinks++;
+        playlistLinks++;
+        const playlistKey = getPlaylistKey(raw.playlistName), link = `${playlistKey}\n${incoming.songKey}`;
+        if (known.has(link)) continue;
+        if (!allIn && knownPlaylists.has(playlistKey) && !await db.playlists.get(playlistKey)) continue; // deleted here
+        known.add(link);
+        if (allIn) continue;
+        await putPlaylistMembership(db, raw.playlistName, incoming.songKey, raw.source || 'spotify');
+        newLinks++;
       }
     }
+    if (newLinks) await playlistsChanged();
+    if (known.size > before) await db.metadata.put({ key: IMPORTED_LINKS, value: [...known] });
+    else if (!remembered && !playlistLinks && !await db.metadata.get('lastSync')) await db.metadata.put({ key: IMPORTED_LINKS, value: null }); // not asked for yet
 
     await db.metadata.put({ key: 'lastSync', value: new Date().toISOString() });
     return { added, updated, playlistLinks, totalSongs: await db.songs.count() };
@@ -762,23 +826,38 @@ export async function syncPlaylistIndexToDb(playlists = []) {
   });
 }
 
-/** Turns this device's playlists from `before` into `after`, and leaves alone what is the same in both. */
+/**
+ * Brings to this device what the account has. `after` was worked out from this device's playlists as they were `before`;
+ * what has been changed here since then stays, and is noted for the next save.
+ */
 export async function applyPlaylistChanges(before, after) {
+  if (before === after) return;
+  await db.transaction('rw', db.playlists, db.playlistSongs, db.syncOutbox, async () => {
+    const now = await getPlaylistSnapshotForDrive();
+    await changePlaylists(now, mergePlaylists(before, now, after));
+  });
+}
+
+async function changePlaylists(before, after) {
   const old = new Map(before.map(item => [item.playlistKey, item])), wanted = new Set(after.map(item => item.playlistKey));
   const changed = [];
   for (const playlist of after) {
     const previous = old.get(playlist.playlistKey), had = new Set(previous?.songKeys), keeps = new Set(playlist.songKeys);
     const added = playlist.songKeys.filter(key => !had.has(key)), gone = (previous?.songKeys || []).filter(key => !keeps.has(key));
     if (!previous || added.length || previous.name !== playlist.name) changed.push({ ...playlist, songKeys: added });
-    if (gone.length) await removeSongsFromPlaylist(gone, playlist.playlistKey);
+    if (gone.length) await db.playlistSongs.bulkDelete(gone.map(songKey => [playlist.playlistKey, songKey]));
   }
+  // Deleted here, but changed on another device since, so it stays: the noted deletion must not take it away later.
+  for (const { playlistKey } of changed) if (!old.has(playlistKey)) await clearPlaylistDeleteTombstones(db, playlistKey);
   await syncPlaylistIndexToDb(changed);
-  for (const playlist of before) if (!wanted.has(playlist.playlistKey)) await deletePlaylist(playlist.playlistKey);
+  for (const playlist of before) if (!wanted.has(playlist.playlistKey)) await dropPlaylist(playlist.playlistKey);
 }
 
 /** The playlists this device and the account last agreed on: `{ playlists, updatedAt }`. */
 export const readPlaylistBase = async () => (await db.metadata.get('playlistBase'))?.value || null;
 export const writePlaylistBase = value => db.metadata.put({ key: 'playlistBase', value });
+/** Reads and writes the playlists and that base as one step, which another tab cannot come between. */
+export const withPlaylists = work => db.transaction('rw', db.playlists, db.playlistSongs, db.syncOutbox, db.metadata, work);
 
 export async function getPlaylistSnapshotForDrive({ excludePlaylistKeys = [] } = {}) {
   const pendingDeletes = await db.syncOutbox
@@ -1162,6 +1241,7 @@ const newestFirst = rows => [...rows].sort((a, b) => String(b.updatedAt || '').l
 // Each query observes one table. Telemetry/outbox writes retain the grid's rows and derived objects.
 export function useLibrarySnapshot() {
   useEffect(() => {
+    forgetSentOutbox().catch(() => {}); // only costs a little reading
     schedulePlaybackRetention(db);
     const timer = setInterval(() => schedulePlaybackRetention(db), 24 * 60 * 60 * 1000);
     return () => clearInterval(timer);

@@ -91,7 +91,7 @@ export function readFrameTable(bytes) {
 async function openMp4(song, head) {
   let at = 0, bytes = head;
   while (at < song.size) {
-    if (at + 16 > bytes.length) bytes = null;
+    if (bytes && at + 16 > bytes.length) bytes = null; // past the head: read box by box
     const top = bytes ? bytes.subarray(at, at + 16) : await readBytes(song, at, at + 16);
     const view = new DataView(top.buffer, top.byteOffset, top.length);
     let size = view.getUint32(0);

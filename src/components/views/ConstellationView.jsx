@@ -1,6 +1,6 @@
 import { displayTrackTitle } from '../../services/titleClean.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronUp, Hand, Layers, ListPlus, LocateFixed, Minus, MoreHorizontal, Play, Plus, Rotate3d, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronUp, Hand, Layers, ListEnd, LocateFixed, Minus, MoreHorizontal, Play, Plus, Rotate3d, SlidersHorizontal, X } from 'lucide-react';
 import {
   chooseGalaxySpace,
   describeGalaxyTrackAndTransition,
@@ -16,6 +16,7 @@ import { useCompactLayout } from '../../hooks/useCompactLayout.js';
 import { useSongMenu } from '../../hooks/useSongMenu.js';
 import { PhoneSheet } from '../PhoneLayout.jsx';
 import { AsyncArtworkImage } from '../AsyncArtworkImage.jsx';
+import { countOf } from '../../utils/format.js';
 import '../../galaxy.css';
 
 const HIT_RADIUS_PX = 28;
@@ -1262,7 +1263,6 @@ export function ConstellationView({
     [selectedGroup],
   );
 
-  const countLabel = count => `${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}`;
   const spaceName = space.audio?.model || 'tags';
   const anchorTitle = tasteOverlay.anchorTrack ? displayTrackTitle(tasteOverlay.anchorTrack) : '';
   const closeSheet = () => { setPhoneSheet(''); setHoveredCategory(''); };
@@ -1342,7 +1342,7 @@ export function ConstellationView({
               onFocus={() => setHoveredCategory(label)}
               onBlur={() => setHoveredCategory('')}
             >
-              <i /><span><strong>{label}</strong><small title={fit === null ? undefined : 'Average of how well its songs fit your taste'}>{countLabel(categorySongs.length)}{fit === null ? '' : `, ${fit}% your taste`}</small></span>
+              <i /><span><strong>{label}</strong><small title={fit === null ? undefined : 'Average of how well its songs fit your taste'}>{countOf(categorySongs.length, 'song')}{fit === null ? '' : `, ${fit}% your taste`}</small></span>
             </button>
             {onPlayGroup && playable.length > 0 && <button type="button" className="icon-btn" aria-label={`Play ${label}`} title={`Play ${label}`} onClick={() => { onPlayGroup(playable); closeSheet(); }}><Play size={16} fill="currentColor" /></button>}
           </li>
@@ -1366,7 +1366,7 @@ export function ConstellationView({
     </div>
   );
   const mapNote = placed < points.length && (
-    <p className="galaxy-note">{countLabel(points.length - placed)} not analysed yet, so {points.length - placed === 1 ? 'it sits' : 'they sit'} beside others by the same artist.</p>
+    <p className="galaxy-note">{countOf(points.length - placed, 'song')} not analysed yet, so {points.length - placed === 1 ? 'it sits' : 'they sit'} beside others by the same artist.</p>
   );
 
   // While a category or tag is chosen, everything else fades; this says so and undoes it.
@@ -1374,7 +1374,7 @@ export function ConstellationView({
     <div className="galaxy-filter">
       {categories.includes(selectedGroup) && <i style={{ background: categoryColour(selectedGroup.label) }} />}
       <span>{selectedGroup.label}</span>
-      {onPlayGroup && playableGroupSongs.length > 0 && <button type="button" aria-label={`Play ${selectedGroup.label}`} title="Play these songs" onClick={() => onPlayGroup(playableGroupSongs)}><Play size={15} fill="currentColor" /></button>}
+      {onPlayGroup && playableGroupSongs.length > 0 && <button type="button" aria-label={`Play ${selectedGroup.label}`} title="Play these songs" onClick={() => onPlayGroup(playableGroupSongs)}><Play size={16} fill="currentColor" /></button>}
       <button type="button" aria-label="Show the whole galaxy" title="Show the whole galaxy" onClick={() => setSelectedCategory('')}><X size={16} /></button>
     </div>
   );
@@ -1391,12 +1391,12 @@ export function ConstellationView({
           {shownPoint.artist && <a {...songLinkProps('artist', shownPoint, onGoToArtist)}>{shownPoint.artist}</a>}
         </div>
         {songMenu.open && <button type="button" className="icon-btn" aria-haspopup="dialog" aria-label="Song options" title="Song options" onClick={() => songMenu.open(shownPoint, shownPoint === currentPoint ? null : () => playSong(shownPoint))}><MoreHorizontal size={20} /></button>}
-        {selectedPoint && !isCompact && <button type="button" className="icon-btn" aria-label="Clear chosen song" onClick={() => setSelectedKey('')}><X size={18} /></button>}
+        {selectedPoint && !isCompact && <button type="button" className="icon-btn" aria-label="Clear chosen song" onClick={() => setSelectedKey('')}><X size={20} /></button>}
       </div>
       {shownPoint !== currentPoint && (
         <div className="button-row">
           <button type="button" className="btn-primary" onClick={() => { playSong(shownPoint); closeSheet(); }}><Play size={16} fill="currentColor" /> Play</button>
-          {onAddToQueue && <button type="button" className="panel-action-btn" onClick={() => onAddToQueue(shownPoint)}><ListPlus size={16} /> Add to queue</button>}
+          {onAddToQueue && <button type="button" className="panel-action-btn" onClick={() => onAddToQueue(shownPoint)}><ListEnd size={16} /> Add to queue</button>}
         </div>
       )}
       <dl className="facts">
@@ -1453,7 +1453,7 @@ export function ConstellationView({
           );
         })}
       </ol>
-      {onAddAllToQueue && <button type="button" className="panel-action-btn" onClick={() => { onAddAllToQueue?.(topGlowingSongs); setPhoneSheet(''); }}><ListPlus size={16} /> Queue {topGlowingSongs.length === 1 ? 'it' : `these ${topGlowingSongs.length}`}</button>}
+      {onAddAllToQueue && <button type="button" className="panel-action-btn" onClick={() => { onAddAllToQueue?.(topGlowingSongs); setPhoneSheet(''); }}><ListEnd size={16} /> Add all to queue</button>}
     </section>
   );
 
@@ -1494,19 +1494,19 @@ export function ConstellationView({
         </span>
 
         <div className="galaxy-top" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
-          <div className="galaxy-title"><h1>Galaxy</h1>{!isCompact && !filterBar && <p>{countLabel(points.length)}</p>}</div>
+          <div className="galaxy-title"><h1>Galaxy</h1>{!isCompact && !filterBar && <p>{countOf(points.length, 'song')}</p>}</div>
           {isCompact ? (
             <>
-              {filterBar || <button type="button" className="galaxy-btn" aria-haspopup="dialog" onClick={() => setPhoneSheet('categories')}><Layers size={17} /> Categories</button>}
-              <button type="button" className="galaxy-btn galaxy-btn--round" aria-label="Back to the middle" onClick={resetView}><LocateFixed size={19} /></button>
-              <button type="button" className="galaxy-btn galaxy-btn--round" aria-label="Galaxy options" aria-haspopup="dialog" onClick={() => setPhoneSheet('options')}><SlidersHorizontal size={19} /></button>
+              {filterBar || <button type="button" className="galaxy-btn" aria-haspopup="dialog" onClick={() => setPhoneSheet('categories')}><Layers size={16} /> Categories</button>}
+              <button type="button" className="galaxy-btn galaxy-btn--round" aria-label="Back to the middle" onClick={resetView}><LocateFixed size={20} /></button>
+              <button type="button" className="galaxy-btn galaxy-btn--round" aria-label="Galaxy options" aria-haspopup="dialog" onClick={() => setPhoneSheet('options')}><SlidersHorizontal size={20} /></button>
             </>
           ) : (
             <>
               {filterBar}
               {highlightControl}
               <details ref={popoverRef} className="galaxy-options" open={effectivePopoverOpen} onToggle={event => setPopoverOpen(event.currentTarget.open)}>
-                <summary className="galaxy-btn galaxy-btn--round" aria-label="Galaxy options" title="Galaxy options"><SlidersHorizontal size={18} /></summary>
+                <summary className="galaxy-btn galaxy-btn--round" aria-label="Galaxy options" title="Galaxy options"><SlidersHorizontal size={20} /></summary>
                 <div className="galaxy-options__panel">{optionsBody}</div>
               </details>
             </>
@@ -1517,7 +1517,7 @@ export function ConstellationView({
             {viewControl}
             {dragControl}
             {zoomControl}
-            <button type="button" className="galaxy-btn galaxy-btn--round" onClick={resetView} aria-label="Back to the middle" title="Back to the middle"><LocateFixed size={18} /></button>
+            <button type="button" className="galaxy-btn galaxy-btn--round" onClick={resetView} aria-label="Back to the middle" title="Back to the middle"><LocateFixed size={20} /></button>
           </div>
         )}
 
@@ -1536,7 +1536,7 @@ export function ConstellationView({
                 {tasteOverlay.hasSignal && hoveredMetric.focusPct != null ? `, ${formatPercentile(hoveredMetric.focusPct)} for your taste` : ''}
                 {hoveredMetric.similarity != null && hoveredSong.songKey !== tasteOverlay.anchorSongKey ? `, ${formatSimilarity(hoveredMetric.similarity)} similar` : ''}
                 {hoveredMetric.canonicalPlays > 0
-                  ? `, ${hoveredMetric.canonicalPlays} ${hoveredMetric.canonicalPlays === 1 ? 'play' : 'plays'}`
+                  ? `, ${countOf(hoveredMetric.canonicalPlays, 'play')}`
                   : (hoveredMetric.plays > 0 ? `, started ${hoveredMetric.plays} times` : '')}
               </span>
             )}
@@ -1555,14 +1555,14 @@ export function ConstellationView({
                 </span>
                 <span className="track-row__name">
                   <strong>{selectedPoint ? displayTrackTitle(shownPoint.track) : nextTitle}</strong>
-                  <small>{selectedPoint ? shownPoint.artist : `${countLabel(topGlowingSongs.length)}${nextTitle === 'Try next' ? '' : ' to try next'}`}</small>
+                  <small>{selectedPoint ? shownPoint.artist : `${countOf(topGlowingSongs.length, 'song')}${nextTitle === 'Try next' ? '' : ' to try next'}`}</small>
                 </span>
                 {!selectedPoint && <ChevronUp size={20} />}
               </button>
             ) : <p>Tap a star to see the song. Tap it again to play.</p>}
             {selectedPoint && (
               <>
-                {onAddToQueue && <button type="button" className="icon-btn" aria-label="Add to queue" onClick={() => onAddToQueue(selectedPoint)}><ListPlus size={20} /></button>}
+                {onAddToQueue && <button type="button" className="icon-btn" aria-label="Add to queue" onClick={() => onAddToQueue(selectedPoint)}><ListEnd size={20} /></button>}
                 {selectedPoint !== currentPoint && <button type="button" className="galaxy-card__play" aria-label={`Play ${displayTrackTitle(selectedPoint.track)}`} onClick={() => playSong(selectedPoint)}><Play size={20} fill="currentColor" /></button>}
                 <button type="button" className="icon-btn" aria-label="Clear chosen song" onClick={() => setSelectedKey('')}><X size={20} /></button>
               </>

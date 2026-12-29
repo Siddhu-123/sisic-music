@@ -4,7 +4,6 @@ import {
   compareSongSimilarity,
   findSimilarSongMatch,
   getSongKey,
-  jobFilePrefix,
 } from '../songIdentity.js';
 import { MAX_PLAYBACK_LOG_EVENTS, PLAYBACK_LOG_SCHEMA_VERSION, mergePlaybackLog, sanitizeEvent, driveLogToEvents } from './playbackLogSync.js';
 import { cleanImportedFilename } from '../importIdentity.js';
@@ -12,7 +11,7 @@ import { tokenExpiryFromResponse } from './driveAuth.js';
 import { getKnownDurationSeconds } from './downloadPolicy.js';
 import { getDriveAudioStreamUrl } from './driveStream.js';
 import { sanitizeRhythm } from './djBeatMath.js';
-import { mergeDriveIndexes } from './driveIndexMerge.js';
+import { mergeDriveIndexes, sameIndex } from './driveIndexMerge.js';
 import { forgetHomeTaste } from './homeTaste.js';
 import { clearIndexCopies, keepIndexCopy, packText, readIndexCopy, unpackText } from './indexCopies.js';
 import { canActOnJob, jobNeedsRequesterDecision } from './jobOwnership.js';
@@ -25,8 +24,9 @@ import {
   refreshAccessTokenWithWorker,
   clearStoredRefreshToken,
   revokeGoogleToken,
-  REFRESH_TOKEN_STORAGE_KEY,
+  clearPersistentRefreshToken,
 } from './cloudflareAuth.js';
+import { currentAccount, enterAccount, isSignedOut, noteAnyoneMayComeNext, rememberSignedOut, sessionName } from './accountStore.js';
 
 // Full Drive access is required by default because the local worker and the
 // browser may create and update the shared index files through different OAuth
@@ -56,8 +56,33 @@ const START_FILENAMES = new Set([
   'sisic-lyrics.json', 'sisic-best-part.json', 'sisic-covers.json', 'sisic-styles.json', 'sisic-sound.json', 'sisic-grooves.bin', 'vectors-v4.json',
 ]);
 const START_LISTING_MS = 15000;
+// Two devices that both found no list each make one. Files made this close together are that; older copies are not touched.
+const MADE_TOGETHER_MS = 2 * 60 * 1000;
+// Drive's search finds a list, and also one that was merged into another and put in the trash while the merge is not finished.
+const IN_USE = "(trashed=false or appProperties has { key='sisicMerging' and value='true' })";
+const INDEX_FILE_FIELDS = 'files(id,name,createdTime,modifiedTime,appProperties,version,headRevisionId,trashed)';
+
+/** The file every device uses when there are several of one name, and those to be merged into it. */
+function chooseIndexFile(files, filename) {
+  if (files.length < 2) return { file: files[0] || null, extras: [] };
+  const time = (file, field) => Date.parse(file[field]) || 0;
+  const byAge = [...files].sort((a, b) => time(a, 'createdTime') - time(b, 'createdTime') || (a.id < b.id ? -1 : 1));
+  if (time(byAge.at(-1), 'createdTime') - time(byAge[0], 'createdTime') < MADE_TOGETHER_MS) return { file: byAge[0], extras: byAge.slice(1) };
+  // Copies from long ago: the one the Mac worker uses too.
+  const marked = files.filter(file => file.appProperties?.sisicIndexName === filename);
+  return { file: (marked.length ? marked : files).reduce((a, b) => (time(b, 'modifiedTime') > time(a, 'modifiedTime') ? b : a)), extras: [] };
+}
+async function nameAfter(parts) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(parts)));
+  return `song-${Array.from(new Uint8Array(digest, 0, 16), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+// A copy uploaded for an import is used again only while it is young, and thrown away only when it is old. So nobody
+// throws away what someone else is about to use.
+const SOURCE_REUSE_MS = 12 * 60 * 60 * 1000;
+const SOURCE_KEEP_MS = 24 * 60 * 60 * 1000;
 const CLIENT_INSTANCE_STORAGE_KEY = 'sisic_client_instance_id';
 const JOB_FILE_FIELDS = 'files(id,name,modifiedTime,appProperties)';
+const ACTIVE_JOB_STATUSES = ['queued', 'downloading'];
 const AUDIO_FILE_FIELDS = 'files(id,name,mimeType,size,modifiedTime,appProperties)';
 const FILE_METADATA_FIELDS = 'id,name,mimeType,size,appProperties,trashed';
 
@@ -183,6 +208,32 @@ function candidateSourceUrl(candidate = {}) {
   const videoId = String(candidate.videoId || candidate.id || '').trim();
   return videoId ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}` : '';
 }
+
+/** Whether these deletions are of this entry. A file that came after the deleted one, under the same song, is not meant. */
+const isDeletedBy = (deletions, item) => deletions.some(({ songKey, previousDriveFileId }) => (
+  item.driveFileId && previousDriveFileId ? item.driveFileId === previousDriveFileId : item.songKey === songKey));
+
+/** Which file of which song a Deleted entry is about. */
+const deletionId = ({ songKey, previousDriveFileId }) => `${songKey} ${previousDriveFileId || ''}`;
+
+/** Older requests did not all say which file they replace; these are the other signs of it. */
+const isReplacementJob = job => Boolean(job.replacementForFileId || job.previousUploadedFileId || job.replacementStatus
+  || job.qualityStatus === 'pending-replacement' || job.reviewAction === 'reject-video');
+const hasSource = job => Boolean(job.sourceVideoId || job.selectedSourceUrl || job.sourceUrl);
+// Older requests can hold the length under these names too, and the worker reads them when durationSeconds is empty.
+const NO_OTHER_LENGTH = { durationMs: undefined, duration_ms: undefined, duration: undefined, source_duration: undefined };
+
+/** A job's length, only when it is known to describe the song and not one particular video or the file being replaced. */
+function catalogueLength(job) {
+  if (job.durationLimitExceeded) return null;
+  const trusted = job.durationSource
+    ? job.durationSource === 'catalogue'
+    : !(isReplacementJob(job) || hasSource(job) || job.reviewAction === 'accepted-candidate');
+  return (trusted && job.durationSeconds) || null;
+}
+
+/** Waiting since before lengths said where they come from: the replaced file's length would reject the right song. */
+const holdsReplacedLength = job => Boolean(job.status === 'queued' && isReplacementJob(job) && !hasSource(job) && getKnownDurationSeconds(job) && !catalogueLength(job));
 
 function candidateIdentity(candidate = {}) {
   return String(candidate.candidateId || candidate.videoId || candidate.id || candidate.url || candidate.webpage_url || '').trim();
@@ -323,6 +374,8 @@ function normalizeDeletedEntry(songInput = {}, extra = {}) {
     deletedAt: extra.deletedAt || new Date().toISOString(),
     reason: extra.reason || 'ready-offload',
     previousDriveFileId: extra.previousDriveFileId || song.driveFileId || '',
+    // Written before the file is touched and taken off when the song is out of every list, so any device can finish it.
+    ...(extra.pending && { pending: true }),
   };
 }
 
@@ -359,7 +412,7 @@ export class GoogleDriveService {
     safeStorageRemove(EXPIRY_STORAGE_KEY);
     safeStorageRemove(TOKEN_SCOPE_STORAGE_KEY);
     safeStorageRemove(TOKEN_VERSION_STORAGE_KEY);
-    safeStorageRemove(REFRESH_TOKEN_STORAGE_KEY);
+    clearPersistentRefreshToken();
 
     // GIS / cross-origin worker mode keeps the access token in sessionStorage so a reload does not
     // ask to sign in again. Same-origin (Option H) mode never stores it: the HttpOnly session
@@ -389,6 +442,7 @@ export class GoogleDriveService {
       if (storedToken) safeStorageSet(AUTH_HISTORY_STORAGE_KEY, 'true');
     }
     this.indexFileCache = new Map();
+    this.extraIndexFiles = new Map();
     this.startListing = null;
     this.songIndexCache = null;
     this.authRequiredListeners = new Set();
@@ -397,6 +451,8 @@ export class GoogleDriveService {
     this.tokenErrorCallback = null;
     this.codeClient = null;
     this.tokenRefreshPromise = null;
+    this.tokenSession = '';
+    this.sessionRound = 0; // goes up at sign-out, so an answer asked for before it is not taken after it
     this.driveUserPromise = null;
     this.driveUserState = { user: null, tokenVersion: '' };
     this.driveUserListeners = new Set();
@@ -408,9 +464,10 @@ export class GoogleDriveService {
     this.songIndexCache = null;
   }
 
-  _persistToken(token, expiry, tokenVersion = '') {
+  _persistToken(token, expiry, tokenVersion = '', session = sessionName()) {
     this.clearVolatileCaches();
     this.accessToken = token;
+    if (token) this.tokenSession = session;
     this.tokenExpiry = expiry;
     this.tokenVersion = token ? (tokenVersion || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()))) : '';
     this.driveUserPromise = null;
@@ -435,9 +492,13 @@ export class GoogleDriveService {
     }
   }
 
-  clearServiceWorkerToken() {
+  /**
+   * `ended`: signed out, or another account's turn. The worker then gets no token by itself, and takes none of
+   * these sessions, however late a page's message arrives.
+   */
+  clearServiceWorkerToken({ ended = false, session = '' } = {}) {
     if (typeof navigator === 'undefined') return;
-    const message = { type: 'SISIC_DRIVE_CLEAR_TOKEN' };
+    const message = { type: 'SISIC_DRIVE_CLEAR_TOKEN', ended, sessions: [...new Set([this.tokenSession, session])].filter(Boolean) };
     const controller = navigator.serviceWorker?.controller;
     if (controller) controller.postMessage(message);
     navigator.serviceWorker?.ready?.then(registration => {
@@ -453,6 +514,8 @@ export class GoogleDriveService {
       type: 'SISIC_DRIVE_TOKEN',
       accessToken: this.accessToken,
       tokenVersion: this.tokenVersion,
+      account: currentAccount(),
+      session: this.tokenSession,
     };
     if (target?.postMessage) target.postMessage(message);
     const controller = navigator.serviceWorker?.controller;
@@ -472,7 +535,7 @@ export class GoogleDriveService {
     safeStorageRemove(EXPIRY_STORAGE_KEY);
     safeStorageRemove(TOKEN_SCOPE_STORAGE_KEY);
     safeStorageRemove(TOKEN_VERSION_STORAGE_KEY);
-    safeStorageRemove(REFRESH_TOKEN_STORAGE_KEY);
+    clearPersistentRefreshToken();
     return false;
   }
 
@@ -514,29 +577,39 @@ export class GoogleDriveService {
       client_id: clientId,
       scope: SCOPES,
       callback: (resp) => {
-        if (resp.error) return;
-        this._persistToken(resp.access_token, tokenExpiryFromResponse(resp));
+        if (resp.error || isSignedOut()) return;
+        this.acceptPopupToken(resp, this.sessionRound).catch(error => console.warn('Google sign-in was not used:', error));
       },
       error_callback: error => this.tokenErrorCallback?.(error),
     });
   }
 
+  /** Whether the account the sign-in server names is the one whose data this page shows. If not, the page is opened again. */
+  async isOwnAccount(named) {
+    const session = sessionName();
+    if (await enterAccount(named)) return true;
+    this.clearServiceWorkerToken({ ended: true, session: session === sessionName() ? '' : session });
+    return false;
+  }
+
   async refreshTokenSilently() {
-    if (!isAuthBackendAvailable()) return false;
+    if (!isAuthBackendAvailable() || isSignedOut()) return false;
     const refreshToken = getStoredRefreshToken();
     const cookieBacked = isSameOriginAuthAvailable();
     if (!refreshToken && !cookieBacked) return false;
     if (this.tokenRefreshPromise) return this.tokenRefreshPromise;
 
-    this.tokenRefreshPromise = (async () => {
+    const round = this.sessionRound, session = sessionName();
+    const refresh = (async () => {
       try {
         const data = await refreshAccessTokenWithWorker(refreshToken);
-        if (data.access_token) {
-          this._persistToken(data.access_token, tokenExpiryFromResponse(data));
+        if (data.access_token && round === this.sessionRound && await this.isOwnAccount(data.account) && round === this.sessionRound) {
+          this._persistToken(data.access_token, tokenExpiryFromResponse(data), '', session);
           return true;
         }
         return false;
       } catch (err) {
+        if (round !== this.sessionRound) return false;
         if (err?.status === 401 || err?.code === 'invalid_grant' || err?.code === 'session_expired') {
           safeStorageRemove(AUTH_HISTORY_STORAGE_KEY);
           this.hasAuthorizedSession = false;
@@ -544,21 +617,53 @@ export class GoogleDriveService {
         console.warn('Silent token refresh failed:', err);
         return false;
       } finally {
-        this.tokenRefreshPromise = null;
+        if (this.tokenRefreshPromise === refresh) this.tokenRefreshPromise = null;
       }
     })();
+    this.tokenRefreshPromise = refresh;
+    return refresh;
+  }
 
-    return this.tokenRefreshPromise;
+  /** Drops the session from this page; other tabs do the same when one of them signs out. */
+  endSession(session = '') {
+    this.sessionRound += 1;
+    noteAnyoneMayComeNext();
+    this.tokenRefreshPromise = null;
+    clearStoredRefreshToken();
+    this.hasAuthorizedSession = false;
+    this.authRequired = false; // so the listeners hear of it even if a reconnect was already asked for
+    this.requireAuthentication(new Error('User signed out.'));
+    this.clearServiceWorkerToken({ ended: true, session });
+  }
+
+  /** Google's pop-up lets anyone sign in. Their token is used only on a page that shows their own data. */
+  async acceptPopupToken(response, round) {
+    const accessToken = String(response.access_token || '').trim();
+    if (!accessToken) throw new Error('Google sign-in did not return an access token.');
+    let named = response.account;
+    if (named === undefined) {
+      const about = await fetch('https://www.googleapis.com/drive/v3/about?fields=user(permissionId)', { headers: { Authorization: `Bearer ${accessToken}` } });
+      const id = about.ok && (await about.json()).user?.permissionId;
+      if (!id) throw new Error('Google did not say which account signed in. Try again.');
+      named = `drive-${id}`;
+    }
+    const signedOut = () => { if (round !== this.sessionRound) throw new Error('Signed out before Google sign-in finished.'); };
+    signedOut();
+    noteAnyoneMayComeNext(); // someone else may have been chosen in the pop-up without signing out here
+    if (!await this.isOwnAccount(named)) throw new Error('This is another account. Its own library opens now; sign in there once more.');
+    signedOut();
+    this._persistToken(accessToken, tokenExpiryFromResponse(response));
+    return accessToken;
   }
 
   async logout({ fetchImpl = fetch } = {}) {
     const refreshToken = getStoredRefreshToken();
     const accessToken = this.accessToken;
     const tokenToRevoke = refreshToken || accessToken || '';
-    clearStoredRefreshToken();
+    const session = sessionName();
+    rememberSignedOut(true);
     safeStorageRemove(AUTH_HISTORY_STORAGE_KEY);
-    this.hasAuthorizedSession = false;
-    this.requireAuthentication(new Error('User signed out.'));
+    this.endSession(session);
     clearIndexCopies();
     forgetHomeTaste();
 
@@ -581,6 +686,7 @@ export class GoogleDriveService {
 
   requestToken({ prompt } = {}) {
     if (this.tokenRequestPromise) return this.tokenRequestPromise;
+    const round = this.sessionRound;
     this.tokenRequestPromise = new Promise((resolve, reject) => {
       let settled = false;
       const finish = (callback, value) => {
@@ -602,9 +708,7 @@ export class GoogleDriveService {
             return;
           }
           try {
-            const data = await exchangeCodeWithWorker(code);
-            this._persistToken(data.access_token, tokenExpiryFromResponse(data));
-            finish(resolve, data.access_token);
+            finish(resolve, await this.acceptPopupToken(await exchangeCodeWithWorker(code), round));
           } catch (err) {
             finish(reject, err);
           }
@@ -628,13 +732,7 @@ export class GoogleDriveService {
           finish(reject, new Error(resp.error_description || resp.error));
           return;
         }
-        const accessToken = String(resp.access_token || '').trim();
-        if (!accessToken) {
-          finish(reject, new Error('Google sign-in did not return an access token.'));
-          return;
-        }
-        this._persistToken(accessToken, tokenExpiryFromResponse(resp));
-        finish(resolve, accessToken);
+        this.acceptPopupToken(resp, round).then(token => finish(resolve, token), error => finish(reject, error));
       };
       this.tokenErrorCallback = error => {
         const message = error?.type === 'popup_closed'
@@ -799,9 +897,10 @@ export class GoogleDriveService {
     const listed = START_FILENAMES.has(filename);
     const files = listed
       ? (await this.listStartFiles(folderId)).filter(file => file.name === filename)
-      : await this.driveList(`name='${escapeDriveQuery(filename)}' and '${escapeDriveQuery(folderId)}' in parents and trashed=false`, 'files(id,name,modifiedTime,appProperties)', 10);
-    const file = files[0] || null;
+      : await this.driveList(`name='${escapeDriveQuery(filename)}' and '${escapeDriveQuery(folderId)}' in parents and ${IN_USE}`, INDEX_FILE_FIELDS, 10);
+    const { file, extras } = chooseIndexFile(files.filter(item => !item.trashed), filename);
     if (file) this.indexFileCache.set(cacheKey, file);
+    this.extraIndexFiles.set(cacheKey, [...extras, ...files.filter(item => item.trashed)]);
     return file;
   }
 
@@ -809,7 +908,7 @@ export class GoogleDriveService {
     const now = Date.now();
     if (this.startListing?.folderId !== folderId || now - this.startListing.at > START_LISTING_MS) {
       const names = [...START_FILENAMES].map(name => `name='${name}'`).join(' or ');
-      const files = this.driveList(`(${names}) and '${escapeDriveQuery(folderId)}' in parents and trashed=false`, 'files(id,name,modifiedTime,appProperties,version)', 100);
+      const files = this.driveList(`(${names}) and '${escapeDriveQuery(folderId)}' in parents and ${IN_USE}`, INDEX_FILE_FIELDS, 100);
       const listing = { folderId, at: now, files };
       this.startListing = listing;
       files.catch(() => { if (this.startListing === listing) this.startListing = null; });
@@ -820,8 +919,8 @@ export class GoogleDriveService {
   /** The version the listing just gave, so a start does not ask again for each file. */
   async listedVersion(folderId, fileId) {
     if (this.startListing?.folderId !== folderId || Date.now() - this.startListing.at > START_LISTING_MS) return null;
-    const version = (await this.startListing.files).find(file => file.id === fileId)?.version;
-    return version ? { version: String(version) } : null;
+    const file = (await this.startListing.files).find(item => item.id === fileId);
+    return file?.version ? { version: String(file.version), revision: file.headRevisionId || '' } : null;
   }
 
   async createJsonIndexFile(folderId, filename, body) {
@@ -862,16 +961,45 @@ export class GoogleDriveService {
   }
 
   async indexMetadata(fileId) {
-    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,version,headRevisionId&supportsAllDrives=true`;
+    const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,version,headRevisionId,trashed&supportsAllDrives=true`;
     const resp = await this.indexFetch(url, {}, 'Drive index metadata');
     if (!resp.ok) throw new Error(`Drive index metadata failed: ${resp.status} ${await resp.text()}`);
     const metadata = await resp.json();
     if (!metadata.version) throw new Error('Drive index metadata did not include a version');
-    return { version: String(metadata.version) };
+    return { version: String(metadata.version), revision: metadata.headRevisionId || '', trashed: metadata.trashed === true };
   }
 
-  async readIndexContent(fileId, label) {
-    const resp = await this.indexFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {}, label);
+  /**
+   * All revisions, and those others wrote between the content our write was made from and our write, which replaced
+   * them. Where Drive does not show what our write replaced, this fails: the change of another device may be gone.
+   */
+  async overwrittenRevisions(fileId, before, ours) {
+    for (let attempt = 0; before && ours && attempt < 4; attempt++) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, 300 * 2 ** attempt)); // the list can lag behind the write
+      const ids = await this.revisionIds(fileId), end = ids.indexOf(ours);
+      if (end < 0) continue; // a list from before our write cannot show what it replaced
+      if (ids.includes(before)) return { ids, replaced: ids.slice(ids.indexOf(before) + 1, end) };
+      // A list that no longer reaches back to `before` still shows what stood right before our write.
+      if (end) return { ids, replaced: ids.slice(end - 1, end) };
+    }
+    throw new Error('Drive saved the list but does not show whether another device changed it at the same moment. Check the list and try again.');
+  }
+
+  async revisionIds(fileId) {
+    const ids = [];
+    let pageToken = '';
+    do {
+      const resp = await this.indexFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/revisions?fields=nextPageToken,revisions(id)&pageSize=1000${pageToken && `&pageToken=${encodeURIComponent(pageToken)}`}`, {}, 'Drive index revisions');
+      if (!resp.ok) throw new Error(`Drive saved the list but could not confirm it: ${resp.status} ${await resp.text()}`);
+      const page = await resp.json();
+      ids.push(...(page.revisions || []).map(revision => revision.id));
+      pageToken = page.nextPageToken || '';
+    } while (pageToken);
+    return ids;
+  }
+
+  async readIndexContent(fileId, label, revision = '') {
+    const resp = await this.indexFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}${revision && `/revisions/${encodeURIComponent(revision)}`}?alt=media`, {}, label);
     if (!resp.ok) throw new Error(`Drive index read failed: ${resp.status} ${await resp.text()}`);
     return await resp.text();
   }
@@ -881,7 +1009,7 @@ export class GoogleDriveService {
     const text = JSON.stringify(body);
     const params = new URLSearchParams({
       uploadType: 'media',
-      fields: 'id,name,modifiedTime,appProperties,version',
+      fields: 'id,name,modifiedTime,appProperties,version,headRevisionId,trashed',
       supportsAllDrives: 'true',
     });
     const resp = await this.indexFetch(`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?${params.toString()}`, {
@@ -897,9 +1025,69 @@ export class GoogleDriveService {
       throw error;
     }
     const { version, ...file } = await resp.json();
-    // Our own write need not be downloaded again.
-    if (version) packText(text).then(packed => keepIndexCopy(fileId, version, packed)).catch(() => {});
-    return file;
+    // Our own write need not be downloaded again, but only once it is known that no change of another device is missing in it.
+    const keepCopy = () => { if (version) packText(text).then(packed => keepIndexCopy(fileId, version, packed)).catch(() => {}); };
+    return { ...file, keepCopy };
+  }
+
+  /** Reads revisions of a list, each once, and works out what a write replaced. */
+  indexHistory(fileId, label) {
+    const contents = new Map();
+    const read = async revision => {
+      if (!contents.has(revision)) contents.set(revision, JSON.parse(await this.readIndexContent(fileId, label, revision)));
+      return contents.get(revision);
+    };
+    /** What a revision was made from, which is not always the one before it. Unknown: nothing counts as taken out. */
+    const madeFrom = async (ids, revision) => {
+      const content = await read(revision);
+      const { id, as } = content.madeFrom || {};
+      if (id && as === content.revision && ids.includes(id)) return await read(id);
+      // The Mac worker does not say, but counts one up from the list it read.
+      const at = ids.indexOf(revision);
+      for (const earlier of ids.slice(Math.max(0, at - 6), at).reverse()) {
+        const older = await read(earlier);
+        if (Number(older.revision) === Number(content.revision) - 1) return older;
+      }
+      return {};
+    };
+    /** What the device that wrote `head` replaced and never looked at, because it was closed right after writing. */
+    const leftBehind = (ids, head, content) => {
+      const { id, as } = content?.madeFrom || {};
+      return id && as === content.revision && ids.includes(id) && ids.includes(head) ? ids.slice(ids.indexOf(id) + 1, ids.indexOf(head)) : [];
+    };
+    /** `candidate` with the changes of the revisions it replaced. `dropped`: `settle` left something out of them on purpose. */
+    const putBack = async (ids, replaced, candidate, settle = list => list) => {
+      let whole = candidate, dropped = false;
+      for (const id of replaced) {
+        const merged = mergeDriveIndexes(await read(id), whole, await madeFrom(ids, id));
+        whole = settle(merged);
+        dropped ||= whole !== merged;
+      }
+      return { whole, dropped };
+    };
+    return { contents, read, leftBehind, putBack };
+  }
+
+  /**
+   * A device can be closed right after writing over a change that another one had been told was saved. Its write says
+   * what it was made from, so whoever reads it next sees that and puts the change back.
+   * `checked` is false when that could not be seen yet; `body` is the whole list if something was missing.
+   */
+  async withOverwritten(fileId, label, revision, body) {
+    const { id, as } = body.madeFrom || {};
+    this.checkedWrites ||= new Set();
+    if (!id || as !== body.revision || this.checkedWrites.has(`${fileId} ${revision}`)) return { checked: true };
+    let ids;
+    try { ids = await this.revisionIds(fileId); } catch (error) {
+      return { checked: /: 40[34]\b/.test(error.message) }; // someone who may only read cannot see the revisions
+    }
+    if (ids.at(-1) !== revision) return { checked: false }; // written again meanwhile: the next look reads that
+    const { contents, leftBehind, putBack } = this.indexHistory(fileId, label);
+    contents.set(revision, body);
+    const { whole } = await putBack(ids, leftBehind(ids, revision, body), body);
+    if (!sameIndex(whole, body)) return { checked: false, body: whole };
+    this.checkedWrites.add(`${fileId} ${revision}`);
+    return { checked: true };
   }
 
   async readJsonIndex(folderId, filename, defaultBody = {}) {
@@ -913,7 +1101,19 @@ export class GoogleDriveService {
       const text = await this.readIndexContent(file.id, filename);
       body = JSON.parse(text);
       packed = await packText(text);
-      keepIndexCopy(file.id, metadata.version, packed);
+      const { checked, body: whole } = await this.withOverwritten(file.id, filename, metadata.revision, body);
+      if (checked) keepIndexCopy(file.id, metadata.version, packed);
+      if (whole) {
+        this.indexSnapshots ||= new WeakMap();
+        this.indexSnapshots.set(body, { ...metadata, fileId: file.id, body });
+        try {
+          await this.writeJsonIndex(folderId, filename, { ...whole }, body);
+          return await this.readJsonIndex(folderId, filename, defaultBody);
+        } catch (error) {
+          console.warn('A change that was written over is shown, but could not be put back in Drive yet:', error);
+          body = whole;
+        }
+      }
     }
     this.indexSnapshots ||= new WeakMap();
     // What Drive held when this was read, for merging later. Packed, because a second live copy costs tens of MB.
@@ -923,36 +1123,120 @@ export class GoogleDriveService {
     return body;
   }
 
-  async writeJsonIndex(folderId, filename, body, source) {
-    let file = await this.findJsonIndexFile(folderId, filename);
-    if (!file) { // look again before making one: another device may have made it since the listing
-      this.startListing = null;
-      file = await this.findJsonIndexFile(folderId, filename);
-    }
-    if (!file) {
-      return await this.createJsonIndexFile(folderId, filename, body);
-    }
+  /**
+   * Drive has no "write only if unchanged", so two devices can both pass the version check and the later write
+   * replaces the earlier. Every write therefore looks at what it replaced, and puts another device's changes back.
+   * `settle` tidies a list after a merge.
+   */
+  async writeJsonIndex(folderId, filename, body, source, settle = list => list, tries = 0, late = []) {
     const cacheKey = `${folderId}:${filename}`;
-    let snapshot = (source && this.indexSnapshots?.get(source)) || this.latestIndexSnapshots?.get(cacheKey);
-    let candidate = body;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const metadata = await this.indexMetadata(file.id);
-      if (!snapshot || snapshot.fileId !== file.id || snapshot.version !== metadata.version) {
-        const remote = JSON.parse(await this.readIndexContent(file.id, filename));
-        candidate = mergeDriveIndexes(remote, candidate, snapshot?.packed ? JSON.parse(await unpackText(snapshot.packed)) : snapshot?.body);
+    const lookAgain = () => {
+      this.startListing = null;
+      this.indexFileCache.delete(cacheKey);
+      return this.findJsonIndexFile(folderId, filename);
+    };
+    const startOver = (changed = [], from = source) => {
+      if (tries >= 3) throw new Error('Another device kept changing the same list in Drive. Try again in a moment.');
+      this.startListing = null;
+      this.indexFileCache.delete(cacheKey);
+      return this.writeJsonIndex(folderId, filename, body, from, settle, tries + 1, changed);
+    };
+    let file = await this.findJsonIndexFile(folderId, filename) || await lookAgain(); // another device may have made it since the listing
+    if (!file) {
+      const made = await this.createJsonIndexFile(folderId, filename, body);
+      file = await lookAgain() || made; // or at the same moment as this one
+      const others = (this.extraIndexFiles.get(cacheKey) || []).filter(extra => extra.id !== made.id);
+      if (file.id === made.id && !others.length) {
+        this.indexFileCache.set(cacheKey, made);
+        return made;
       }
-      try {
-        const updatedFile = await this.updateJsonIndexFile(file.id, candidate);
-        this.indexFileCache.set(cacheKey, updatedFile);
-        if (candidate !== body) Object.assign(body, candidate);
-        this.latestIndexSnapshots?.delete(cacheKey);
-        return updatedFile;
-      } catch (error) {
-        if (![409, 412].includes(error.status) || attempt === 2) throw error;
-        snapshot = { ...snapshot, fileId: file.id, version: null };
-        await new Promise(resolve => setTimeout(resolve, (100 * 2 ** attempt) + Math.random() * 100));
-      }
+      this.extraIndexFiles.set(cacheKey, file.id === made.id ? others : [...others, made]);
     }
+    const extras = [];
+    let candidate = body;
+    const listed = (this.extraIndexFiles.get(cacheKey) || []).filter(extra => !late.some(item => item.id === extra.id));
+    // `late` were changed by another device while they were being merged: that change is only in them, trashed or not.
+    for (const { id, content: seen, appProperties } of [...listed, ...late]) {
+      let base = seen;
+      const { revision, trashed } = await this.indexMetadata(id).catch(error => {
+        if (!base && /failed: 404\b/.test(error.message)) return { trashed: true };
+        throw error;
+      });
+      if (trashed && !base) {
+        const merged = appProperties?.sisicMergedRevision;
+        if (!merged || !revision) continue; // another device has merged it already
+        // The tab that merged it was closed before it had looked whether it got everything.
+        if (merged !== revision) base = await this.readIndexContent(id, filename, merged).then(JSON.parse, () => ({}));
+        else { extras.push({ id, revision, trashed }); continue; }
+      }
+      const content = JSON.parse(await this.readIndexContent(id, filename));
+      candidate = settle(mergeDriveIndexes(content, candidate, base));
+      extras.push({ id, revision, trashed, content });
+    }
+    const written = await this.replaceIndexContent(file.id, cacheKey, candidate, source, settle);
+    if (!written) return await startOver(late);
+    if (candidate !== body || written.content !== candidate) Object.assign(body, written.content);
+    this.latestIndexSnapshots?.delete(cacheKey);
+    const changed = [];
+    for (const { id, revision, trashed, content } of extras) {
+      // The mark is set in one step with the trash and says what was merged: if this tab is closed now, any device goes on from it.
+      if (!trashed) await this.trashFile(id, { sisicMerging: 'true', sisicMergedRevision: revision });
+      if ((await this.indexMetadata(id)).revision !== revision) changed.push({ id, content });
+      else await this.forgetMerge(id);
+    }
+    if (changed.length) {
+      this.indexSnapshots ||= new WeakMap();
+      this.indexSnapshots.set(body, { fileId: file.id, body: structuredClone(written.content) }); // what the list held after this round
+      return await startOver(changed, body);
+    }
+    this.extraIndexFiles.delete(cacheKey);
+    this.indexFileCache.set(cacheKey, written.file);
+    return written.file;
+  }
+
+  /** Writes `candidate` over what the file holds. Returns null when another device has merged this file into another. */
+  async replaceIndexContent(fileId, cacheKey, candidate, source, settle) {
+    const { contents, read, leftBehind, putBack } = this.indexHistory(fileId, cacheKey);
+    const snapshot = (source && this.indexSnapshots?.get(source)) || this.latestIndexSnapshots?.get(cacheKey);
+    let { version, revision, trashed } = await this.indexMetadata(fileId);
+    if (trashed) return null;
+    if (!snapshot || snapshot.fileId !== fileId || snapshot.version !== version) {
+      const base = snapshot?.packed ? JSON.parse(await unpackText(snapshot.packed)) : snapshot?.body;
+      candidate = settle(mergeDriveIndexes(await read(revision), candidate, base));
+    }
+    let looked = false; // `revision` is a write of our own, and what it replaced is merged in
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, 100 * 2 ** attempt * (0.5 + Math.random()))); // apart from the other device's next try
+      const content = { ...candidate, madeFrom: { id: revision, as: candidate.revision } };
+      let written;
+      try {
+        written = await this.updateJsonIndexFile(fileId, content);
+      } catch (error) {
+        if (![409, 412].includes(error.status) || attempt === 4) throw error;
+        const before = await read(revision);
+        ({ revision, trashed } = await this.indexMetadata(fileId));
+        if (trashed) return null;
+        looked = false;
+        candidate = settle(mergeDriveIndexes(await read(revision), candidate, before));
+        continue;
+      }
+      const { headRevisionId, trashed: gone, keepCopy, ...file } = written;
+      if (gone) return null;
+      if (headRevisionId) contents.set(headRevisionId, content);
+      const { ids, replaced } = await this.overwrittenRevisions(fileId, revision, headRevisionId);
+      if (!looked) replaced.unshift(...leftBehind(ids, revision, contents.get(revision) || source));
+      const { whole, dropped } = await putBack(ids, replaced, candidate, settle);
+      // Nothing of theirs is missing from what was written: writing again would only make them do the same. Something left
+      // out on purpose needs a second write, or the next device would take it for forgotten and put it back.
+      if (!replaced.length || (!dropped && sameIndex(whole, candidate))) {
+        keepCopy();
+        return { file, content: candidate };
+      }
+      candidate = whole;
+      revision = headRevisionId;
+      looked = true;
+    }
+    throw new Error('Another device kept changing the same list in Drive. Try again in a moment.');
   }
 
   async mutateJsonIndex(folderId, filename, key, defaultValues, mutator) {
@@ -965,7 +1249,27 @@ export class GoogleDriveService {
     return body;
   }
 
-  async trashFile(fileId) {
+  /** Merges that a closed tab left half done; see writeJsonIndex. */
+  async finishMerges(folderId) {
+    const left = (await this.listStartFiles(folderId)).filter(file => file.trashed);
+    const isDone = file => file.headRevisionId && file.headRevisionId === file.appProperties?.sisicMergedRevision;
+    for (const file of left.filter(isDone)) await this.forgetMerge(file.id);
+    for (const filename of new Set(left.filter(file => !isDone(file)).map(file => file.name))) {
+      const current = await this.readJsonIndex(folderId, filename, {});
+      await this.writeJsonIndex(folderId, filename, { ...current }, current);
+    }
+  }
+
+  async forgetMerge(fileId) {
+    const resp = await this.indexFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id&supportsAllDrives=true`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ appProperties: { sisicMerging: null, sisicMergedRevision: null } }),
+    }, 'Drive index merge');
+    if (!resp.ok) console.warn('A merged list keeps its mark until the next start:', resp.status);
+  }
+
+  async trashFile(fileId, appProperties) {
     if (!fileId) throw new Error('Missing Drive file ID.');
     const params = new URLSearchParams({
       fields: 'id,name,trashed',
@@ -976,7 +1280,7 @@ export class GoogleDriveService {
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ trashed: true }),
+      body: JSON.stringify({ trashed: true, ...(appProperties && { appProperties }) }),
     }, 'Drive file trash');
     if (!resp.ok) throw new Error(`Drive file trash failed: ${resp.status} ${await resp.text()}`);
     return await resp.json();
@@ -1154,14 +1458,24 @@ export class GoogleDriveService {
     return body.songs.find(item => item.songKey === song.songKey) || null;
   }
 
-  async syncQueueIndexFromJobFiles(folderId) {
+  /**
+   * The queue for a change. Old folders have one file per request, where two devices can make the same one twice: what
+   * is in those files is taken into the one list with the next write, as the Mac worker does. The files stay.
+   */
+  async queueForChange(folderId) {
     const current = await this.readQueueIndex(folderId);
-    if (current.storageMode === CANONICAL_QUEUE_STORAGE_MODE) return current.jobs;
-    const jobs = await this.listDownloadJobFiles(folderId);
-    const previous = current;
-    const body = indexBody('jobs', jobs.map(normalizeQueueIndexJob).filter(Boolean), previous);
-    await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, current);
-    return body.jobs;
+    if (current.storageMode === CANONICAL_QUEUE_STORAGE_MODE) return current;
+    const jobs = new Map(current.jobs.map(job => [job.jobId, job]));
+    for (const job of await this.listDownloadJobFiles(folderId, { strict: true })) {
+      const known = jobs.get(job.jobId); // a request stopped in the browser is only stopped in the list
+      if (job.jobId && !(String(known?.updatedAt || '') > String(job.updatedAt))) jobs.set(job.jobId, job);
+    }
+    const queue = {
+      ...current, storageMode: CANONICAL_QUEUE_STORAGE_MODE,
+      jobs: [...jobs.values()].map(job => ({ ...job, jobFileId: `queue:${job.jobId}`, jobFileName: QUEUE_INDEX_FILENAME })),
+    };
+    if (this.indexSnapshots?.has(current)) this.indexSnapshots.set(queue, this.indexSnapshots.get(current));
+    return queue;
   }
 
   async readQueueIndex(folderId) {
@@ -1175,25 +1489,18 @@ export class GoogleDriveService {
     return queue;
   }
 
-  async upsertQueueIndexJob(folderId, job) {
-    const current = await this.readQueueIndex(folderId);
-    const normalized = normalizeQueueIndexJob(job);
-    if (!normalized) return current;
-    const jobsById = new Map(current.jobs.map(item => [item.jobId, item]));
-    jobsById.set(normalized.jobId, normalized);
-    const body = indexBody('jobs', [...jobsById.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))), current);
-    await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, current);
-    return body;
-  }
-
+  /**
+   * `updates` may be a function of the job as Drive has it: the caller's copy can be older.
+   * Returns the job as it stands in Drive afterwards, which the Mac may have decided in the meantime.
+   */
   async updateQueueIndexJob(folderId, jobInput, updates = {}) {
-    const current = await this.readQueueIndex(folderId);
+    const current = await this.queueForChange(folderId);
     const existing = (current.jobs || []).find(job => job.jobId === jobInput?.jobId);
     if (!existing) throw new Error('The download job is no longer in the canonical Drive queue. Refresh and try again.');
     await this.assertJobRequester(existing);
     const updated = normalizeQueueIndexJob({
       ...existing,
-      ...updates,
+      ...(typeof updates === 'function' ? updates(existing) : updates),
       requester: existing.requester,
       updatedAt: new Date().toISOString(),
     });
@@ -1204,9 +1511,31 @@ export class GoogleDriveService {
       [...jobsById.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
       current,
     );
-    if (current.storageMode === CANONICAL_QUEUE_STORAGE_MODE) body.storageMode = CANONICAL_QUEUE_STORAGE_MODE;
     await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, current);
-    return updated;
+    return body.jobs.find(job => job.jobId === updated.jobId) || updated;
+  }
+
+  /** Changes a job unless the Mac has taken it up or finished it since `seen`, before this or while it is being written. */
+  async changeWaitingJob(folderId, seen, updates) {
+    const refuseIfTaken = ({ status }, doneBefore = false) => {
+      if (status === 'downloading') throw new Error('Your Mac is already working on this download, so it was not changed.');
+      if (status === 'done' && !doneBefore) throw new Error('This song is already downloaded, so nothing was changed.');
+    };
+    const saved = await this.updateQueueIndexJob(folderId, seen, job => {
+      refuseIfTaken(job, seen.status === 'done');
+      return updates(job);
+    });
+    refuseIfTaken(saved);
+    return saved;
+  }
+
+  /** Takes the replaced file's length off requests nobody has touched since, before the Mac worker takes them up. */
+  async forgetReplacedLengths(folderId) {
+    if (!(await this.readQueueIndex(folderId)).jobs.some(holdsReplacedLength)) return;
+    const current = await this.queueForChange(folderId);
+    // The time stays as it was, so where the worker has taken the job meanwhile, what the worker wrote counts.
+    const jobs = current.jobs.map(job => (holdsReplacedLength(job) ? { ...job, ...NO_OTHER_LENGTH, sourceDuration: '', durationSeconds: null, durationSource: '' } : job));
+    await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, indexBody('jobs', jobs, current), current);
   }
 
   async recordSourceFeedback(folderId, songInput, candidate, decision) {
@@ -1267,7 +1596,14 @@ export class GoogleDriveService {
       return result;
     }
     const now = new Date().toISOString();
-    const updated = await this.updateQueueIndexJob(folderId, existing, {
+    const sourceVideoId = candidate.videoId || candidate.id || '';
+    const lengthFor = job => {
+      if (candidateDurationSeconds) return { durationSeconds: candidateDurationSeconds, durationSource: 'video' };
+      const sameSource = Boolean(sourceVideoId && job.sourceVideoId === sourceVideoId) || (job.selectedSourceUrl || job.sourceUrl) === sourceUrl;
+      if (sameSource && job.durationSeconds) return { durationSeconds: job.durationSeconds, durationSource: job.durationSource || 'video' };
+      return { durationSeconds: catalogueLength(job), durationSource: catalogueLength(job) ? 'catalogue' : '' };
+    };
+    const updated = await this.changeWaitingJob(folderId, existing, job => ({
       status: 'queued',
       attempts: 0,
       lastError: '',
@@ -1275,11 +1611,12 @@ export class GoogleDriveService {
       uploadedFileId: '',
       sourceUrl,
       selectedSourceUrl: sourceUrl,
-      sourceVideoId: candidate.videoId || candidate.id || '',
+      sourceVideoId,
       sourceTitle: candidate.title || '',
       sourceUploader: candidate.uploader || candidate.channel || '',
       sourceDuration: candidate.duration || '',
-      durationSeconds: candidateDurationSeconds || existing.durationSeconds || null,
+      ...NO_OTHER_LENGTH,
+      ...lengthFor(job),
       sourceSelectionMode: 'reviewed-youtube-candidate',
       reviewState: 'accepted',
       reviewDecision: 'accepted',
@@ -1288,7 +1625,7 @@ export class GoogleDriveService {
       reviewAction: 'accepted-candidate',
       durationLimitExceeded: false,
       allowLongDownload: Boolean(allowLongDownload),
-    });
+    }));
     await this.recordSourceFeedback(folderId, song, candidate, 'accepted');
     return { queued: true, alreadyQueued: false, job: updated };
   }
@@ -1302,7 +1639,7 @@ export class GoogleDriveService {
     if (!existing?.jobId) {
       return await this.requestSongDownload(song, folderId, '', { allowRedownload: true, allowLongDownload });
     }
-    const updated = await this.updateQueueIndexJob(folderId, existing, {
+    const updated = await this.changeWaitingJob(folderId, existing, job => ({
       status: 'queued',
       attempts: 0,
       lastError: '',
@@ -1313,7 +1650,9 @@ export class GoogleDriveService {
       sourceTitle: '',
       sourceUploader: '',
       sourceDuration: '',
-      ...(existing.replacementForFileId ? { durationSeconds: null } : {}), // may be the replaced file's length
+      ...NO_OTHER_LENGTH,
+      durationSeconds: catalogueLength(job),
+      durationSource: catalogueLength(job) ? 'catalogue' : '',
       sourceSelectionMode: '',
       reviewState: 'search-again',
       reviewDecision: '',
@@ -1321,7 +1660,7 @@ export class GoogleDriveService {
       reviewCandidates: [],
       durationLimitExceeded: false,
       allowLongDownload: Boolean(allowLongDownload),
-    });
+    }));
     return { queued: true, alreadyQueued: false, job: updated };
   }
 
@@ -1339,7 +1678,7 @@ export class GoogleDriveService {
     if (existing.status === 'done' && existing.uploadedFileId) {
       return { trashed: false, alreadyTrashed: true, queued: false, job: existing };
     }
-    const updated = await this.updateQueueIndexJob(folderId, existing, {
+    const updated = await this.changeWaitingJob(folderId, existing, () => ({
       status: 'cancelled',
       lastError: 'Download request trashed by user.',
       nextAttemptAt: '',
@@ -1349,7 +1688,7 @@ export class GoogleDriveService {
       reviewCandidates: [],
       durationLimitExceeded: false,
       cancelledAt: new Date().toISOString(),
-    });
+    }));
     return { trashed: true, alreadyTrashed: false, queued: false, job: updated };
   }
 
@@ -1373,16 +1712,6 @@ export class GoogleDriveService {
     }
     const match = findSimilarSongMatch(song, deleted, minimumConfidence);
     return match ? { deleted: match.song, similarity: match.similarity } : null;
-  }
-
-  async addDeletedSong(folderId, songInput, extra = {}) {
-    const entry = normalizeDeletedEntry(songInput, extra);
-    const body = await this.mutateJsonIndex(folderId, DELETED_INDEX_FILENAME, 'deleted', [], deleted => {
-      const byKey = new Map(deleted.filter(item => item.songKey).map(item => [item.songKey, item]));
-      byKey.set(entry.songKey, entry);
-      return [...byKey.values()].sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
-    });
-    return body.deleted.find(item => item.songKey === entry.songKey) || entry;
   }
 
   async removeDeletedSong(folderId, songInput) {
@@ -1431,41 +1760,55 @@ export class GoogleDriveService {
         .filter(field => Object.prototype.hasOwnProperty.call(updates, field))
         .map(field => [field, String(updates[field] || '').trim()]),
     );
-    const nextSong = asSongRecord({ ...song, ...patch, songKey: song.songKey });
     const updatedAt = new Date().toISOString();
-
-    if (song.driveFileId) {
-      await this.updateAudioFileMetadata(song.driveFileId, {
-        name: canonicalAudioFilename(nextSong),
-        appProperties: {
-          sisicSongKey: song.songKey,
-          sisicArtist: nextSong.artist,
-          sisicTrack: nextSong.track,
-          sisicAlbum: nextSong.album || '',
-        },
-      });
-    }
+    let nextSong, driveFileId;
 
     const songBody = await this.mutateJsonIndex(folderId, SONG_INDEX_FILENAME, 'songs', [], songs => {
       const byKey = new Map(songs.filter(item => item.songKey).map(item => [item.songKey, item]));
       const existing = byKey.get(song.songKey) || {};
+      // What is in Drive now, which another device may have changed since this one read it, plus this change.
+      nextSong = asSongRecord({ ...song, ...existing, ...patch, songKey: song.songKey });
+      driveFileId = existing.driveFileId || song.driveFileId || '';
       byKey.set(song.songKey, {
         ...existing,
         ...nextSong,
         songKey: song.songKey,
         filename: canonicalAudioFilename(nextSong),
-        driveFileId: song.driveFileId || existing.driveFileId || '',
+        driveFileId,
         updatedAt,
         metadataUpdatedAt: updatedAt,
       });
       return [...byKey.values()].sort((a, b) => String(a.songKey).localeCompare(String(b.songKey)));
     });
 
+    // Another device may have changed other fields of the song at the same moment: the file and the lists below get what
+    // the song list holds after both, and are looked at again in case the other one came in between.
+    let row = songBody.songs.find(item => item.songKey === song.songKey);
+    for (let look = 0, named = ''; row && look < 4; look += 1) {
+      const filename = canonicalAudioFilename(row);
+      if (row.filename !== filename) {
+        const { songs } = await this.mutateJsonIndex(folderId, SONG_INDEX_FILENAME, 'songs', [], songs => songs.map(item => (
+          item.songKey === song.songKey ? { ...item, filename: canonicalAudioFilename(item) } : item
+        )));
+        row = songs.find(item => item.songKey === song.songKey);
+        continue;
+      }
+      nextSong = asSongRecord(row);
+      driveFileId = row.driveFileId || '';
+      const properties = { sisicSongKey: song.songKey, sisicArtist: nextSong.artist, sisicTrack: nextSong.track, sisicAlbum: nextSong.album || '' };
+      const name = JSON.stringify([driveFileId, filename, properties]);
+      if (!driveFileId || name === named) break;
+      await this.updateAudioFileMetadata(driveFileId, { name: filename, appProperties: properties });
+      named = name;
+      this.startListing = null;
+      row = (await this.readJsonIndex(folderId, SONG_INDEX_FILENAME, songBody)).songs?.find(item => item.songKey === song.songKey);
+    }
+
     const importJobId = song.driveImportJobId || song.downloadJob?.jobId || '';
     if (importJobId) {
       await this.mutateJsonIndex(folderId, QUEUE_INDEX_FILENAME, 'jobs', [], jobs => jobs.map(job => (
         job.jobId === importJobId || job.songKey === song.songKey
-          ? { ...job, ...patch, songKey: song.songKey, expectedFilename: canonicalAudioFilename(nextSong), metadataUpdatedAt: updatedAt, updatedAt }
+          ? { ...job, ...patch, songKey: song.songKey, expectedFilename: canonicalAudioFilename({ ...nextSong, ...job, ...patch }), metadataUpdatedAt: updatedAt, updatedAt }
           : job
       )));
     }
@@ -1474,66 +1817,87 @@ export class GoogleDriveService {
       const duplicateIndex = await this.readDuplicateIndex(folderId);
       if (duplicateIndex.duplicates.some(item => item.songKey === song.songKey)) {
         await this.mutateJsonIndex(folderId, DUPLICATE_INDEX_FILENAME, 'duplicates', [], duplicates => duplicates.map(item => (
-          item.songKey === song.songKey ? { ...item, ...nextSong, songKey: song.songKey, driveFileId: song.driveFileId || item.driveFileId || '', updatedAt } : item
+          item.songKey === song.songKey ? { ...item, ...nextSong, songKey: song.songKey, driveFileId: driveFileId || item.driveFileId || '', updatedAt } : item
         )));
       }
     } catch (error) {
       console.warn('Duplicate metadata refresh skipped:', error);
     }
-    return songBody.songs.find(item => item.songKey === song.songKey) || { ...nextSong, updatedAt };
+    return row || { ...nextSong, updatedAt };
   }
 
   async deleteReadySong(folderId, songInput) {
     const song = asSongRecord(songInput);
-    const previousDriveFileId = song.driveFileId;
-    if (!previousDriveFileId) throw new Error('This Ready song does not have a Drive file ID.');
-    try {
-      await this.trashFile(previousDriveFileId);
-    } catch (error) {
-      if (!/\b404\b/.test(String(error?.message))) throw error; // already gone
-    }
-    await this.mutateJsonIndex(folderId, SONG_INDEX_FILENAME, 'songs', [], songs => (
-      songs.filter(item => item.songKey !== song.songKey && item.driveFileId !== previousDriveFileId)
-    ));
-    return await this.addDeletedSong(folderId, song, {
-      previousDriveFileId,
-      reason: 'ready-offload',
+    if (!song.driveFileId) throw new Error('This Ready song does not have a Drive file ID.');
+    const { finished, failed } = await this.deleteSongs(folderId, [song], 'ready-offload');
+    if (failed.length) throw failed[0].error;
+    return finished[0];
+  }
+
+  /** Notes the deletion first, so whatever fails after it, the song is not downloaded again and the rest can be finished. */
+  async deleteSongs(folderId, songs, reason, onProgress) {
+    const entries = songs.map(song => normalizeDeletedEntry(song, { reason, pending: true }));
+    await this.changeDeleted(folderId, deleted => {
+      const keys = new Set(entries.map(entry => entry.songKey)), ids = new Set(entries.map(deletionId));
+      // An older file of the same song may still be waiting to be deleted.
+      return [...entries, ...deleted.filter(item => !(item.pending ? ids.has(deletionId(item)) : keys.has(item.songKey)))];
     });
+    return await this.finishDeletions(folderId, entries, onProgress);
+  }
+
+  async changeDeleted(folderId, change) {
+    return await this.mutateJsonIndex(folderId, DELETED_INDEX_FILENAME, 'deleted', [], deleted => (
+      change(deleted).sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')))
+    ));
+  }
+
+  /** Every step may be repeated. A file Drive refuses to trash keeps its song; a lost connection is tried again next time. */
+  async finishDeletions(folderId, entries, onProgress = () => {}) {
+    const gone = [], failed = [];
+    for (const [index, entry] of entries.entries()) {
+      try {
+        if (entry.previousDriveFileId) await this.trashFile(entry.previousDriveFileId);
+        gone.push(entry);
+      } catch (error) {
+        if (/\b404\b/.test(String(error?.message))) gone.push(entry); // already gone
+        else failed.push({ entry, error });
+      }
+      onProgress(index + 1, entries.length);
+    }
+    const keys = new Set(gone.map(entry => entry.songKey));
+    let back = new Set();
+    if (gone.length) {
+      const { songs: left } = await this.mutateJsonIndex(folderId, SONG_INDEX_FILENAME, 'songs', [], songs => songs.filter(item => !isDeletedBy(gone, item)));
+      back = new Set(left.map(item => item.songKey).filter(key => keys.has(key))); // in Drive again, as another file
+      if (gone.some(entry => entry.reason === 'duplicate-removed')) {
+        await this.mutateJsonIndex(folderId, DUPLICATE_INDEX_FILENAME, 'duplicates', [], duplicates => (
+          duplicates.filter(item => !isDeletedBy(gone, item))
+        ));
+      }
+    }
+    const refused = new Set(failed.filter(({ error }) => /failed: 40[03]\b/.test(error?.message)).map(({ entry }) => deletionId(entry)));
+    if (gone.length || refused.size) {
+      const done = new Set(gone.map(deletionId)), finished = new Set();
+      await this.changeDeleted(folderId, deleted => deleted
+        .filter(item => !(item.pending && (refused.has(deletionId(item)) || (done.has(deletionId(item)) && back.has(item.songKey)))))
+        .map(({ pending, ...item }) => (pending && !done.has(deletionId(item)) ? { ...item, pending } : item))
+        // One finished entry per song; the list has the newest first.
+        .filter(item => item.pending || (!finished.has(item.songKey) && finished.add(item.songKey))));
+    }
+    return { finished: gone.map(({ pending: _, ...entry }) => entry), failed };
   }
 
   // Trashes the Drive audio (recoverable from Drive trash) for songs already marked as duplicates,
   // then drops them from the song and duplicate indexes with one write each.
-  async removeDuplicateSongs(folderId, songInputs = [], onProgress = () => {}) {
+  async removeDuplicateSongs(folderId, songInputs = [], onProgress) {
     const songs = songInputs.map(asSongRecord).filter(song => song.songKey);
-    const removed = [];
-    const failed = [];
-    for (const [index, song] of songs.entries()) {
-      try {
-        if (song.driveFileId) await this.trashFile(song.driveFileId);
-        removed.push(song);
-      } catch (error) {
-        if (/\b404\b/.test(String(error?.message))) removed.push(song);
-        else failed.push({ song, error });
-      }
-      onProgress(index + 1, songs.length);
-    }
-    if (removed.length) {
-      const keys = new Set(removed.map(song => song.songKey));
-      const fileIds = new Set(removed.map(song => song.driveFileId).filter(Boolean));
-      await this.mutateJsonIndex(folderId, SONG_INDEX_FILENAME, 'songs', [], current => (
-        current.filter(item => !keys.has(item.songKey) && !fileIds.has(item.driveFileId))
-      ));
-      await this.mutateJsonIndex(folderId, DUPLICATE_INDEX_FILENAME, 'duplicates', [], current => (
-        current.filter(item => !keys.has(item.songKey))
-      ));
-      const tombstones = removed.map(song => normalizeDeletedEntry(song, { previousDriveFileId: song.driveFileId, reason: 'duplicate-removed' }));
-      await this.mutateJsonIndex(folderId, DELETED_INDEX_FILENAME, 'deleted', [], deleted => {
-        const byKey = new Map(deleted.filter(item => item.songKey).map(item => [item.songKey, item]));
-        tombstones.forEach(entry => byKey.set(entry.songKey, entry));
-        return [...byKey.values()].sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
-      });
-    }
-    return { removed, failed };
+    if (!songs.length) return { removed: [], failed: [] };
+    const { finished, failed } = await this.deleteSongs(folderId, songs, 'duplicate-removed', onProgress);
+    const byKey = new Map(songs.map(song => [song.songKey, song]));
+    return {
+      removed: finished.map(entry => byKey.get(entry.songKey)),
+      failed: failed.map(({ entry, error }) => ({ song: byKey.get(entry.songKey), error })),
+    };
   }
 
   async isFolderOwnedByMe(folderId) {
@@ -1592,7 +1956,7 @@ export class GoogleDriveService {
       schemaVersion: PLAYBACK_LOG_SCHEMA_VERSION,
       dailySummaries: merged.dailySummaries,
     };
-    await this.writeJsonIndex(folderId, PLAYBACK_LOG_FILENAME, body);
+    await this.writeJsonIndex(folderId, PLAYBACK_LOG_FILENAME, body, current);
     return entries;
   }
 
@@ -1612,11 +1976,18 @@ export class GoogleDriveService {
       this.fetchStorageQuota(),
       perUser ? {} : this.readPlaybackLog(folderId),
     ]);
+    // A deletion that was interrupted, here or on another device.
+    const started = deleted.deleted.filter(entry => entry.pending);
+    const isGoing = item => isDeletedBy(started, item);
+    const staying = new Set(started.length ? (songs.songs || []).filter(item => !isGoing(item)).map(item => item.songKey) : []);
+    if (started.length) this.finishDeletions(folderId, started).catch(error => console.warn('A deletion could not be finished yet:', error));
+    this.finishMerges(folderId).catch(error => console.warn('A list could not be merged yet:', error));
+    if ((queue.jobs || []).some(holdsReplacedLength)) this.forgetReplacedLengths(folderId).catch(error => console.warn('Waiting replacements could not be corrected yet:', error));
     return {
-      songs: songs.songs || [],
+      songs: started.length ? (songs.songs || []).filter(item => !isGoing(item)) : songs.songs || [],
       jobs: queue.jobs || [],
-      deleted: deleted.deleted || [],
-      duplicates: duplicates.duplicates || [],
+      deleted: uniqueSongsByKey(deleted.deleted.filter(entry => !(entry.pending && staying.has(entry.songKey)))),
+      duplicates: duplicates.duplicates.filter(item => !isGoing(item)),
       playlists: playlists.playlists || [],
       playbackEvents: playback.events || [],
       playbackSummaries: playback.dailySummaries || {},
@@ -1682,7 +2053,7 @@ export class GoogleDriveService {
     return await resp.json();
   }
 
-  async listDownloadJobFiles(folderId) {
+  async listDownloadJobFiles(folderId, { strict = false } = {}) {
     const escapedFolder = escapeDriveQuery(folderId);
     const q = `name contains 'sisic-job-' and '${escapedFolder}' in parents and trashed=false`;
     const files = await this.driveList(q, JOB_FILE_FIELDS, 100);
@@ -1693,6 +2064,7 @@ export class GoogleDriveService {
         const job = normalizeJob(content, file);
         if (job) jobs.push(job);
       } catch (error) {
+        if (strict && !(error instanceof SyntaxError)) throw error; // one that is not JSON will never be readable
         console.error('Failed to read Drive job file:', file.name, error);
       }
     }
@@ -1737,53 +2109,46 @@ export class GoogleDriveService {
     return jobs.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0] || null;
   }
 
-  async createJobFile(job, folderId) {
-    job = { ...job, requester: await this.getCurrentDriveUser() };
-    const currentQueue = await this.readQueueIndex(folderId);
-    if (currentQueue.storageMode === CANONICAL_QUEUE_STORAGE_MODE) {
-      const normalized = normalizeJob(job, {
-        id: `queue:${job.jobId}`,
-        name: QUEUE_INDEX_FILENAME,
-      });
-      const jobsById = new Map((currentQueue.jobs || []).map(item => [item.jobId, item]));
-      jobsById.set(normalized.jobId, normalized);
-      const body = indexBody(
-        'jobs',
-        [...jobsById.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
-        currentQueue,
-      );
+  /**
+   * `onePerSong`: a job of the same song that is already waiting is returned instead of adding a second one.
+   * `unless(row)`: whether the job of this name that is in Drive by now is to be returned instead of written over.
+   */
+  async createJobFile(job, folderId, { onePerSong = false, unless = () => false } = {}) {
+    const requester = await this.getCurrentDriveUser();
+    const currentQueue = await this.queueForChange(folderId);
+    // Two devices that ask for a song at one moment see the same jobs, and so give theirs the same name: it is one job.
+    const jobId = job.jobId || await nameAfter([job.songKey, ...(currentQueue.jobs || []).filter(item => item.songKey === job.songKey).map(item => item.jobId).sort()]);
+    job = { ...job, jobId, requester };
+    const there = currentQueue.jobs.find(item => item.jobId === jobId);
+    if (there && unless(there)) return there;
+    const normalized = normalizeJob(job, {
+      id: `queue:${job.jobId}`,
+      name: QUEUE_INDEX_FILENAME,
+    });
+    const waiting = item => item.songKey === normalized.songKey && ACTIVE_JOB_STATUSES.includes(item.status);
+    const settle = list => {
+      if (!onePerSong) return list;
+      // The same order on every device, so two that asked at once keep the same job.
+      const [kept, ...others] = list.jobs.filter(waiting).sort((a, b) => (
+        (b.status === 'downloading') - (a.status === 'downloading')
+        || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+        || String(a.jobId).localeCompare(String(b.jobId))
+      ));
+      return others.length ? { ...list, jobs: list.jobs.filter(item => item === kept || !waiting(item)) } : list;
+    };
+    const jobsById = new Map((currentQueue.jobs || []).map(item => [item.jobId, item]));
+    jobsById.set(normalized.jobId, normalized);
+    const body = settle(indexBody(
+      'jobs',
+      [...jobsById.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
+      currentQueue,
+    ));
+    const mine = () => body.jobs.find(item => item.jobId === normalized.jobId);
+    if (mine()) {
       body.storageMode = CANONICAL_QUEUE_STORAGE_MODE;
-      await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, currentQueue);
-      return normalized;
+      await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, currentQueue, settle);
     }
-
-    const content = JSON.stringify(job, null, 2);
-    const metadata = {
-      name: `${jobFilePrefix(job.songKey)}-${job.jobId}.json`,
-      parents: [folderId],
-      mimeType: JOB_MIME_TYPE,
-      appProperties: {
-        sisicJob: 'true',
-        sisicSongKey: job.songKey,
-        sisicArtist: job.artist,
-        sisicTrack: job.track,
-      },
-    };
-    const createForm = () => {
-      const form = new FormData();
-      form.append('metadata', new Blob([JSON.stringify(metadata)], { type: JOB_MIME_TYPE }));
-      form.append('file', new Blob([content], { type: JOB_MIME_TYPE }));
-      return form;
-    };
-    const resp = await this.authorizedFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,appProperties', {
-      method: 'POST',
-      body: createForm(),
-    }, 'Drive job create');
-    if (!resp.ok) {
-      throw new Error(`Drive job create failed: ${resp.status} ${await resp.text()}`);
-    }
-    const file = await resp.json();
-    return normalizeJob(job, file);
+    return { ...normalized, ...(mine() || body.jobs.find(waiting)) }; // as it stands in Drive, which another device may have decided
   }
 
   async uploadImportSource(file, folderId, jobId) {
@@ -1814,8 +2179,25 @@ export class GoogleDriveService {
 
   async createImportedAudioJob(songInput, file, folderId) {
     const song = asSongRecord(songInput);
-    const jobId = crypto.randomUUID();
-    const source = await this.uploadImportSource(file, folderId, jobId);
+    // The same file is the same import, so trying again after a lost answer finds what the first try left.
+    const jobId = /^[0-9a-f]{64}$/.test(song.fileIdentity) ? `import-${song.fileIdentity}` : crypto.randomUUID();
+    const inQueue = async () => {
+      this.startListing = null;
+      return (await this.readQueueIndex(folderId)).jobs;
+    };
+    const queued = await inQueue();
+    const earlier = queued.find(item => item.jobId === jobId);
+    if (earlier && ACTIVE_JOB_STATUSES.includes(earlier.status)) return earlier;
+    // Imported already, also when the answer to that was lost. One that failed is tried again below.
+    if (earlier?.status === 'done' && earlier.songKey === song.songKey && await this.getAudioFileMetadata(earlier.uploadedFileId)) return earlier;
+    const sources = await this.driveList(`'${escapeDriveQuery(folderId)}' in parents and trashed=false and appProperties has { key='sisicImportSource' and value='true' }`, 'files(id,size,createdTime,appProperties)', 100);
+    const age = item => Date.now() - Date.parse(item.createdTime);
+    const left = sources.find(item => item.appProperties?.sisicImportJobId === jobId && (!item.size || Number(item.size) === file.size)
+      && (item.id === earlier?.sourceFileId || !(age(item) > SOURCE_REUSE_MS)));
+    const source = left || await this.uploadImportSource(file, folderId, jobId);
+    for (const { id } of sources.filter(item => item.id !== source.id && age(item) > SOURCE_KEEP_MS && !queued.some(job => job.sourceFileId === item.id))) {
+      this.trashFile(id).catch(error => console.warn('An old import source could not be removed:', error));
+    }
     const now = new Date().toISOString();
     const job = {
       schemaVersion: 1,
@@ -1845,23 +2227,33 @@ export class GoogleDriveService {
     };
 
     try {
-      const created = await this.createJobFile(job, folderId);
-      if (!created.jobFileId.startsWith('queue:')) await this.upsertQueueIndexJob(folderId, created);
-      return created;
+      // Uploading takes time: another tab may have made this very job meanwhile, and the Mac may even be done with it.
+      return await this.createJobFile(job, folderId, {
+        unless: row => (row.status !== earlier?.status || row.createdAt !== earlier.createdAt) && [...ACTIVE_JOB_STATUSES, 'done'].includes(row.status),
+      });
     } catch (error) {
-      if (source.id) {
-        try {
-          await this.trashFile(source.id);
-        } catch (cleanupError) {
-          console.warn('Drive import source cleanup failed:', cleanupError);
-        }
-      }
+      // The job may be in Drive although the answer to it was lost, and the worker may even be done with it. The source
+      // stays in any case: another try, here or on another device, may be about to use it.
+      const jobs = await inQueue().catch(() => null);
+      const saved = jobs?.find(item => item.jobId === jobId && item.createdAt === now);
+      if (saved) return saved;
       throw error;
     }
   }
 
-  async requestSongDownload(songInput, folderId, sourceUrl = '', options = {}) {
+  /** Asking again while the first request is still being written is the same request. */
+  requestSongDownload(songInput, folderId, sourceUrl = '', options = {}) {
     const song = asSongRecord(songInput);
+    this.songRequests ||= new Map();
+    let request = this.songRequests.get(song.songKey);
+    if (!request) {
+      request = this.requestSongOnce(song, folderId, sourceUrl, options).finally(() => this.songRequests.delete(song.songKey));
+      this.songRequests.set(song.songKey, request);
+    }
+    return request;
+  }
+
+  async requestSongOnce(song, folderId, sourceUrl, options) {
     const {
       auto = false,
       allowRedownload = false,
@@ -1897,7 +2289,13 @@ export class GoogleDriveService {
 
     const existing = await this.findDownloadJob(song, folderId);
     if (existing) await this.assertJobRequester(existing);
-    if (existing && ['queued', 'downloading'].includes(existing.status)) {
+    if (existing && ACTIVE_JOB_STATUSES.includes(existing.status)) {
+      if (holdsReplacedLength(existing)) {
+        const { durationSeconds: known = null } = await facts;
+        const job = await this.updateQueueIndexJob(folderId, existing, current => (holdsReplacedLength(current)
+          ? { ...NO_OTHER_LENGTH, sourceDuration: '', durationSeconds: known, durationSource: known ? 'catalogue' : '' } : {}));
+        return { queued: false, alreadyQueued: true, job };
+      }
       return { queued: false, alreadyQueued: existing.status !== 'done', job: existing };
     }
     // Finished once, but its file may have been deleted since.
@@ -1906,10 +2304,16 @@ export class GoogleDriveService {
     }
 
     const found = await facts; // looked up while the lists above were read
+    // A replaced file's length is the wrong version's length; matching on it would reject the right one.
+    const replacing = replaceExisting || Boolean(existing && isReplacementJob(existing)); // also after a replacement that failed
+    const before = existing || {};
+    // A length without a video to go with it is only as good as where the song got it: often from its last request.
+    const fromJob = getKnownDurationSeconds(song) === getKnownDurationSeconds(before) && !catalogueLength(before);
+    const songLength = (!replacing && !fromJob && getKnownDurationSeconds(song)) || found.durationSeconds || catalogueLength(before);
+    const videoLength = sourceUrl ? getKnownDurationSeconds({ durationSeconds }) : null;
     const now = new Date().toISOString();
     const job = {
       schemaVersion: 1,
-      jobId: crypto.randomUUID(),
       songKey: song.songKey,
       track: song.track,
       artist: song.artist,
@@ -1927,24 +2331,19 @@ export class GoogleDriveService {
       updatedAt: now,
       uploadedFileId: '',
       sourceUrl,
-      // A replaced file's length is the wrong version's length; matching on it would reject the right one.
-      durationSeconds: getKnownDurationSeconds(replaceExisting ? { durationSeconds } : { ...song, durationSeconds }) || found.durationSeconds || null,
+      durationSeconds: videoLength || songLength,
+      durationSource: videoLength ? 'video' : songLength ? 'catalogue' : '',
       durationLimitExceeded: false,
       allowLongDownload: Boolean(allowLongDownload),
-      qualityStatus: reviewAction === 'reject-video' ? 'pending-replacement' : '',
-      reviewAction,
-      replacementForFileId: replacementForFileId || (replaceExisting ? song.driveFileId || '' : ''),
+      qualityStatus: replacing && (reviewAction || before.reviewAction) === 'reject-video' ? 'pending-replacement' : '',
+      reviewAction: reviewAction || (replacing && before.reviewAction) || '',
+      // Asked again after a replacement that failed: still for the same file.
+      replacementForFileId: replacementForFileId || (replacing ? before.replacementForFileId || before.previousUploadedFileId || song.driveFileId || '' : ''),
       requestedBy: auto ? 'playlist-readiness' : 'browser',
       allowRedownload: Boolean(allowRedownload),
     };
-    const created = await this.createJobFile(job, folderId);
-    if (!created.jobFileId.startsWith('queue:')) {
-      try {
-        await this.upsertQueueIndexJob(folderId, created);
-      } catch (error) {
-        console.warn('Queued job was created, but queue index could not be updated by the browser:', error);
-      }
-    }
+    const created = await this.createJobFile(job, folderId, { onePerSong: true });
+    if (created.createdAt !== job.createdAt) return { queued: false, alreadyQueued: true, job: created };
     return { queued: true, alreadyQueued: false, job: created };
   }
 }

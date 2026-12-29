@@ -1,6 +1,29 @@
 import { Component, Fragment } from 'react';
-import { RefreshCw, RotateCcw, X } from 'lucide-react';
-import { isChunkLoadError } from '../utils/lazyWithRetry.js';
+import { RefreshCw, RotateCcw } from 'lucide-react';
+import { DialogHeader } from './Dialog.jsx';
+import { closeOutside, useDialogFocus } from '../hooks/useDialogFocus.js';
+import { forgetFailedLoads, isChunkLoadError } from '../utils/lazyWithRetry.js';
+
+function RecoveryCard({ label, variant, title, description, onDismiss, onReload, onRetry }) {
+  const dialogRef = useDialogFocus(variant === 'modal', onDismiss, { canClose: Boolean(onDismiss) });
+  return (
+    <section
+      ref={dialogRef}
+      tabIndex={-1}
+      className={`async-boundary${variant === 'modal' ? ' modal-content' : ''}`}
+      role={variant === 'modal' ? 'dialog' : 'alert'}
+      aria-modal={variant === 'modal' ? 'true' : undefined}
+      aria-label={title}
+    >
+      <DialogHeader title={title} onClose={onDismiss} closes={label} />
+      <p className="async-boundary__message">{description}</p>
+      <div className="modal-footer">
+        <button type="button" className="panel-action-btn" onClick={onRetry} data-dialog-autofocus><RotateCcw size={16} /> Try again</button>
+        <button type="button" className="btn-primary" onClick={onReload}><RefreshCw size={16} /> Reload app</button>
+      </div>
+    </section>
+  );
+}
 
 /**
  * Scoped error boundary for lazily-loaded views and modals so stale deployment
@@ -21,6 +44,7 @@ export class AsyncBoundary extends Component {
   }
 
   handleRetry = () => {
+    forgetFailedLoads();
     this.setState(prev => ({ error: null, retryKey: prev.retryKey + 1 }));
   };
 
@@ -42,51 +66,11 @@ export class AsyncBoundary extends Component {
       ? `Sisic Music was updated while this tab stayed open, so ${label} needs a quick reload.`
       : (error?.message || `Something went wrong while loading ${label}.`);
 
-    const card = (
-      <section
-        className={`async-boundary ${variant === 'modal' ? 'async-boundary--modal' : 'async-boundary--inline'}`}
-        role={variant === 'modal' ? 'dialog' : 'alert'}
-        aria-modal={variant === 'modal' ? 'true' : undefined}
-        aria-label={title}
-        onClick={variant === 'modal' ? event => event.stopPropagation() : undefined}
-      >
-        <div className="async-boundary__head">
-          <div>
-            <h2 className="async-boundary__title">{title}</h2>
-          </div>
-          {onDismiss && (
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={onDismiss}
-              aria-label={`Close ${label}`}
-            >
-              <X size={18} />
-            </button>
-          )}
-        </div>
-        <p className="async-boundary__message">{description}</p>
-        <div className="async-boundary__actions">
-          <button type="button" className="btn-primary async-boundary__btn" onClick={this.handleReload}>
-            <RefreshCw size={15} />
-            <span>Reload app</span>
-          </button>
-          <button type="button" className="panel-action-btn async-boundary__btn" onClick={this.handleRetry}>
-            <RotateCcw size={15} />
-            <span>Retry</span>
-          </button>
-          {onDismiss && (
-            <button type="button" className="panel-action-btn async-boundary__btn" onClick={onDismiss}>
-              <span>Dismiss</span>
-            </button>
-          )}
-        </div>
-      </section>
-    );
+    const card = <RecoveryCard label={label} variant={variant} title={title} description={description} onDismiss={onDismiss} onReload={this.handleReload} onRetry={this.handleRetry} />;
 
     if (variant === 'modal') {
       return (
-        <div className="modal-backdrop" role="presentation" onClick={onDismiss}>
+        <div className="modal-backdrop" onMouseDown={closeOutside(onDismiss)}>
           {card}
         </div>
       );

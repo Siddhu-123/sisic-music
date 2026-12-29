@@ -1,3 +1,4 @@
+import { quotedSong } from '../utils/format.js';
 import { createPlaybackProgressStore } from './playbackProgressStore.js';
 import { VinylAudioEngine } from './VinylAudioEngine.js';
 import { EQ_PRESETS } from './audioGraph.js';
@@ -9,7 +10,6 @@ import { dedupeQueue, insertAfter, insertAtEnd, queueItemKey, reorderQueue, rest
 import { createDjVoice } from './djVoice.js';
 import { isIOSDevice, isStandaloneApp } from './iosAudio.js';
 import { broadcastTabMessage } from './tabSync.js';
-import { displayTrackTitle } from './titleClean.js';
 import { REAL_LISTEN_FRACTION, REAL_LISTEN_SECONDS } from './listeningMemory.js';
 
 export const QUEUE_STORAGE_KEY = 'sisic:queue-state:v2';
@@ -34,6 +34,8 @@ const GAPLESS_SEEK_READY_MAX_SECONDS = 0.002;
 const GAPLESS_SEEK_TIMEOUT_MS = 150;
 const SOURCE_TYPES = new Set(['mix', 'playlist', 'search', 'autoplay', 'library', 'queue', 'dj', 'radio', '']);
 const PICKERS = new Set(['user', 'context', 'autoplay', 'dj', 'radio']);
+// The events that say how much of a song was heard, at its end.
+const PLAY_ENDS = new Set(['playback-stop', 'playback-complete', 'playback-short-ended', 'user-skip', 'user-prev', 'playback-stream-error', 'dj-transition']);
 const withPicker = (song, pickedBy) => ({ ...song, _pickedBy: pickedBy });
 const syncManualQueueOrder = (queue = [], queueIndex = 0, manualQueue = []) => {
   if (!Array.isArray(manualQueue) || !manualQueue.length) return manualQueue || [];
@@ -174,6 +176,7 @@ export class PlaybackController {
     this.loading = false;
     this.transitioning = false;
     this.lastObservedTime = null;
+    this.heard = 0;
     this.isSeeking = false;
     this.suppressTimeupdateInterval = false;
     this.realListenCounted = false;
@@ -205,6 +208,7 @@ export class PlaybackController {
     this.lastObservedTime = Number.isFinite(Number(startAt)) ? Math.max(0, Number(startAt)) : 0;
     this.isSeeking = false;
     this.realListenCounted = false;
+    this.heard = 0;
     this.update({ playedSeconds: 0, listenInstanceId: nextId });
     return nextId;
   }
@@ -247,7 +251,7 @@ export class PlaybackController {
     try {
       const resolved = await this.resolveSong(song, { queueIfMissing: true, showToast: false });
       if (!this.active || request !== this.sequence) return;
-      if (!resolved || resolved.downloadBlocked) throw new Error(resolved?.downloadPolicyMessage || `“${displayTrackTitle(song.track)}” is not in Drive yet. Your Mac has the request.`);
+      if (!resolved || resolved.downloadBlocked) throw new Error(resolved?.downloadPolicyMessage || `${quotedSong(song)} is not in Drive yet. Your Mac has the request.`);
       await this.loadAndPlay(resolved, { autoplay: this.desiredPlaying, startAt: this.state.resumePosition });
     } catch (error) {
       if (this.active && request === this.sequence) { this.loading = false; this.handleFailure(error, song); }
@@ -424,6 +428,12 @@ export class PlaybackController {
     }
     return true;
   };
+  /** How long this song has sounded, by the clock: skipped parts do not count and a faster record takes less time. */
+  heardSeconds() {
+    if (this.loading || this.lastObservedTime == null) return this.heard;
+    const passed = (Number(this.audio?.currentTime) || 0) - this.lastObservedTime;
+    return this.heard + (Math.max(0, passed) / Math.max(0.0625, this.audio?.targetMotorRate || 1));
+  }
   event = (eventType, song = this.state.currentSong, detail = {}) => {
     const now = this.now();
     const sessionId = now - this.state.lastEventAt > SESSION_TIMEOUT_MS || !this.state.sessionId ? newId() : this.state.sessionId;
@@ -445,11 +455,14 @@ export class PlaybackController {
         this.event('playback-replay', song, { replayOf: songKey });
       }
     }
+    if (['playback-start', 'playback-resume'].includes(eventType)) this.openPlay = songKey;
+    else if (PLAY_ENDS.has(eventType)) this.openPlay = null;
     if (['playback-complete', 'playback-short-ended'].includes(eventType) && songKey) this.replayCandidates.set(songKey, now);
     const playbackEvent = {
       id: `${now}-${Math.random().toString(36).slice(2)}`, createdAt: new Date(now).toISOString(),
       eventType, songKey, artist: song?.artist || '', track: song?.track || '', driveFileId: song?.driveFileId || '',
       positionSeconds: this.audio?.currentTime || 0, durationSeconds: this.audio?.duration || 0,
+      heardSeconds: this.loading ? 0 : Math.round(this.heardSeconds() * 100) / 100, // while a song loads, the clock is still the one before's
       userInitiated: false, expectedFullPlay: false,
       sourceType: SOURCE_TYPES.has(song?._playbackSourceType) ? song._playbackSourceType : ['dj', 'autoplay', 'radio'].includes(song?._pickedBy) ? song._pickedBy : song?._pickedBy === 'user' && SOURCE_TYPES.has(this.state.sourceType) ? this.state.sourceType : '',
       sourceId: song?._playbackSourceId || this.state.sourceId || '', queueId: this.state.queueId, sessionId,
@@ -692,8 +705,14 @@ export class PlaybackController {
     this.finishFade();
     if (!keepAudio) this.audio?.clear();
   }
+  /** Another song takes over without the one before being skipped or finished: what was heard of it counts too. */
+  endOpenPlay() {
+    if (this.openPlay && this.openPlay === this.state.currentSongKey) this.event('playback-stop', undefined, { userInitiated: true, message: 'Another song was chosen.' });
+    this.openPlay = null;
+  }
   select(index, { autoplay = true, keepAudio = false, resetPosition = true, autoLoad = true, startedBy = 'user-pick' } = {}) {
     if (!Number.isInteger(index) || !this.state.queue[index]) return false;
+    if (startedBy !== 'restore') this.endOpenPlay();
     this.startedBy = startedBy;
     if (startedBy.startsWith('user')) this.pickedHere = true;
     if (startedBy !== 'error-skip') this.failRun = null;
@@ -997,6 +1016,7 @@ export class PlaybackController {
       this.lastObservedTime = Math.max(0, Number(incoming.currentTime) || 0);
       this.isSeeking = false;
       this.realListenCounted = false;
+      this.heard = 0;
       this.update({ currentSong: this.loadedSong, currentSongKey: keyOf(song), duration: incoming.duration,
         progress: incoming.duration ? incoming.currentTime / incoming.duration * 100 : 0,
         playedSeconds: 0, listenInstanceId,
@@ -1027,7 +1047,7 @@ export class PlaybackController {
         this.loadedSong = song;
         incoming.setFade(1);
         this.desiredPlaying = false;
-        this.update({ isPlaying: false, isBuffering: false, error: 'Press play to start this track.', duration: incoming.duration });
+        this.update({ isPlaying: false, isBuffering: false, error: 'Press play to start this song.', duration: incoming.duration });
       } else {
         if (incoming !== this.audio) { incoming.clear(); this.setStandby(incoming); }
         this.handleFailure(error, song);
@@ -1045,7 +1065,7 @@ export class PlaybackController {
     run.tries += 1;
     // One bad file is skipped. When song after song fails it is the connection; offline, a saved one may still follow.
     const maySkip = run.tries <= (error.name === 'OfflineError' ? 50 : 3);
-    const message = `Could not play "${song?.track || 'this track'}". ${error.message || 'Try again.'}`;
+    const message = `Could not play ${quotedSong(song)}. ${error.message || 'Try again.'}`;
     this.update({ isPlaying: false, isBuffering: false, error: message });
     if (error.name !== 'AuthenticationError' && error.name !== 'NotAllowedError' && this.desiredPlaying && maySkip && this.playNext({ reason: 'error' })) {
       this.update({ error: `${message} Skipping to the next available track.` });
@@ -1207,6 +1227,7 @@ export class PlaybackController {
           const delta = nowTime - this.lastObservedTime;
           if (delta > 0) playedSeconds += delta;
         }
+        this.heard = this.heardSeconds();
         this.lastObservedTime = nowTime;
       }
       this.update({
@@ -1348,6 +1369,7 @@ export class PlaybackController {
     const from = this.audio.currentTime;
     const to = bounded(pct, 100) / 100 * this.audio.duration;
     if (Math.abs(to - from) < 0.001) return;
+    this.heard = this.heardSeconds();
     this.lastObservedTime = to;
     this.suppressTimeupdateInterval = true;
     try {
@@ -1446,6 +1468,7 @@ export class PlaybackController {
     const previousQueueId = previous.queueId;
     const newQueueId = newId();
     const wasRecentlyPlaying = previous.isPlaying || (previous.lastPlaybackAt && this.now() - previous.lastPlaybackAt <= SESSION_TIMEOUT_MS);
+    this.endOpenPlay(); // while the state still says where it was played from
     this.update({ queue, manualQueue, queueId: newQueueId, sourceType, sourceId, skipsInQueue: 0, playedInQueue: false });
     if (wasRecentlyPlaying && previousQueueId !== newQueueId) {
       this.event('queue-replaced', previous.currentSong, {
@@ -1529,7 +1552,9 @@ export class PlaybackController {
     this.editQueue(nextQueue, insertAtEnd(this.originalQueue, cleaned));
     return true;
   };
-  removeFromQueue = index => {
+  /** `song`: as for playQueueItem. */
+  removeFromQueue = (index, song) => {
+    if (song && keyOf(this.state.queue[index]) !== keyOf(song)) index = this.state.queue.findIndex(item => keyOf(item) === keyOf(song));
     if (!Number.isInteger(index) || !this.state.queue[index]) return false;
     const key = keyOf(this.state.queue[index]);
     const queue = this.state.queue.filter((_, i) => i !== index);
@@ -1553,8 +1578,11 @@ export class PlaybackController {
     this.editQueue(queue, this.originalQueue);
     return queue;
   };
-  playQueueItem = index => {
-    if (index === this.state.queueIndex && this.loadedSong) { this.togglePlay(); return true; }
+  /** `song`: the one that was seen at `index`. The queue may have moved since, and then it is played where it stands now. */
+  playQueueItem = (index, song) => {
+    if (song && keyOf(this.state.queue[index]) !== keyOf(song)) index = this.state.queue.findIndex(item => keyOf(item) === keyOf(song));
+    if (!this.state.queue[index]) return false;
+    if (index === this.state.queueIndex && this.loadedSong) { if (!song || !this.desiredPlaying) this.togglePlay(); return true; }
     this.failed.delete(keyOf(this.state.queue[index]));
     const tapped = this.state.queue[index];
     if (tapped && tapped._pickedBy !== 'user') {
@@ -1629,7 +1657,7 @@ export class PlaybackController {
     this.clearDjPlan({ persist: false });
     this.event('playback-stop', undefined, { userInitiated: true });
     this.desiredPlaying = false; this.invalidateSelection(); this.cancelPreload(); this.releaseStandby(); this.loadedSong = null;
-    this.lastObservedTime = null; this.isSeeking = false; this.realListenCounted = false;
+    this.lastObservedTime = null; this.isSeeking = false; this.realListenCounted = false; this.heard = 0;
     this.update({ currentSong: null, currentSongKey: null, isPlaying: false, isBuffering: false,
       progress: 0, duration: 0, buffered: 0, playedSeconds: 0, resumePosition: 0, resumeOnRestore: false }); this.persist();
   };

@@ -4,7 +4,7 @@ import { REVERB_PRESETS } from '../services/reverbMath.js';
 
 export function PlaybackSettings({ player }) {
   const timer = player.sleepTimer;
-  const sleepLabel = timer?.mode === 'track' ? 'End of track' : timer ? `${Math.ceil(player.sleepRemaining / 60)} min left` : 'Off';
+  const sleepLabel = timer?.mode === 'track' ? 'End of song' : timer ? `${Math.ceil(player.sleepRemaining / 60)} min left` : 'Off';
   // The bar and the open player each show these settings, so ids must not repeat.
   const id = useId();
   const ref = useRef(null);
@@ -22,7 +22,7 @@ export function PlaybackSettings({ player }) {
     ref.current.querySelector('summary')?.focus();
   }}>
     <summary className={`icon-btn ${timer ? 'icon-btn--active' : ''}`} aria-label="Playback settings" title="Playback settings">
-      {timer ? <Timer size={17} /> : <Settings size={18} />}
+      {timer ? <Timer size={20} /> : <Settings size={20} />}
     </summary>
     <div className="playback-settings__panel">
       <h3>Playback</h3>
@@ -36,10 +36,10 @@ export function PlaybackSettings({ player }) {
       </label>
       <label className="playback-settings__toggle" htmlFor={`${id}-dj-mode`}>
         <span><strong>Adaptive DJ</strong><small>Picks the next song to fit this one and your skips.</small></span>
-        <input id={`${id}-dj-mode`} aria-label="Adaptive DJ mode" type="checkbox" checked={player.djModeEnabled} onChange={event => player.setDjModeEnabled(event.target.checked)} />
+        <input id={`${id}-dj-mode`} aria-label="Adaptive DJ" type="checkbox" checked={player.djModeEnabled} onChange={event => player.setDjModeEnabled(event.target.checked)} />
       </label>
       {player.djModeEnabled && <p>{player.djPlan
-        ? `Up next: ${player.djPlan.candidateTitle || 'DJ recommendation'}${player.djPlan.fallback ? '' : ' (smooth match)'}`
+        ? `Up next: ${player.djPlan.candidateTitle || 'the DJ’s pick'}${player.djPlan.fallback ? '' : ' (smooth match)'}`
         : player.djPrediction?.samples >= 4 ? 'Listening for the right moment.' : 'Learning from your listening history.'}</p>}
       <label className="playback-settings__toggle" htmlFor={`${id}-dj-voice`}>
         <span><strong>DJ voice</strong><small>Speaks between songs.</small></span>
@@ -53,7 +53,7 @@ export function PlaybackSettings({ player }) {
       <select id={`${id}-sleep-timer`} aria-label="Sleep timer" value={timer?.mode === 'track' ? 'track' : timer ? 'active' : 'off'} onChange={e => player.setSleepTimer(e.target.value)}>
         <option value="off">Off</option>
         {timer?.mode === 'time' && <option value="active">{sleepLabel}</option>}
-        <option value="track">At end of this track</option>
+        <option value="track">End of song</option>
         {[5, 15, 30, 45, 60, 90].map(minutes => <option key={minutes} value={minutes}>{minutes} minutes</option>)}
       </select>
       <small className="playback-settings__keys">Keys: space to play or pause, ← → to seek, M to mute</small>

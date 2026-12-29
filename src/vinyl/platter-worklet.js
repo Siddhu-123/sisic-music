@@ -4,12 +4,24 @@
 // Only the seconds around the needle are here; the page sends the next ones before they are needed.
 // Places are in turns of a 45 rpm record; speed is in turns a second.
 const TURNS_PER_SECOND = 45 / 60;
+const FADE_SECONDS = 0.005;     // no sound starts or stops faster than this, or it would click
+
+// A sample between two others is their sum weighted by this curve (a sinc under a Kaiser window). Turned faster than
+// it was recorded, the music is read through a wider one, which leaves out what would be too high to play:
+// without that it comes back as whistling that is not in the song.
+const LOBES = 12, STEPS = 256, CURVE = new Float32Array((LOBES * STEPS) + 2);
+const bessel = x => { let sum = 1, term = 1; for (let k = 1; k < 24; k += 1) { term *= (x / (2 * k)) ** 2; sum += term; } return sum; };
+for (let i = 0; i < LOBES * STEPS; i += 1) {
+  const x = i / STEPS;
+  CURVE[i] = (x ? Math.sin(Math.PI * x) / (Math.PI * x) : 1) * bessel(7 * Math.sqrt(1 - ((x / LOBES) ** 2))) / bessel(7);
+}
 
 class Platter extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.left = null; this.right = null; this.start = 0;
-    this.perTurn = 44100 / TURNS_PER_SECOND;
+    this.record = null;         // the decoded seconds: { left, right, start, perTurn }
+    this.last = null;           // those before them, until the sound has passed from one to the other
+    this.passed = 1;
     this.turns = 0;
     this.place = 0; this.speed = 0;
     this.motor = 0;             // speed the motor wants
@@ -21,14 +33,14 @@ class Platter extends AudioWorkletProcessor {
     this.rides = false;         // the hand only rests on a record the motor turns
     this.next = null;           // a jump, waiting for the few milliseconds of silence it needs
     this.sinceReport = 0; this.taken = 0;
+    this.heard = [0, 0];
     this.port.onmessage = ({ data }) => this.command(data);
   }
 
   command(data) {
     if (data.type === 'record') {
-      this.left = data.left; this.right = data.right;
-      this.perTurn = data.rate / TURNS_PER_SECOND;
-      this.start = data.start;
+      this.last = this.record; this.passed = 0;
+      this.record = data.left && { left: data.left, right: data.right, start: data.start, perTurn: data.rate / TURNS_PER_SECOND };
       this.turns = data.turns;
       return;
     } else if (data.type === 'place') {
@@ -51,16 +63,26 @@ class Platter extends AudioWorkletProcessor {
     this.port.postMessage({ time: currentTime, place: this.place, speed: this.speed, taken: this.taken, ...extra });
   }
 
-  read(data, at) {
-    const i = Math.floor(at), f = at - i;
-    if (i < 1 || i + 2 >= data.length) return 0;
-    const a = data[i - 1], b = data[i], c = data[i + 1], d = data[i + 2];
-    return (b + (0.5 * f * (c - a + (f * ((2 * a) - (5 * b) + (4 * c) - d + (f * ((3 * (b - c)) + d - a))))))) / 32768;
+  /** Adds what `record` has at the needle to `out`, `gain` loud. It fades towards either end of what was decoded. */
+  read(record, gain, out) {
+    const { left, right } = record, at = (this.place * record.perTurn) - record.start;
+    const step = Math.abs(this.speed) * record.perTurn / sampleRate, narrow = step > 1 ? 1 / step : 1;
+    const level = gain * Math.min(1, Math.min(at, left.length - 1 - at) / (Math.max(1, step) * FADE_SECONDS * sampleRate));
+    if (!(level > 0)) return;
+    const reach = LOBES / narrow, to = Math.min(left.length - 1, Math.floor(at + reach)), scale = narrow * STEPS;
+    let sumL = 0, sumR = 0;
+    for (let i = Math.max(0, Math.ceil(at - reach)); i <= to; i += 1) {
+      const x = Math.abs(i - at) * scale, k = x | 0, weight = CURVE[k] + ((CURVE[k + 1] - CURVE[k]) * (x - k));
+      sumL += left[i] * weight;
+      if (right !== left) sumR += right[i] * weight;
+    }
+    out[0] += sumL * narrow * level / 32768;
+    out[1] += (right === left ? sumL : sumR) * narrow * level / 32768;
   }
 
   process(_, [output]) {
     const [outL, outR = output[0]] = output;
-    const dt = 1 / sampleRate, fade = 1 / (0.005 * sampleRate);
+    const dt = 1 / sampleRate, fade = 1 / (FADE_SECONDS * sampleRate), { heard } = this;
     const slowing = TURNS_PER_SECOND / this.stopSeconds * dt, gaining = TURNS_PER_SECOND / this.startSeconds * dt;
     for (let i = 0; i < outL.length; i += 1) {
       if (this.next && !(this.level > 0)) this.land();
@@ -79,9 +101,12 @@ class Platter extends AudioWorkletProcessor {
         this.place = Math.max(-0.4, Math.min(this.turns + 0.1, this.place + (this.speed * dt)));
         // A pickup's output follows how fast the groove passes, so a slowing record also gets quieter.
         const gain = this.level * Math.min(1.25, Math.abs(this.speed) / this.nominal);
-        const at = (this.place * this.perTurn) - this.start;
-        outL[i] = this.left ? this.read(this.left, at) * gain : 0;
-        outR[i] = this.right ? this.read(this.right, at) * gain : 0;
+        this.passed = Math.min(1, this.passed + fade);
+        heard[0] = 0; heard[1] = 0;
+        if (this.record) this.read(this.record, gain * this.passed, heard);
+        if (this.passed === 1) this.last = null;
+        if (this.last) this.read(this.last, gain * (1 - this.passed), heard);
+        outL[i] = heard[0]; outR[i] = heard[1];
       } else { outL[i] = 0; outR[i] = 0; }
     }
     if (this.down && this.hand == null && this.motor > 0 && this.turns && this.place >= this.turns) { this.down = false; this.report({ ended: true }); }

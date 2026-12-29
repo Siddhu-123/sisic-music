@@ -4,6 +4,7 @@ import {
   calculateColumnCount,
   calculateTotalHeight,
   computeVirtualSlice,
+  mountedIndexes,
 } from './virtualGridMath.js';
 
 test('calculateColumnCount calculates responsive columns based on width and gap', () => {
@@ -64,20 +65,16 @@ test('computeVirtualSlice updates offset and unmounts offscreen items when scrol
   assert.equal(result.endIndex - result.startIndex, 28);
 });
 
-test('computeVirtualSlice keeps pinnedIndex (e.g. keyboard focused item) within mounted window', () => {
-  const result = computeVirtualSlice({
-    totalItems: 1000,
-    columns: 4,
-    rowHeight: 280,
-    gap: 20,
-    scrollTop: 3000,
-    viewportHeight: 600,
-    overscanRows: 2,
-    pinnedIndex: 4, // item 4 is in row 1 (above startRow 8)
-  });
-
-  // startRow should expand to include pinnedRow 1
-  assert.equal(result.startRow, 1);
-  assert.equal(result.startIndex, 4);
-  assert.ok(result.startIndex <= 4 && 4 < result.endIndex);
+test('a focused item far from the screen is mounted with only its neighbours, in its order', () => {
+  const slice = { startIndex: 10, endIndex: 14 };
+  assert.deepEqual(mountedIndexes(slice), [10, 11, 12, 13]);
+  assert.deepEqual(mountedIndexes(slice, 12), [10, 11, 12, 13]);
+  // With its neighbours, where Tab and Shift+Tab go: also from the first and last card of the slice.
+  assert.deepEqual(mountedIndexes(slice, 0), [0, 1, 10, 11, 12, 13]);
+  assert.deepEqual(mountedIndexes(slice, 900), [10, 11, 12, 13, 899, 900, 901]);
+  assert.deepEqual(mountedIndexes(slice, 900, 901), [10, 11, 12, 13, 899, 900], 'the last song of all');
+  assert.deepEqual(mountedIndexes(slice, 10), [9, 10, 11, 12, 13]);
+  assert.deepEqual(mountedIndexes(slice, 13), [10, 11, 12, 13, 14]);
+  assert.deepEqual(mountedIndexes(slice, 9), [8, 9, 10, 11, 12, 13]);
+  assert.deepEqual(mountedIndexes(slice, 14), [10, 11, 12, 13, 14, 15]);
 });

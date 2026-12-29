@@ -56,7 +56,8 @@ async function readList() {
   return value;
 }
 
-let listRead = null; // once a session: the file changes when the Mac adds songs
+let listRead = null, listReadAt = 0; // once a session: the file changes when the Mac adds songs
+const LIST_AGE = 10 * 60 * 1000;
 const reads = new Map(); // the last few, so the next song's groove is there before its record is
 /** The groove of a song as roughness 0–15, PLACES to a turn, or null when it has none. Ask ahead: it needs no sound. */
 export function readGroovePicture(fileId) {
@@ -78,19 +79,49 @@ export async function forgetGroovePicture(fileId) {
   await db.metadata.bulkDelete([pictureKey(fileId), STATE_KEY]);
 }
 
+const versionOf = list => `${list.fileId} ${list.modifiedTime}`;
+
+const drawnFrom = new WeakMap(); // the version of the file each picture came from
+
+/** For a page he comes back to: the song's picture if the file was made again since the one that is `shown`, else null. */
+export async function newerGroovePicture(fileId, shown) {
+  if (!fileId || !listRead || !driveService.isAuthenticated) return null;
+  let list;
+  if (Date.now() - listReadAt < LIST_AGE) list = await listRead;
+  else {
+    listReadAt = Date.now();
+    list = await readList();
+    if (list) listRead = Promise.resolve(list);
+  }
+  if (!list || (shown && drawnFrom.get(shown) === versionOf(list))) return null;
+  reads.delete(fileId);
+  const picture = await readGroovePicture(fileId);
+  return picture && shown && drawnFrom.get(picture) === drawnFrom.get(shown) ? null : picture;
+}
+
+/** A picture is kept with the version of the file it came from, so one that was drawn again is read again. */
 async function readPicture(fileId) {
   const kept = (await db.metadata.get(pictureKey(fileId)))?.value;
-  if (kept) return unpackPicture(kept);
-  if (!driveService.isAuthenticated) return null;
-  // The list kept on the device answers at once. Only a song it does not place sends for the file's present one.
-  for (const pack of [!listRead && (await db.metadata.get(STATE_KEY))?.value, 'new']) {
-    if (pack === 'new') listRead ||= readList().catch(error => { listRead = null; throw error; });
-    const list = pack === 'new' ? await listRead : pack, place = list && findPicture(list.list, fileId);
-    if (!place) continue;
-    const bytes = await readRange(list.fileId, place.from, place.to), picture = await unpackPicture(bytes).catch(() => null);
-    if (!picture) continue; // the file was replaced meanwhile
-    await db.metadata.put({ key: pictureKey(fileId), value: bytes });
-    return picture;
-  }
-  return null;
+  const last = kept?.bytes || kept; // it was kept bare before
+  const from = (picture, version) => { if (picture) drawnFrom.set(picture, version); return picture; };
+  const own = async () => last ? from(await unpackPicture(last), kept.pack || '') : null;
+  if (!driveService.isAuthenticated) return own();
+  // The list kept on the device answers at once, and the file's present one, asked for once a session, puts it right
+  // for the next time. Only a song the kept one does not place waits for that.
+  if (!listRead) listReadAt = Date.now();
+  const present = listRead ||= readList().catch(error => { listRead = null; throw error; });
+  const known = (await db.metadata.get(STATE_KEY))?.value;
+  if (known) present.then(list => { if (list && versionOf(list) !== versionOf(known)) reads.delete(fileId); }, () => {});
+  try {
+    for (const pack of [known, present]) {
+      const list = await pack, place = list && findPicture(list.list, fileId);
+      if (!place) continue;
+      if (kept?.pack === versionOf(list)) return own();
+      const bytes = await readRange(list.fileId, place.from, place.to), picture = await unpackPicture(bytes).catch(() => null);
+      if (!picture) continue; // the file was replaced meanwhile
+      await db.metadata.put({ key: pictureKey(fileId), value: { pack: versionOf(list), bytes } });
+      return from(picture, versionOf(list));
+    }
+  } catch (error) { if (!last) throw error; }
+  return own();
 }

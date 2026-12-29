@@ -1,8 +1,10 @@
 // The last answer about your taste, kept as a small text (songs by key), so Home opens with it at once
 // while the worker works out today's.
+import { accountStorage } from './accountStore.js';
+
 const KEY = 'sisic:home-taste:v1';
 export const homeTaste = { last: null }; // { inputs, deck } of this visit, so coming back to Home shows it at once
-const store = () => { try { return globalThis.localStorage; } catch { return null; } };
+const store = accountStorage;
 const keysOf = songs => songs.map(song => song.songKey);
 const short = vector => Array.from(vector, value => Math.round(value * 1000) / 1000);
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { fine, isStop, nextStop, stopStep, withStops } from '../vinyl/detents.js';
 
+const clamp = value => Math.max(0, Math.min(1, value));
 const HOLD_MS = 450; // held this long without moving, the lever turns fine
 
 /** The pitch lever: it settles on whole steps, and moves in tenths of a percent once it has been held still. */
@@ -20,10 +21,11 @@ export function PitchFader({ value, range, onChange, onRangeChange, onNote }) {
     offsetRef.current = next;
     onChange(1 + next);
   };
-  // Lever travel for a pointer movement, in pitch. The lever stands upright on the plinth and lies flat on phones.
+  // Where a pointer is on the lever's way, 0 to 1. The first and last mark are drawn at its two ends (player.css).
   const along = event => {
-    const box = trackRef.current.getBoundingClientRect();
-    return box.height > box.width ? (event.clientY - box.top) / box.height : (event.clientX - box.left) / box.width;
+    const marks = trackRef.current.querySelectorAll('i'), middle = mark => { const box = mark.getBoundingClientRect(); return box.top + (box.height / 2); };
+    const top = middle(marks[0]);
+    return clamp((event.clientY - top) / (middle(marks[marks.length - 1]) - top));
   };
   const waitForFine = () => {
     const drag = dragRef.current;
@@ -40,9 +42,9 @@ export function PitchFader({ value, range, onChange, onRangeChange, onNote }) {
     event.preventDefault();
     event.currentTarget.focus();
     event.currentTarget.setPointerCapture(event.pointerId);
-    const spot = along(event), lever = 0.5 + (offsetRef.current / range / 2);
     // Pressing away from the lever brings it there; on the lever itself nothing jumps.
-    const onLever = Math.abs(spot - lever) < 0.09;
+    const spot = along(event), lever = event.currentTarget.querySelector('.pitch__lever').getBoundingClientRect();
+    const onLever = event.clientY >= lever.top && event.clientY <= lever.bottom;
     dragRef.current = { id: event.pointerId, at: spot, last: spot, from: onLever ? offsetRef.current : (spot - 0.5) * 2 * range, fine: false };
     if (!onLever) move(withStops(dragRef.current.from, range));
     waitForFine();
@@ -83,6 +85,7 @@ export function PitchFader({ value, range, onChange, onRangeChange, onNote }) {
         role="slider"
         tabIndex={0}
         aria-label="Pitch"
+        aria-orientation="vertical"
         aria-valuemin={-range * 100}
         aria-valuemax={range * 100}
         aria-valuenow={Math.round(offset * 1000) / 10}

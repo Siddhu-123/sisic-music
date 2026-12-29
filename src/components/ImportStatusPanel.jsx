@@ -1,11 +1,12 @@
+import { countOf } from '../utils/format.js';
 import { toProgressPct } from '../services/matchCalibration.js';
 
 const IMPORT_STATUS_LABELS = {
-  waiting: 'Waiting',
+  waiting: 'Queued',
   importing: 'Importing',
   'reading-metadata': 'Reading metadata',
-  duplicate: 'Duplicate detected',
-  complete: 'Complete',
+  duplicate: 'Duplicate',
+  complete: 'Ready',
   failed: 'Failed',
 };
 
@@ -46,7 +47,7 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [], showFailed = 
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={pct ?? undefined}
-                title={pct !== null ? `${pct}%` : '—'}
+                title={pct !== null ? `${pct}%` : undefined}
               >
                 {pct !== null ? <span style={{ width: `${pct}%` }} /> : null}
               </div>
@@ -54,7 +55,7 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [], showFailed = 
           );
         })}
         {extraJobs > 0 && (
-          <div className="import-status-row__more">+{extraJobs} more import{extraJobs === 1 ? '' : 's'}</div>
+          <div className="import-status-row__more">+{countOf(extraJobs, 'more import')}</div>
         )}
         {visibleEmbeddings.map(job => {
           const pct = toProgressPct(job.progress);
@@ -71,7 +72,7 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [], showFailed = 
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={pct ?? undefined}
-                title={pct !== null ? `${pct}%` : '—'}
+                title={pct !== null ? `${pct}%` : undefined}
               >
                 {pct !== null ? <span style={{ width: `${pct}%` }} /> : null}
               </div>
@@ -79,7 +80,7 @@ export function ImportStatusPanel({ jobs = [], embeddingJobs = [], showFailed = 
           );
         })}
         {extraEmbeddings > 0 && (
-          <div className="import-status-row__more">+{extraEmbeddings} more to analyse</div>
+          <div className="import-status-row__more">+{extraEmbeddings.toLocaleString()} more to analyse</div>
         )}
       </div>
     </section>

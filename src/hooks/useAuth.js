@@ -1,14 +1,17 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { driveService } from '../services/GoogleDriveService';
 import { workerAuthMessageAction } from '../services/driveAuth';
-import { syncLibraryToDb, requestPersistentStorage } from '../db';
+import { knowsImportedLinks, syncLibraryToDb, requestPersistentStorage } from '../db';
+import { exportRights } from '../services/playlistStore';
 import {
   checkServerSession,
   getStoredRefreshToken,
   isAuthBackendAvailable,
   isSameOriginAuthAvailable,
+  revokeGoogleToken,
   startTopLevelLogin,
 } from '../services/cloudflareAuth';
+import { isSignedOut, noteAnyoneMayComeNext, onAccountChange, rememberSignedOut } from '../services/accountStore';
 import { clearAgentTestSession, isAgentTestSessionActive } from '../services/agentTestAuth';
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || '';
@@ -31,6 +34,36 @@ const REQUIRED_CONFIG = {
 };
 
 let googleIdentityScriptPromise;
+
+// Google's page sends people back to an address with this mark. Only that, or a finished pop-up, ends "signed out":
+// a session the server still had (signed out while offline) does not open the library again by itself.
+const SIGNED_IN_MARK = 'signed_in';
+let loginReturned = new URLSearchParams(window.location.search).has(SIGNED_IN_MARK);
+
+function takeFromAddress(name) {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has(name)) return;
+  url.searchParams.delete(name);
+  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+}
+
+function loginSettled() {
+  loginReturned = false;
+  rememberSignedOut(false);
+  takeFromAddress(SIGNED_IN_MARK);
+}
+
+/** Asks the sign-in server for this browser's session. True when there is one and it is this page's account. */
+async function hasOwnSession() {
+  const session = await checkServerSession();
+  if (!session?.authenticatedSession) return false;
+  if (isSignedOut() && !loginReturned) {
+    await revokeGoogleToken(''); // the sign-out that did not get through is finished now
+    return false;
+  }
+  loginSettled();
+  return driveService.isOwnAccount(session.account);
+}
 
 function loadGoogleIdentityServices() {
   if (window.google?.accounts?.oauth2) return Promise.resolve();
@@ -101,7 +134,7 @@ export function useAuth() {
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState('');
-  const [signedOutExplicitly, setSignedOutExplicitly] = useState(false);
+  const [signedOutExplicitly, setSignedOutExplicitly] = useState(isSignedOut);
   const [error, setError] = useState(() => (AGENT_TEST_SESSION
     ? (driveService.isAuthenticated ? '' : TEST_SESSION_MESSAGE)
     : (readInitialAuthError() || missingConfigMessage()
@@ -111,11 +144,7 @@ export function useAuth() {
 
   useEffect(() => {
     try {
-      const url = new URL(window.location.href);
-      if (url.searchParams.has('auth_error')) {
-        url.searchParams.delete('auth_error');
-        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
-      }
+      takeFromAddress('auth_error');
     } catch {
       // Ignore malformed location URLs
     }
@@ -135,8 +164,7 @@ export function useAuth() {
       if (!backendAvailable || driveService.isAuthenticated || navigator.onLine === false) return false;
       let canRefresh = Boolean(driveService.hasAuthorizedSession || getStoredRefreshToken());
       if (isSameOriginAuthAvailable()) {
-        const session = await checkServerSession();
-        canRefresh = Boolean(session?.authenticatedSession);
+        canRefresh = await hasOwnSession();
         if (canRefresh && !cancelled) {
           setHasAuthorizedSession(true);
           setSignedOutExplicitly(false);
@@ -204,9 +232,14 @@ export function useAuth() {
   useEffect(() => {
     const unsubscribe = driveService.subscribeAuthRequired(() => {
       setIsAuthenticated(false);
-      setHasAuthorizedSession(true);
-      setError(RECONNECT_MESSAGE);
+      setHasAuthorizedSession(!isSignedOut());
+      setSignedOutExplicitly(isSignedOut());
+      setError(isSignedOut() ? '' : RECONNECT_MESSAGE);
       setSyncStatus('');
+    });
+    const stopListening = onAccountChange(change => {
+      if (change === 'signed-out') driveService.endSession();
+      else if (change === 'account' || !driveService.isAuthenticated) window.location.reload();
     });
 
     const handleServiceWorkerMessage = async event => {
@@ -246,6 +279,7 @@ export function useAuth() {
 
     return () => {
       unsubscribe();
+      stopListening();
       navigator.serviceWorker?.removeEventListener('message', handleServiceWorkerMessage);
       navigator.serviceWorker?.removeEventListener('controllerchange', handleControllerChange);
       window.removeEventListener('storage', handleStoredToken);
@@ -256,13 +290,12 @@ export function useAuth() {
     if (!isAuthBackendAvailable()) return undefined;
 
     const refreshIfStale = async () => {
-      if (navigator.onLine === false) return;
+      if (navigator.onLine === false || (isSignedOut() && !loginReturned)) return;
       const expiringSoon = !driveService.isAuthenticated
         || (driveService.tokenExpiry && (driveService.tokenExpiry - Date.now() < 120_000));
       if (!expiringSoon) return;
       if (isSameOriginAuthAvailable()) {
-        const session = await checkServerSession();
-        if (!session?.authenticatedSession) return;
+        if (!await hasOwnSession()) return;
       } else if (!(driveService.hasAuthorizedSession || getStoredRefreshToken())) {
         return;
       }
@@ -328,9 +361,8 @@ export function useAuth() {
     try {
       const data = await driveService.fetchSpotifyLibrary(SPOTIFY_JSON_FILE_ID);
       // The Spotify export belongs to whoever owns the file. Other accounts get the
-      // song catalogue but not the owner's likes, playlists or history. If the
-      // ownership check fails, keep the previous behaviour (link playlists).
-      const ownsSpotifyExport = await driveService.isFolderOwnedByMe(SPOTIFY_JSON_FILE_ID).catch(() => true);
+      // song catalogue but not the owner's likes, playlists or history.
+      const { ownsSpotifyExport, alreadyLinked } = await exportRights({ isOwner: () => driveService.isFolderOwnedByMe(SPOTIFY_JSON_FILE_ID), knowsImportedLinks });
       const membership = name => (ownsSpotifyExport ? name : undefined);
       const allSongs = [];
 
@@ -348,7 +380,7 @@ export function useAuth() {
         allSongs.push({ ...track, playlistName: membership('Listening History'), source: 'spotify-history' });
       });
 
-      const result = await syncLibraryToDb(allSongs);
+      const result = await syncLibraryToDb(allSongs, { alreadyLinked });
       setSyncStatus(
         `Synced ${result.totalSongs} tracks across ${result.playlistLinks} playlist links (${result.added} new, ${result.updated} updated).`
       );
@@ -372,15 +404,16 @@ export function useAuth() {
   }, []);
 
   const login = useCallback(async () => {
-    setSignedOutExplicitly(false);
     setIsAuthorizing(true);
     try {
       setError('');
       if (isSameOriginAuthAvailable()) {
-        const currentPath = `${window.location.pathname || '/'}${window.location.search || ''}`;
+        const back = new URLSearchParams(window.location.search);
+        back.set(SIGNED_IN_MARK, '1');
+        noteAnyoneMayComeNext();
         startTopLevelLogin({
           prompt: 'select_account',
-          returnTo: currentPath,
+          returnTo: `${window.location.pathname || '/'}?${back}`,
         });
         return;
       }
@@ -397,6 +430,8 @@ export function useAuth() {
       // A user-initiated reconnect may need an account picker or consent;
       // silent mode is reserved for the automatic refresh restore above.
       await driveService.requestToken({ prompt: driveService.hasAuthorizedSession ? 'select_account' : 'consent' });
+      loginSettled();
+      setSignedOutExplicitly(false);
       hasSyncedOnMount.current = true;
       setIsAuthenticated(true);
       setHasAuthorizedSession(true);

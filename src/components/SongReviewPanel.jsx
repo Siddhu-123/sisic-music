@@ -1,7 +1,8 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { useState } from 'react';
-import { CheckCircle2, Clock3, ExternalLink, Play, RefreshCw, ShieldAlert, Square, ThumbsDown, ThumbsUp, Trash2, X } from 'lucide-react';
-import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { CheckCircle2, Clock3, ExternalLink, Play, Search, ShieldAlert, Square, ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react';
+import { Dialog } from './Dialog.jsx';
+import { friendlyJobError, songStatus } from './componentUtils.jsx';
 import { formatDurationSeconds, getKnownDurationSeconds, MAX_DOWNLOAD_DURATION_SECONDS } from '../services/downloadPolicy.js';
 import { toSafeHttpUrl } from '../services/outboundLinks.js';
 
@@ -67,10 +68,6 @@ function candidateReason(candidate) {
   return candidate.reason || 'Found by searching YouTube.';
 }
 
-const JOB_LABELS = {
-  queued: 'Waiting for the Mac app', downloading: 'Downloading', done: 'Ready to play', error: 'Failed', failed: 'Failed',
-  'needs-review': 'Needs a source', cancelled: 'Cancelled',
-};
 const QUALITY_LABELS = { approved: 'Approved', rejected: 'Rejected', 'needs-review': 'Not checked yet' };
 
 export function SongReviewPanel({
@@ -97,7 +94,6 @@ export function SongReviewPanel({
   const visibleCandidates = candidates.filter(candidate => !rejectedIds.has(candidateKey(candidate)));
   const songDuration = getKnownDurationSeconds(song);
   const canTrashRequest = Boolean(onTrashRequest && job?.jobId && !['done', 'downloading', 'cancelled'].includes(job.status));
-  const dialogRef = useDialogFocus(true, onClose, { canClose: !busy });
 
   const rejectCandidate = async candidate => {
     try {
@@ -109,18 +105,9 @@ export function SongReviewPanel({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
-      <section ref={dialogRef} className="song-review-panel" role="dialog" aria-modal="true" aria-labelledby="song-review-title" tabIndex={-1}>
-        <div className="panel-header">
-          <div>
-            <h2 id="song-review-title">{displayTrackTitle(song.track) || 'Choose a source'}</h2>
-            <p className="song-review-panel__subtitle">{song.artist}{song.album ? ` · ${song.album}` : ''}</p>
-          </div>
-          <button type="button" data-dialog-autofocus className="icon-btn" onClick={() => { if (!busy) onClose(); }} disabled={busy} aria-label="Close source review"><X size={20} /></button>
-        </div>
-
+    <Dialog className="song-review-panel" title="Fix source" subtitle={[displayTrackTitle(song.track), song.artist].filter(Boolean).join(' · ')} onClose={onClose} busy={busy}>
         <dl className="facts">
-          <div><dt>Status</dt><dd>{JOB_LABELS[job?.status] || (song.driveFileId ? 'Ready to play' : 'Not requested')}</dd></div>
+          <div><dt>Status</dt><dd>{songStatus(song)}</dd></div>
           {song.qualityStatus && <div><dt>Your check</dt><dd>{QUALITY_LABELS[song.qualityStatus] || song.qualityStatus}</dd></div>}
           <div><dt>Drive file</dt><dd>{song.filename || song.driveFileId || 'None yet'}</dd></div>
           {song.sourceTitle && <div><dt>Taken from</dt><dd>{song.sourceTitle}</dd></div>}
@@ -132,7 +119,7 @@ export function SongReviewPanel({
           )}
         </dl>
 
-        {job?.lastError && <p className="song-review-panel__error">{job.lastError}</p>}
+        {job?.lastError && <p className="song-review-panel__error">{friendlyJobError(job.lastError)}</p>}
 
         {candidates.length > 0 && (
           <section className="song-review-candidates" aria-labelledby="song-review-candidates-title">
@@ -187,7 +174,7 @@ export function SongReviewPanel({
                           <div className="song-review-candidate__no-art">YouTube</div>
                         )}
                         <span className={`song-review-candidate__badge ${isFiltered || isDurationFiltered ? 'song-review-candidate__badge--filtered' : ''}`}>
-                          {isDurationFiltered ? <Clock3 size={13} /> : isFiltered ? <ShieldAlert size={13} /> : <CheckCircle2 size={13} />}
+                          {isDurationFiltered ? <Clock3 size={14} /> : isFiltered ? <ShieldAlert size={14} /> : <CheckCircle2 size={14} />}
                           {isDurationFiltered ? 'Over 8 minutes' : isFiltered ? 'Check this one' : 'Possible match'}
                         </span>
                       </div>
@@ -201,7 +188,7 @@ export function SongReviewPanel({
                           onMouseLeave={() => setHoverPreviewId('')}
                         >
                           {candidate.title || 'Untitled YouTube result'}
-                          <ExternalLink size={13} />
+                          <ExternalLink size={14} />
                         </a>
                         <div className="song-review-candidate__meta">
                           {candidate.uploader || candidate.channel || 'Unknown channel'}
@@ -211,7 +198,7 @@ export function SongReviewPanel({
                         <small>{candidateReason(candidate)}</small>
                         <div className="song-review-candidate__actions">
                           <button type="button" className="btn-primary" onClick={() => onSelectCandidate?.(song, candidate)} disabled={busy || !candidateUrl(candidate)}>
-                            <CheckCircle2 size={15} /> Use this source
+                            <CheckCircle2 size={16} /> Use this source
                           </button>
                           {previewUrl && (
                             <button
@@ -220,12 +207,12 @@ export function SongReviewPanel({
                               aria-pressed={isPinnedPreview}
                               onClick={() => setPinnedPreviewId(current => (current === key ? '' : key))}
                             >
-                              {isPinnedPreview ? <Square size={14} /> : <Play size={14} />}
+                              {isPinnedPreview ? <Square size={16} /> : <Play size={16} />}
                               <span>{isPinnedPreview ? 'Stop preview' : 'Preview 20s'}</span>
                             </button>
                           )}
                           <button type="button" className="panel-action-btn" onClick={() => rejectCandidate(candidate)} disabled={busy}>
-                            <ThumbsDown size={15} /> Not this
+                            <ThumbsDown size={16} /> Not this
                           </button>
                           <a className="song-review-candidate__open" href={candidateUrl(candidate)} target="_blank" rel="noreferrer">Open on YouTube</a>
                         </div>
@@ -246,7 +233,7 @@ export function SongReviewPanel({
             </button>
           )}
           <button className="panel-action-btn" onClick={() => onRetryStudio(song)} disabled={busy}>
-            <RefreshCw size={16} />
+            <Search size={16} />
             <span>{busy ? 'Sending…' : 'Search again'}</span>
           </button>
           {canTrashRequest && (
@@ -274,7 +261,6 @@ export function SongReviewPanel({
           </div>
           <small>The Mac app downloads it, uploads it to Drive, then removes the old file.</small>
         </div>
-      </section>
-    </div>
+    </Dialog>
   );
 }

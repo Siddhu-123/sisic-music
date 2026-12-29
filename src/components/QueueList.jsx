@@ -1,11 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { GripVertical, Search, X } from 'lucide-react';
+import { GripVertical, ListMusic, Search, X } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { displayTrackTitle } from '../services/titleClean.js';
+import { showMore } from '../utils/format.js';
 import { queueItemKey } from '../queueManager.js';
 import { selectUpcomingQueueItems } from '../services/libraryViewModel.js';
 import { pickedByLabel } from '../services/memoryView.js';
 import { isAppPick } from '../services/listeningMemory.js';
+import { songStatus } from './componentUtils.jsx';
 import { queueEdits } from '../services/queueEdits.js';
 import { useSongMenu } from '../hooks/useSongMenu.js';
 
@@ -14,11 +16,8 @@ const STEP = 50;
 function queueStatus(song, jobBySongKey) {
   const job = jobBySongKey?.get(song.songKey) || song.downloadJob;
   // Playable is the normal case, so only the exceptions get a label.
-  if (song.driveFileId) return null;
-  if (job?.status === 'error' || job?.status === 'failed') return { label: 'Failed', className: 'queue-pill--error' };
-  if (job?.status === 'downloading') return { label: 'Downloading', className: 'queue-pill--working' };
-  if (job?.status === 'queued') return { label: 'Queued', className: 'queue-pill--queued' };
-  return null;
+  if (song.driveFileId || !job?.status || job.status === 'done') return null;
+  return { label: songStatus({ downloadJob: job }), className: { queued: 'queue-pill--queued', downloading: 'queue-pill--working' }[job.status] || 'queue-pill--error' };
 }
 
 export function QueueStatus({ song, jobBySongKey, onRetry }) {
@@ -28,7 +27,7 @@ export function QueueStatus({ song, jobBySongKey, onRetry }) {
     <span className={`queue-pill ${status.className}`}>
       {status.label}
       {(status.className === 'queue-pill--error' || status.className === 'queue-pill--queued') && onRetry && (
-        <button type="button" className="queue-pill__retry" onClick={() => onRetry(song)} aria-label={`Retry ${displayTrackTitle(song.track)}`}>Retry</button>
+        <button type="button" className="queue-pill__retry" onClick={() => onRetry(song)} aria-label={`Try ${displayTrackTitle(song.track)} again`}>Try again</button>
       )}
     </span>
   );
@@ -36,9 +35,9 @@ export function QueueStatus({ song, jobBySongKey, onRetry }) {
 
 /**
  * The one list of what comes next, shown in the queue panel and in the open player's drawer. `lead` puts the next
- * record in front, large; `editing` adds the search, the handles and the crosses. `leaving` is the position being taken out.
+ * record in front, large; `editing` adds the search, the handles and the crosses.
  */
-export function QueueList({ player, jobBySongKey, onRetry, addToast, onPlayItem, editing = true, lead = false, leaving = null }) {
+export function QueueList({ player, jobBySongKey, onRetry, addToast, onPlayItem, editing = true, lead = false }) {
   const { queue, queueIndex, currentSong, reorderQueue } = player;
   const songMenu = useSongMenu();
   const [query, setQuery] = useState('');
@@ -104,13 +103,13 @@ export function QueueList({ player, jobBySongKey, onRetry, addToast, onPlayItem,
 
   return (
     <>
-      {editing && upcoming.length > 0 && <label className="queue-search search-box"><Search size={16} className="search-box__icon" /><input type="search" aria-label="Filter queue" placeholder="Find in queue" value={query} onChange={event => { setQuery(event.target.value); setLimit(STEP); }} /></label>}
+      {editing && upcoming.length > 0 && <label className="queue-search search-box"><Search size={16} className="search-box__icon" /><input type="search" aria-label="Find in queue" placeholder="Find in queue" value={query} onChange={event => { setQuery(event.target.value); setLimit(STEP); }} /></label>}
       <div className={`queue-list${lead && !editing ? ' queue-list--lead' : ''}`} ref={listRef}>
-        {!found.length && <div className="empty-state queue-empty" role="status"><h3>{wanted ? 'No songs match' : 'Nothing queued'}</h3>{lead && !wanted && <p>Similar songs follow when this one ends.</p>}</div>}
+        {!found.length && <div className="empty-state queue-empty" role="status"><ListMusic size={40} /><h3>{wanted ? 'No songs match' : 'Nothing queued'}</h3><p>{wanted ? 'Check the spelling, or try another word.' : 'Similar songs follow when this one ends.'}</p></div>}
         {found.slice(0, limit).map(({ song, position }) => {
           const key = String(queueItemKey(song)), title = displayTrackTitle(song.track);
           return (
-            <div key={key} data-song-key={key} {...songMenu.hold(song, () => onPlayItem(position))} className={`queue-item${dragTarget === key ? ' queue-item--drop-target' : ''}${leaving === position ? ' is-leaving' : ''}`}>
+            <div key={key} data-song-key={key} {...songMenu.hold(song, () => onPlayItem(position, song))} className={`queue-item${dragTarget === key ? ' queue-item--drop-target' : ''}`}>
               {editing && <button type="button" className="icon-btn queue-drag-handle" aria-label={`Drag to reorder ${title}, or use the up and down keys`} title="Drag to reorder"
                 onPointerDown={event => {
                   if (event.button !== 0) return;
@@ -119,17 +118,17 @@ export function QueueList({ player, jobBySongKey, onRetry, addToast, onPlayItem,
                   drag.current = { key, pointerId: event.pointerId };
                   event.currentTarget.setPointerCapture(event.pointerId);
                 }} onPointerMove={moveDrag} onPointerUp={finishDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} onKeyDown={event => moveWithKeys(event, position)}
-              ><GripVertical size={18} /></button>}
-              <button type="button" className="queue-item__play" onClick={() => onPlayItem(position)} title={`Play ${title}`}>
+              ><GripVertical size={20} /></button>}
+              <button type="button" className="queue-item__play" onClick={() => onPlayItem(position, song)} title={`Play ${title}`}>
                 <span className="queue-item__sleeve"><span className="disc" /><AsyncArtworkImage song={song} size={lead ? 500 : 96} alt="" /></span>
                 <span className="queue-item__info"><strong className="queue-item__title">{title}</strong><span className="queue-item__artist">{song.artist}</span>{why(song)}</span>
               </button>
               <QueueStatus song={song} jobBySongKey={jobBySongKey} onRetry={onRetry} />
-              {editing && <button type="button" className="icon-btn" onClick={() => queueEdits(player, addToast).remove(position)} aria-label={`Remove ${title} from queue`} title="Remove"><X size={16} /></button>}
+              {editing && <button type="button" className="icon-btn" onClick={() => queueEdits(player, addToast).remove(position, song)} aria-label={`Remove ${title} from queue`} title="Remove"><X size={20} /></button>}
             </div>
           );
         })}
-        {found.length > limit && <button type="button" className="load-more-btn" onClick={() => setLimit(value => value + STEP)}>Show more ({(found.length - limit).toLocaleString()})</button>}
+        {found.length > limit && <button type="button" className="load-more-btn" onClick={() => setLimit(value => value + STEP)}>{showMore(found.length - limit)}</button>}
       </div>
     </>
   );

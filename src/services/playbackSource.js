@@ -3,7 +3,7 @@ import { getDriveAppBaseUrl, getDriveStreamWorkerUrl, isAudioStreamResponse, isD
 import { isAgentTestSessionActive } from './agentTestAuth.js';
 import { createSynthWavUrl } from './testLibrarySeed.js';
 import { getOfflinePlaybackUrl } from './offlineService.js';
-import { displayTrackTitle } from './titleClean.js';
+import { quotedSong } from '../utils/format.js';
 
 export function isRealListen({ playedSeconds, duration }, seconds, fraction) {
   return duration > 0 && Number.isFinite(playedSeconds)
@@ -128,10 +128,10 @@ async function probeDriveStream(streamUrl, signal) {
 
 export async function resolveDrivePlaybackUrl(song, signal) {
   signal?.throwIfAborted();
-  if (!song?.driveFileId) throw new Error(`“${displayTrackTitle(song?.track) || 'This song'}” is not in Drive yet. Your Mac has the request.`);
+  if (!song?.driveFileId) throw new Error(`${quotedSong(song)} is not in Drive yet. Your Mac has the request.`);
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw Object.assign(
-      new Error('You are offline. Save this track offline or reconnect to stream.'),
+      new Error('You are offline. Save this song offline, or reconnect to stream it.'),
       { name: 'OfflineError' },
     );
   }
@@ -173,7 +173,7 @@ export async function resolvePlaybackUrl(song, signal) {
     }
     return createSynthWavUrl(song.testFreqHz || 220);
   }
-  if (!song?.driveFileId) throw new Error(`“${displayTrackTitle(song?.track) || 'This song'}” is not in Drive yet. Your Mac has the request.`);
+  if (!song?.driveFileId) throw new Error(`${quotedSong(song)} is not in Drive yet. Your Mac has the request.`);
   const offlineUrl = await getOfflinePlaybackUrl(song).catch(() => null);
   signal?.throwIfAborted();
   if (offlineUrl) {

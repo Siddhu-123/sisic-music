@@ -7,7 +7,8 @@ import { useBestPartStart } from '../services/bestPart.js';
 import { readGroovePicture } from '../services/groovePictures.js';
 import { linerNotes } from '../services/linerNotes.js';
 import { discSpot, grooveRing, PAGE, wrapAround } from '../services/sleevePrint.js';
-import { formatDate, formatLength } from '../services/songFacts.js';
+import { formatDate } from '../services/songFacts.js';
+import { formatLength } from '../utils/format.js';
 import { displayTrackTitle } from '../services/titleClean.js';
 
 const RECORD = { least: 20, lined: 40, most: 74 }; // hundredths of the cover's width; down to `lined` a fact gets a line of its own

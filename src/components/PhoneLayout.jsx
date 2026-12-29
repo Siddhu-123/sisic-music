@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
-import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { DialogHeader } from './Dialog.jsx';
+import { closeOutside, useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useCompactLayout } from '../hooks/useCompactLayout.js';
 
 /** Bottom sheet for phones: a list that would not fit on screen opens here instead of sliding sideways. */
@@ -9,14 +9,11 @@ export function PhoneSheet({ open, title, onClose, children }) {
   const dialogRef = useDialogFocus(open, onClose);
   if (!open) return null;
   return createPortal(
-    <div className="phone-sheet-backdrop" onClick={onClose}>
-      <div ref={dialogRef} className="phone-sheet" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onClick={event => event.stopPropagation()}>
-        <header className="phone-sheet__header">
-          <h2>{title}</h2>
-          <button type="button" className="phone-sheet__close" onClick={onClose} aria-label={`Close ${title}`}><X size={18} /></button>
-        </header>
-        <div className="phone-sheet__body">{children}</div>
-      </div>
+    <div className="modal-backdrop phone-sheet-backdrop" onMouseDown={closeOutside(onClose)}>
+      <section ref={dialogRef} className="modal-content phone-sheet" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
+        <DialogHeader title={title} onClose={onClose} />
+        <div className="panel-body">{children}</div>
+      </section>
     </div>,
     document.body,
   );
@@ -55,7 +52,7 @@ export function CompactShelf({ title, subtitle, action, items, renderItem, phone
         </div>
         {action || (canExpand && (
           <button type="button" className="text-btn" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-            {expanded ? 'Show fewer' : `Show all ${items.length}`}
+            {expanded ? 'Show fewer' : `Show all ${items.length.toLocaleString()}`}
           </button>
         ))}
       </header>

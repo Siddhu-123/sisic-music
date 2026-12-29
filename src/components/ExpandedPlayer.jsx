@@ -11,9 +11,9 @@ import { BEST_PART_SECONDS, useBestPartStart } from '../services/bestPart.js';
 import { createPlaybackProgressStore } from '../services/playbackProgressStore.js';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, MoreHorizontal, Search, Sliders, Sparkles } from 'lucide-react';
+import { ChevronDown, MoreHorizontal, Search, SlidersVertical, Sparkles } from 'lucide-react';
 import { Turntable } from './Turntable.jsx';
-import { formatTime } from './componentUtils.jsx';
+import { formatTime } from '../utils/format.js';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useSwipeDown } from '../hooks/useSwipeDown.js';
@@ -157,7 +157,7 @@ export function ExpandedPlayer({
         <div className="expanded-player__tools">
           {onOpenEqualizer && (
             <button type="button" className="icon-btn" onClick={onOpenEqualizer} aria-label="Equalizer" title="Equalizer">
-              <Sliders size={20} />
+              <SlidersVertical size={20} />
             </button>
           )}
           <PlaybackSettings player={player} />
@@ -168,7 +168,7 @@ export function ExpandedPlayer({
           )}
           {songMenu.open && (
             <button type="button" className="icon-btn" onClick={() => songMenu.open(currentSong, null)} aria-haspopup="dialog" aria-label="Song options" title="Song options">
-              <MoreHorizontal size={22} />
+              <MoreHorizontal size={20} />
             </button>
           )}
         </div>

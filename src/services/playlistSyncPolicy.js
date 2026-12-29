@@ -17,23 +17,27 @@ export function activeDeletedPlaylistKeys(syncOutbox = []) {
   return keys;
 }
 
-/**
- * Builds the canonical Drive playlist index snapshot, preserving intentionally
- * empty playlists while excluding explicitly excluded or pending-delete keys.
- */
+const samePlaylist = (one, other) => one.name === other.name && one.songs.size === other.songs.size && [...one.songs].every(key => other.songs.has(key));
+
 /**
  * Playlists changed on two devices. `base` is what this device and the account last agreed on, so a song missing on one
  * side was either taken out there or never known there. Without a base nothing is taken out.
+ * A playlist deleted on one device and changed on another since stays, with all its songs, whichever of them saves first.
  */
 export function mergePlaylists(base, local, remote) {
-  const index = list => new Map((list || []).map(item => [item.playlistKey, { ...item, songs: new Set(item.songKeys) }]));
+  const index = list => new Map((list || []).filter(item => item?.playlistKey && Array.isArray(item.songKeys)).map(item => [item.playlistKey, { ...item, songs: new Set(item.songKeys) }]));
   const known = index(base), here = index(local), there = index(remote);
   const merged = [];
   for (const playlistKey of new Set([...there.keys(), ...here.keys()])) {
     const before = known.get(playlistKey), mine = here.get(playlistKey), theirs = there.get(playlistKey);
+    if (before && !(mine && theirs)) {
+      const left = mine || theirs;
+      if (samePlaylist(left, before)) continue;
+      const { songs: _all, ...whole } = left;
+      merged.push(whole);
+      continue;
+    }
     const added = mine ? mine.songKeys.filter(key => !theirs?.songs.has(key) && !before?.songs.has(key)) : [];
-    // Deleted on one device, and not changed since on the other.
-    if (before && (!mine || (!theirs && !added.length))) continue;
     const { songs: _songs, ...playlist } = theirs || mine;
     merged.push({
       ...playlist,
@@ -44,6 +48,10 @@ export function mergePlaylists(base, local, remote) {
   return merged;
 }
 
+/**
+ * Builds the canonical Drive playlist index snapshot, preserving intentionally
+ * empty playlists while excluding explicitly excluded or pending-delete keys.
+ */
 export function buildDrivePlaylistSnapshot(
   playlistsRaw = [],
   links = [],

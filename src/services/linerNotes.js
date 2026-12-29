@@ -1,5 +1,6 @@
 import { displayTrackTitle } from './titleClean.js';
-import { albumFacts, artistFacts, fileFacts, filmFacts, formatLength, recordingFacts, songStoryFacts, soundFacts } from './songFacts.js';
+import { formatLength, formatTime } from '../utils/format.js';
+import { albumFacts, artistFacts, fileFacts, filmFacts, recordingFacts, songStoryFacts, soundFacts } from './songFacts.js';
 
 const SENTENCE = /(?<!\b(?:transl|Dr|Mr|Mrs|Ms|St|Jr|Sr|feat|ft|vs|No|Vol)\.)(?<=[a-z\d)”"][.!?])\s+(?=[\p{Lu}"“])/u;
 const ON_THE_RECORD = new Set(['Length', 'Feel', 'Tempo', 'Key']); // these also stand around the label of the record
@@ -87,7 +88,7 @@ export function linerNotes({ song = {}, track = null, album = null, credits = []
     ['Also on this song', (story.others || []).map(person => ({ label: nameOf(person.name), text: person.description || '', rank: 4 }))],
     ['The sound', [
       ...sound.map(([label, text]) => ({ label, text: String(text), rank: ON_THE_RECORD.has(label) ? 6 : 2 })),
-      ...facts(bestPart == null ? [] : [['Most replayed', `from ${formatLength(bestPart) || '0:00'}`]], 2),
+      ...facts(bestPart == null ? [] : [['Most replayed', `from ${formatTime(bestPart)}`]], 2),
       ...recordingFacts(song, track).filter(([label, text]) => !['ISRC', 'Released'].includes(label) && !(label === 'Explicit' && text === 'No') && !(lone && label === 'Track number')).map(([label, text]) => ({ label, text: String(text), rank: ON_THE_RECORD.has(label) ? 6 : 3 })),
     ]],
     ['This copy', fileFacts(song).filter(([label]) => label !== 'Added' && !(label === 'Name in Drive' && song.sourceTitle)).map(([label, text]) => ({ label, text: String(text).replace(/^[\s:：|｜]+/, ''), rank: /File|Bitrate/.test(label) ? 2 : 4 }))],

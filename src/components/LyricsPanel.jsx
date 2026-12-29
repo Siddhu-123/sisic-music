@@ -34,6 +34,6 @@ export function LyricsPanel({ player, song }) {
 
   const plain = lyrics?.plain || song?.lyrics || '';
   return <div className="expanded-lyrics-box" tabIndex={plain ? 0 : undefined} aria-label="Lyrics">
-    <p>{plain || 'No lyrics available for this track.'}</p>
+    <p>{plain || 'No lyrics for this song.'}</p>
   </div>;
 }

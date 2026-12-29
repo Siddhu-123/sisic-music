@@ -1,4 +1,4 @@
-import { lazy } from 'react';
+import { createElement, lazy } from 'react';
 
 const CHUNK_LOAD_PATTERNS = [
   /failed to fetch dynamically imported module/i,
@@ -47,15 +47,27 @@ export async function importWithRetry(
   }
 }
 
+const failed = new Set();
+
+/** React keeps a load that failed for good. Call this before showing the view again, so it is really loaded again. */
+export function forgetFailedLoads() {
+  failed.forEach(startOver => startOver());
+  failed.clear();
+}
+
 /**
  * Wraps React.lazy with importWithRetry and named-export resolution.
  */
 export function lazyWithRetry(loader, exportName = 'default') {
-  return lazy(() => importWithRetry(async () => {
+  const load = () => importWithRetry(async () => {
     const mod = await loader();
     if (exportName === 'default' && mod?.default) {
       return mod;
     }
     return { default: mod?.[exportName] };
-  }));
+  }).catch(error => { failed.add(startOver); throw error; });
+  let View;
+  const startOver = () => { View = lazy(load); };
+  startOver();
+  return props => createElement(View, props);
 }

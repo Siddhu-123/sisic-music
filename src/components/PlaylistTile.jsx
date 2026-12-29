@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { TileFace } from './SongCard.jsx';
 import { albumGroupKey } from '../services/libraryGroups.js';
+import { countOf } from '../utils/format.js';
 import { parseFiniteNumber } from '../services/matchCalibration.js';
 
 export const PlaylistTile = memo(function PlaylistTile({ playlist, songs, onOpen, kind = 'Playlist' }) {
@@ -14,7 +15,7 @@ export const PlaylistTile = memo(function PlaylistTile({ playlist, songs, onOpen
   const count = parsedCount !== null
     ? parsedCount
     : (Array.isArray(playlist.songKeys) ? playlist.songKeys.length : null);
-  const subtitle = count !== null ? `${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}` : '—';
+  const subtitle = count !== null ? countOf(count, 'song') : '';
   // Four songs of one album would show one cover four times.
   const albums = new Set(songs.slice(0, 4).map(song => { const key = albumGroupKey(song); return key && !key.includes('::') ? key : song.songKey; }));
   const cover = albums.size >= 4 ? (

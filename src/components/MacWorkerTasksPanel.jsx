@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { displayTrackTitle } from '../services/titleClean.js';
-import { RefreshCw } from 'lucide-react';
+import { CheckCircle2, RefreshCw } from 'lucide-react';
+import { countOf } from '../utils/format.js';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { friendlyJobError, workerTaskStatus } from './componentUtils.jsx';
 import { useDriveUser } from '../hooks/useDriveUser.js';
@@ -18,8 +19,8 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
   const attentionCount = visibleTasks.length - queuedCount - activeCount - reviewCount;
   const summary = [
     activeCount && `${activeCount.toLocaleString()} downloading`,
-    queuedCount && `${queuedCount.toLocaleString()} waiting`,
-    reviewCount && `${reviewCount.toLocaleString()} need you to choose a source`,
+    queuedCount && `${queuedCount.toLocaleString()} queued`,
+    reviewCount && `${reviewCount.toLocaleString()} need a source`,
     attentionCount && `${attentionCount.toLocaleString()} stopped`,
   ].filter(Boolean).join(', ');
 
@@ -30,7 +31,7 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
           <h2>Requests</h2>
           <p>
             {summary ? `${summary}.` : 'Nothing waiting.'}
-            {Number.isFinite(canonicalRecordCount) && ` ${canonicalRecordCount.toLocaleString()} ${canonicalRecordCount === 1 ? 'song' : 'songs'} requested so far.`}
+            {Number.isFinite(canonicalRecordCount) && ` ${countOf(canonicalRecordCount, 'song')} requested so far.`}
           </p>
         </div>
         <div className="button-row">
@@ -38,13 +39,13 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
             <button type="button" aria-pressed={filter === 'mine'} onClick={() => setFilter('mine')}>Mine</button>
             <button type="button" aria-pressed={filter === 'everyone'} onClick={() => setFilter('everyone')}>Everyone</button>
           </div>
-          <button type="button" className="icon-btn" onClick={refresh} disabled={refreshing} aria-label="Refresh requests" title="Refresh"><RefreshCw size={18} className={refreshing ? 'is-spinning' : undefined} /></button>
+          <button type="button" className="icon-btn" onClick={refresh} disabled={refreshing} aria-label="Refresh requests" title="Refresh"><RefreshCw size={20} className={refreshing ? 'is-spinning' : undefined} /></button>
         </div>
       </header>
 
       <div className="task-list">
         {visibleTasks.length === 0 ? (
-          <div className="block__empty">{tasks.length === 0 ? 'All caught up.' : 'None of these are yours. Choose Everyone to see them all.'}</div>
+          <div className="empty-state is-short"><CheckCircle2 size={40} /><h3>{tasks.length === 0 ? 'All caught up' : 'None of these are yours'}</h3>{tasks.length > 0 && <p>Choose Everyone to see them all.</p>}</div>
         ) : visibleTasks.map(task => {
           const job = task.workerJob || {};
           const readySong = playableSongs.find(song => song.songKey === task.songKey) || (task.driveFileId ? task : null);
@@ -66,7 +67,7 @@ export function MacWorkerTasksPanel({ tasks = [], playableSongs = [], onOpenRead
               <span className="task-row__status" data-tone={status.tone}>{status.label}</span>
               <div className="task-row__actions">
               {readySong && <a className="panel-action-btn" href={`#/ready?panel=info&info-songKey=${encodeURIComponent(readySong.songKey)}`} onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenReadySong?.(readySong); } }}>Open song</a>}
-              {(needsReview || needsConfirmation) && <button className="panel-action-btn" disabled={readOnly} onClick={() => { if (!readOnly) onReview?.(task); }} type="button">{needsReview ? 'Choose source' : 'Check length'}</button>}
+              {(needsReview || needsConfirmation) && <button className="panel-action-btn" disabled={readOnly} onClick={() => { if (!readOnly) onReview?.(task); }} type="button">{needsReview ? 'Choose a source' : 'Check length'}</button>}
               {retryable && <button className="panel-action-btn" disabled={readOnly} onClick={() => { if (!readOnly) onRetry?.(task); }} type="button">Try again</button>}
               </div>
             </article>

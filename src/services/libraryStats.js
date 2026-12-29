@@ -233,9 +233,43 @@ export function computeLibraryStats({
 }
 
 /**
+ * Tells which play an event belongs to, for events given in order of time. The same song can sound on two devices at
+ * once, so a play is one song in one session. A play paused for long goes on in a new session, with its seconds.
+ */
+export function playFinder() {
+  const songs = new Map(); // the open plays of each song, by session
+  return (event, row) => {
+    const instance = event.playbackInstanceId || event.playInstanceId;
+    if (instance) return `instance:${instance}`;
+    const song = event.songKey || event.track;
+    if (!song) return `row:${row}`;
+    const type = String(event.eventType || '');
+    const own = `song:${event.sessionId || event.playSessionId || ''}:${song}`;
+    if (!songs.has(song)) songs.set(song, new Map());
+    const open = songs.get(song);
+    const heard = Number(event.heardSeconds ?? event.positionSeconds) || 0;
+    if (type === 'playback-start') {
+      open.delete(own); // so that the newest is last
+      open.set(own, { key: own, heard: 0, paused: false });
+      return own;
+    }
+    let play = open.get(own);
+    if (!play && type !== 'playback-replay') {
+      play = [...open.values()].findLast(item => item.paused && item.heard <= heard) || { key: own, heard: 0 };
+      open.set(own, play);
+    }
+    if (!play) return own;
+    play.heard = Math.max(play.heard, heard);
+    play.paused = type === 'playback-pause' || (play.paused && type !== 'playback-resume');
+    if (TERMINAL_EVENT_TYPES.has(type)) for (const [name, item] of open) if (item === play) open.delete(name);
+    return play.key;
+  };
+}
+
+/**
  * Computes deduplicated listened seconds from playback events so intermediate
  * pause/stop events within a single play segment are not added on top of the
- * final completion or skip position.
+ * final completion or skip.
  */
 export function computeListenedSeconds(events = [], songByKey = new Map(), options = {}) {
   const rawEvents = Array.isArray(events) ? events : [];
@@ -264,27 +298,28 @@ export function computeListenedSeconds(events = [], songByKey = new Map(), optio
     const seg = activeSegments.get(key);
     if (!seg) return;
     activeSegments.delete(key);
-    if (seg.maxPositionSeconds > 0) {
-      totalSeconds += seg.maxPositionSeconds;
-      byArtist[seg.artist] = (byArtist[seg.artist] || 0) + seg.maxPositionSeconds;
+    if (seg.heardSeconds > 0) {
+      totalSeconds += seg.heardSeconds;
+      byArtist[seg.artist] = (byArtist[seg.artist] || 0) + seg.heardSeconds;
     }
   };
 
-  for (const event of ordered) {
-    const key = event.songKey || event.track || '__unknown__';
+  const playOf = playFinder();
+  for (const [row, event] of ordered.entries()) {
+    const key = playOf(event, row);
     const eventType = String(event.eventType || '');
     const artist = event.artist || songByKey.get(event.songKey)?.artist || 'Unknown';
 
     if (eventType === 'playback-start' || eventType === 'playback-replay') {
       flushSegment(key);
-      activeSegments.set(key, { maxPositionSeconds: 0, artist });
+      activeSegments.set(key, { heardSeconds: 0, artist });
       continue;
     }
 
     if (!POSITION_EVENT_TYPES.has(eventType)) continue;
-    const position = Math.max(0, Number(event.positionSeconds) || 0);
-    const existing = activeSegments.get(key) || { maxPositionSeconds: 0, artist };
-    existing.maxPositionSeconds = Math.max(existing.maxPositionSeconds, position);
+    const heard = Math.max(0, Number(event.heardSeconds ?? event.positionSeconds) || 0);
+    const existing = activeSegments.get(key) || { heardSeconds: 0, artist };
+    existing.heardSeconds = Math.max(existing.heardSeconds, heard);
     if (artist !== 'Unknown') existing.artist = artist;
     activeSegments.set(key, existing);
 

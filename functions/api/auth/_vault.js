@@ -201,6 +201,24 @@ export function createD1SessionStore(db) {
         record.last_used_at,
       ).run();
     },
+    // For a session that must still be there: one that was signed out meanwhile stays gone. Says whether it wrote.
+    async update(record) {
+      const result = await db.prepare(
+        `UPDATE auth_sessions
+         SET enc_refresh_token = ?, nonce = ?, scope = ?, token_epoch = ?, expires_at = ?, last_used_at = ?
+         WHERE sid = ? AND token_epoch <= ?`
+      ).bind(
+        record.enc_refresh_token,
+        record.nonce,
+        record.scope || '',
+        record.token_epoch ?? 1,
+        record.expires_at,
+        record.last_used_at,
+        record.sid,
+        record.token_epoch ?? 1,
+      ).run();
+      return Number(result?.meta?.changes || 0) > 0;
+    },
     async delete(sid) {
       if (!sid) return;
       await db.prepare('DELETE FROM auth_sessions WHERE sid = ?').bind(sid).run();
@@ -224,6 +242,12 @@ export function createMemorySessionStore() {
         return;
       }
       rows.set(record.sid, { ...record });
+    },
+    async update(record) {
+      const existing = rows.get(record.sid);
+      if (!existing || Number(existing.token_epoch ?? 1) > Number(record.token_epoch ?? 1)) return false;
+      rows.set(record.sid, { ...existing, ...record });
+      return true;
     },
     async delete(sid) {
       rows.delete(sid);

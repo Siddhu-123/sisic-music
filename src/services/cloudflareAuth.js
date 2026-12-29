@@ -9,15 +9,13 @@ export const REFRESH_TOKEN_STORAGE_KEY = 'sisic_refresh_token';
 
 let volatileRefreshToken = null;
 
-function clearPersistentRefreshToken() {
-  try {
-    if (typeof localStorage !== 'undefined' && typeof localStorage?.removeItem === 'function') {
-      localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore inaccessible storage errors
+// Older builds kept one in the browser. It is removed wherever it is found and never written again.
+export function clearPersistentRefreshToken() {
+  for (const kind of ['localStorage', 'sessionStorage']) {
+    try { globalThis[kind]?.removeItem(REFRESH_TOKEN_STORAGE_KEY); } catch { /* storage is off */ }
   }
 }
+clearPersistentRefreshToken();
 
 export function getAuthWorkerUrl() {
   const url = import.meta.env?.VITE_AUTH_WORKER_URL?.trim()
@@ -82,50 +80,14 @@ export async function checkServerSession({ fetchImpl = fetch } = {}) {
   }
 }
 
-export function getStoredRefreshToken() {
-  if (volatileRefreshToken) return volatileRefreshToken;
-  try {
-    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage?.getItem === 'function') {
-      clearPersistentRefreshToken();
-      return sessionStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
-    }
-    // No sessionStorage: stay memory-only. Never fall back to localStorage, which outlives the tab.
-    return null;
-  } catch {
-    return null;
-  }
-}
+export const getStoredRefreshToken = () => volatileRefreshToken;
 
 export function setStoredRefreshToken(token) {
   volatileRefreshToken = token ? String(token) : null;
-  try {
-    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage?.setItem === 'function') {
-      clearPersistentRefreshToken();
-      if (token) {
-        sessionStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, String(token));
-      } else {
-        sessionStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-      }
-      return;
-    }
-    // No sessionStorage: the token stays in memory only (volatileRefreshToken above).
-    clearPersistentRefreshToken();
-  } catch (err) {
-    console.warn('Failed to persist refresh token in storage:', err);
-  }
-}
-
-export function clearStoredRefreshToken() {
-  volatileRefreshToken = null;
-  try {
-    if (typeof sessionStorage !== 'undefined' && typeof sessionStorage?.removeItem === 'function') {
-      sessionStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore inaccessible sessionStorage
-  }
   clearPersistentRefreshToken();
 }
+
+export const clearStoredRefreshToken = () => setStoredRefreshToken(null);
 
 /**
  * Exchange an OAuth authorization code with the Cloudflare Worker.

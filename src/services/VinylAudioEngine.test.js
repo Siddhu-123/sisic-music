@@ -2,17 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   exponentialInertiaVelocity,
-  playbackRateFromAngularVelocity,
   vinylBrakeRateAtTime,
 } from './VinylAudioEngine.js';
-
-test('varispeed uses signed angular velocity relative to platter speed', () => {
-  const nominal = (45 * 2 * Math.PI) / 60;
-  assert.equal(playbackRateFromAngularVelocity(nominal, nominal), 1);
-  assert.equal(playbackRateFromAngularVelocity(-nominal, nominal), -1);
-  assert.equal(playbackRateFromAngularVelocity(nominal * 0.5, nominal, 1.08), 0.54);
-  assert.equal(playbackRateFromAngularVelocity(nominal * 20, nominal), 8);
-});
 
 test('release inertia exponentially settles at motor speed', () => {
   const initial = -3.4;

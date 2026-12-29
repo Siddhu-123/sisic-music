@@ -5,15 +5,49 @@ const TOKEN_REQUEST_RETRY_MS = 600;
 let driveAccessToken = '';
 let driveTokenVersion = '';
 let cookieRefreshPromise = null;
+// Whose token this is, and whether the pages have signed out. Kept, because the browser stops and restarts this worker.
+const SESSION_CACHE = 'sisic-stream-session-v1';
+const MAX_ENDED_SESSIONS = 20;
+let session = null; // { ended, account, name, over: names of sessions no page may bring back }
+let sessionLoading = null;
+let sessionRound = 0;
 let tokenRequestPromise = null;
 const fileMetadataCache = new Map();
 const tokenWaiters = new Set();
 
+async function readSession() {
+  if (session) return session;
+  sessionLoading ||= (async () => {
+    let kept = null;
+    try { kept = await (await (await caches.open(SESSION_CACHE)).match('./session'))?.json(); } catch { /* nothing kept */ }
+    session = { ended: false, account: '', name: '', over: [], ...kept };
+  })();
+  await sessionLoading;
+  return session;
+}
+
+/** Runs what a page's message asks for once it is known which sessions are over, one message after the other. */
+function withSession(work) {
+  return session ? work() : readSession().then(work);
+}
+
+function changeSession(next) {
+  if (JSON.stringify(session) === JSON.stringify(next)) return null;
+  session = next;
+  sessionRound += 1;
+  cookieRefreshPromise = null;
+  if (typeof caches === 'undefined') return null;
+  return caches.open(SESSION_CACHE).then(cache => cache.put('./session', new Response(JSON.stringify(next)))).catch(() => {});
+}
+
 async function refreshTokenViaSessionCookie() {
   if (cookieRefreshPromise) return await cookieRefreshPromise;
   if (typeof fetch !== 'function' || !self.location?.origin) return false;
-  cookieRefreshPromise = (async () => {
+  const round = sessionRound;
+  const refresh = (async () => {
     try {
+      const { ended, account } = await readSession();
+      if (ended || round !== sessionRound) return false;
       const refreshUrl = new URL('./api/auth/refresh', self.location.href).toString();
       const response = await fetch(refreshUrl, {
         method: 'POST',
@@ -29,6 +63,8 @@ async function refreshTokenViaSessionCookie() {
       const data = await response.json().catch(() => null);
       const nextToken = typeof data?.access_token === 'string' ? data.access_token.trim() : '';
       if (!nextToken || nextToken.length > 4096) return false;
+      // Signed out, or another account's turn, while this was on its way.
+      if (round !== sessionRound || (account && data.account !== undefined && (data.account || 'none') !== account)) return false;
       const nextVersion = `sw-${Date.now()}`;
       if (nextToken !== driveAccessToken) fileMetadataCache.clear();
       driveAccessToken = nextToken;
@@ -38,10 +74,11 @@ async function refreshTokenViaSessionCookie() {
     } catch {
       return false;
     } finally {
-      cookieRefreshPromise = null;
+      if (cookieRefreshPromise === refresh) cookieRefreshPromise = null;
     }
   })();
-  return await cookieRefreshPromise;
+  cookieRefreshPromise = refresh;
+  return await refresh;
 }
 
 function rememberFileMetadata(fileId, metadata) {
@@ -278,16 +315,22 @@ self.addEventListener('message', event => {
     const nextVersion = typeof event.data.tokenVersion === 'string'
       ? event.data.tokenVersion.slice(0, 128)
       : '';
-    if (nextToken !== driveAccessToken || nextVersion !== driveTokenVersion) {
-      fileMetadataCache.clear();
-    }
-    driveAccessToken = nextToken;
-    driveTokenVersion = nextVersion;
-    tokenWaiters.forEach(resolve => resolve(Boolean(driveAccessToken)));
-    event.source?.postMessage?.({
-      type: 'SISIC_DRIVE_TOKEN_READY',
-      tokenVersion: driveTokenVersion,
-    });
+    const account = typeof event.data.account === 'string' ? event.data.account : '';
+    const name = typeof event.data.session === 'string' ? event.data.session.slice(0, 64) : '';
+    const { source } = event;
+    event.waitUntil?.(withSession(() => {
+      // Sent by a page before the sign-out, however late it gets here. A page from before sessions had names cannot say
+      // whose token it sends, so it is heard only while no page has given a name.
+      if (name ? session.over.includes(name) : (session.ended || session.name || session.over.length)) return null;
+      if (nextToken !== driveAccessToken || nextVersion !== driveTokenVersion) fileMetadataCache.clear();
+      const over = session.account !== account && session.name !== name ? endedSessions(session.name) : session.over;
+      const kept = changeSession({ ended: false, account, name, over });
+      driveAccessToken = nextToken;
+      driveTokenVersion = nextVersion;
+      tokenWaiters.forEach(resolve => resolve(true));
+      source?.postMessage?.({ type: 'SISIC_DRIVE_TOKEN_READY', tokenVersion: nextVersion });
+      return kept;
+    }));
   } else if (event.data?.type === 'SISIC_NEEDLE') {
     const { fileId, share } = event.data;
     if (typeof fileId !== 'string' || !(share >= 0)) return;
@@ -296,13 +339,44 @@ self.addEventListener('message', event => {
     if (needles.size > 8) needles.delete(needles.keys().next().value);
     heldBack.forEach(look => look());
   } else if (event.data?.type === 'SISIC_DRIVE_CLEAR_TOKEN') {
-    driveAccessToken = '';
-    driveTokenVersion = '';
-    fileMetadataCache.clear();
-    if (typeof caches !== 'undefined') event.waitUntil?.(caches.delete(HEARD_CACHE).catch(() => {}));
-    tokenWaiters.forEach(resolve => resolve(false));
+    const names = Array.isArray(event.data.sessions) ? event.data.sessions.filter(item => typeof item === 'string' && item).map(item => item.slice(0, 64)) : [];
+    const clear = () => {
+      driveAccessToken = '';
+      driveTokenVersion = '';
+      fileMetadataCache.clear();
+      if (typeof caches !== 'undefined') event.waitUntil?.(caches.delete(HEARD_CACHE).catch(() => {}));
+      tokenWaiters.forEach(resolve => resolve(false));
+    };
+    if (!session) clear();
+    event.waitUntil?.(withSession(() => {
+      const ended = event.data.ended === true, over = ended ? endedSessions(...names) : session.over;
+      // Another tab hears of a sign-out late: whoever has signed in since stays signed in.
+      if (names.length && session.name && !session.ended && !names.includes(session.name)) return changeSession({ ...session, over });
+      clear();
+      return ended ? changeSession({ ended: true, account: '', name: '', over }) : null;
+    }));
   }
 });
+
+function endedSessions(...names) {
+  return [...new Set([...session.over, ...names.filter(Boolean)])].slice(-MAX_ENDED_SESSIONS);
+}
+
+// These addresses are for the player. Opened as a page or in a frame, a file from Drive would run as part of this app.
+const PAGE_DESTINATIONS = new Set(['document', 'iframe', 'frame', 'embed', 'object']);
+function playerOnly(request) {
+  if (request.mode === 'navigate' || PAGE_DESTINATIONS.has(request.destination)) return streamError('This address only plays in Sisic.', 403, 'Forbidden');
+  return ['GET', 'HEAD'].includes(request.method) ? null : new Response('Method not allowed.', { status: 405, headers: { ...PLAIN, Allow: 'GET, HEAD' } });
+}
+
+/** The type a song is sent with, or null for a file that is no song. Drive calls some MP4 and WebM songs videos. */
+function audioType(mimeType) {
+  const type = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  if (!type || type === 'application/octet-stream') return 'audio/mpeg';
+  if (type === 'application/ogg') return 'audio/ogg';
+  const [, name] = /^(?:audio|video)\/([a-z0-9][a-z0-9.+-]*)$/.exec(type) || [];
+  return name ? `audio/${name}` : null;
+}
 
 function streamFileId(url) {
   const parts = url.pathname.split('/').filter(Boolean);
@@ -317,17 +391,15 @@ self.addEventListener('fetch', event => {
   const streamBase = new URL('./stream/', self.location.href).pathname;
   if (url.pathname.startsWith(streamBase)) {
     const fileId = streamFileId(url);
-    if (fileId) {
-      event.respondWith(streamDriveFile(fileId, event.request));
-    }
+    if (fileId) event.respondWith(playerOnly(event.request) || streamDriveFile(fileId, event.request));
     return;
   }
   const offlineBase = new URL('./offline-audio/', self.location.href).pathname;
   if (url.pathname.startsWith(offlineBase)) {
     const fileId = offlineAudioFileId(url, offlineBase);
-    event.respondWith(fileId
+    event.respondWith(playerOnly(event.request) || (fileId
       ? serveOfflineAudio(fileId, event.request)
-      : Promise.resolve(new Response('Offline copy not found.', { status: 404, headers: { 'Cache-Control': 'no-store' } })));
+      : Promise.resolve(new Response('Offline copy not found.', { status: 404, headers: { 'Cache-Control': 'no-store' } }))));
     return;
   }
   if (event.request.method !== 'GET') return;
@@ -422,6 +494,7 @@ async function serveOfflineAudio(fileId, request) {
   }
   const headers = new Headers({
     'Content-Type': cachedType || blob.type || 'audio/mpeg',
+    'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store',
     'Content-Length': String(range.end - range.start + 1),
@@ -516,7 +589,8 @@ async function streamDriveFile(fileId, request) {
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-store',
       'Content-Length': contentLength,
-      'Content-Type': metadata.mimeType || 'audio/mpeg',
+      'Content-Type': metadata.mimeType,
+      'X-Content-Type-Options': 'nosniff',
     });
     // Google Drive does return Content-Range, but does not expose it to a
     // cross-origin browser fetch. Construct the required header from the
@@ -588,7 +662,8 @@ async function readPiece(cache, fileId, piece) {
   await piecesOnTheWay.get(url);
   const kept = await cache.match(url);
   if (!kept) return null;
-  const metadata = { size: Number(kept.headers.get('X-Song-Size')), version: kept.headers.get('X-Song-Version') || '', mimeType: kept.headers.get('Content-Type') };
+  const metadata = { size: Number(kept.headers.get('X-Song-Size')), version: kept.headers.get('X-Song-Version') || '', mimeType: audioType(kept.headers.get('Content-Type')) };
+  if (!metadata.mimeType) return null;
   const known = fileMetadataCache.get(fileId);
   if (known && (known.size !== metadata.size || known.version !== metadata.version)) return null; // the song was replaced on Drive
   return { metadata, bytes: await kept.arrayBuffer() };
@@ -603,7 +678,8 @@ function pieceResponse(body, start, end, metadata) {
       'Cache-Control': 'no-store',
       'Content-Length': String(end - start + 1),
       'Content-Range': partialContentRange(start, end, metadata.size),
-      'Content-Type': metadata.mimeType || 'audio/mpeg',
+      'Content-Type': metadata.mimeType,
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 }
@@ -695,7 +771,7 @@ async function keepPieces({ cache, fileId, metadata, upstream, from, until, stop
         parts.push(taken); held += taken.length; used += taken.length; at += taken.length;
         if (taken.length < room) continue;
         const url = pieceUrl(fileId, Math.ceil(at / PIECE_BYTES) - 1);
-        await cache.put(url, new Response(new Blob(parts), { headers: { 'Content-Type': metadata.mimeType || 'audio/mpeg', 'X-Song-Size': String(metadata.size), 'X-Song-Version': metadata.version || '' } })).catch(() => {});
+        await cache.put(url, new Response(new Blob(parts), { headers: { 'Content-Type': metadata.mimeType, 'X-Song-Size': String(metadata.size), 'X-Song-Version': metadata.version || '' } })).catch(() => {});
         done(url);
         parts = []; held = 0;
       }
@@ -804,10 +880,8 @@ async function getFileMetadata(fileId, signal) {
     throw new Error(`Drive file size (${size} bytes) exceeds maximum supported limit (500MB).`);
   }
 
-  let mimeType = metadata.mimeType || 'audio/mpeg';
-  if (mimeType === 'application/octet-stream') {
-    mimeType = 'audio/mpeg';
-  }
+  const mimeType = audioType(metadata.mimeType);
+  if (!mimeType) throw Object.assign(new Error('This Drive file is not a song.'), { status: 415 });
 
   const normalized = {
     mimeType,
@@ -861,13 +935,11 @@ async function fetchDriveRange(fileId, start, end, signal, attempt = 0) {
   }
 }
 
+const PLAIN = { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain', 'X-Content-Type-Options': 'nosniff' };
 function streamError(message, status, statusText = '') {
   return new Response(message, {
     status,
     statusText,
-    headers: {
-      'Cache-Control': 'no-store',
-      'Content-Type': 'text/plain',
-    },
+    headers: PLAIN,
   });
 }

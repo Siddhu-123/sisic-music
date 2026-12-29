@@ -86,16 +86,7 @@ export function calibrateRawCosineFallback(cos) {
   return Math.max(0, Math.min(100, Math.round(((cos + 1) / 2) * 100)));
 }
 
-/** Formats a 0..100 percentile integer as an ordinal percentile label (e.g. "98th pct"). */
+/** Formats a 0..100 rank for the screen: "98%", like every other match in the app. */
 export function formatPercentile(pct) {
-  if (!Number.isFinite(pct)) return '—';
-  const rounded = Math.max(0, Math.min(100, Math.round(pct)));
-  const mod100 = rounded % 100;
-  if (mod100 >= 11 && mod100 <= 13) return `${rounded}th pct`;
-  switch (rounded % 10) {
-    case 1: return `${rounded}st pct`;
-    case 2: return `${rounded}nd pct`;
-    case 3: return `${rounded}rd pct`;
-    default: return `${rounded}th pct`;
-  }
+  return Number.isFinite(pct) ? `${Math.max(0, Math.min(100, Math.round(pct)))}%` : '—';
 }

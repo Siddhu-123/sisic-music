@@ -1,15 +1,15 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Play, Plus, X, ListPlus } from 'lucide-react';
+import { ListEnd, Play, Sparkles } from 'lucide-react';
+import { Dialog } from './Dialog.jsx';
 import { findSimilarSongs } from '../services/tasteEmbeddingService.js';
 import { getSongKey } from '../songIdentity.js';
 import { loadPreferredSongVectors, gemmaNeighbors } from '../services/gemmaVectors.js';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
-import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { quotedSong } from '../utils/format.js';
 import { useSongMenu } from '../hooks/useSongMenu.js';
 
 export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs = [], onPlaySong, onAddToQueue, onRecommendationShown }) {
-  const dialogRef = useDialogFocus(Boolean(isOpen && targetSong), onClose);
   const songMenu = useSongMenu();
   const seedKey = targetSong ? (targetSong.songKey || getSongKey(targetSong)) : '';
   // Lookup result is tagged with its seed so a quick A -> B switch never shows or logs A's list for B.
@@ -50,33 +50,12 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
   if (!isOpen || !targetSong) return null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div
-        ref={dialogRef}
-        className="modal-content recommendations-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="recommendations-title"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-header">
-            <div>
-              <h2 id="recommendations-title" className="modal-title">Similar songs</h2>
-              <p className="modal-subtitle">
-                {targetSong.track ? <>Closest to {displayTrackTitle(targetSong.track)}{targetSong.artist ? ` by ${targetSong.artist}` : ''}</> : 'Closest to the song you chose'}
-              </p>
-            </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close recommendations">
-            <X size={20} />
-          </button>
-        </div>
-
+    <Dialog className="recommendations-modal" title="Similar songs" subtitle={`Closest to ${quotedSong(targetSong)}${targetSong.artist ? ` by ${targetSong.artist}` : ''}`} onClose={onClose}>
         <div className="recommendations-list">
           {recommendations.length === 0 ? (
             lookingUp
-              ? <div className="empty-state" role="status">Finding similar songs…</div>
-              : <div className="empty-state">Nothing close to this one in your library yet.</div>
+              ? <div className="empty-state is-short" role="status"><span className="spinner" /><h3>Finding similar songs…</h3></div>
+              : <div className="empty-state is-short"><Sparkles size={40} /><h3>Nothing similar yet</h3><p>No song in your library is close to this one.</p></div>
           ) : (
             recommendations.map((song) => {
               // Cosine similarity mapped directly; (s + 1) / 2 showed unrelated songs as a 50%+ match.
@@ -102,16 +81,16 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
                         aria-label={`Add ${displayTrackTitle(song.track)} to queue`}
                         title="Add to queue"
                       >
-                        <Plus size={16} />
+                        <ListEnd size={20} />
                       </button>
                       <button
                         type="button"
                         className="icon-btn recommendation-card__play"
                         onClick={() => { onPlaySong(song); onClose(); }}
                         aria-label={`Play ${displayTrackTitle(song.track)}`}
-                        title="Play song"
+                        title="Play"
                       >
-                        <Play size={16} fill="currentColor" />
+                        <Play size={20} fill="currentColor" />
                       </button>
                     </div>
                   </div>
@@ -125,18 +104,18 @@ export function RecommendationsModal({ isOpen, onClose, targetSong, librarySongs
           <button
             type="button"
             className="panel-action-btn"
+            disabled={recommendations.length === 0}
             onClick={() => {
-              recommendations.forEach(s => onAddToQueue(s));
+              onAddToQueue(recommendations);
               onClose();
             }}
           >
-            <ListPlus size={16} /> Add all to queue
+            <ListEnd size={16} /> Add all to queue
           </button>
           <button type="button" className="btn-primary" onClick={onClose}>
             Done
           </button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

@@ -220,7 +220,7 @@ test('Option H full PKCE login -> callback -> D1 sealed vault -> refresh -> rota
   const body2 = await ref2.json();
   assert.equal(body2.access_token, 'access-steady-3');
 
-  // Step 5: Logout deletes D1 row, clears cookie, and subsequent replay of old sid fails with 401
+  // Step 5: Logout deletes D1 row, leaves the cookie (which may be the next one's by then), and subsequent replay of old sid fails with 401
   const outRes = await handleAuthRequest({
     request: new Request('https://sisic-music.pages.dev/api/auth/logout', {
       method: 'POST',
@@ -235,6 +235,7 @@ test('Option H full PKCE login -> callback -> D1 sealed vault -> refresh -> rota
     now: () => fakeNow,
   });
   assert.equal(outRes.status, 200);
+  assert.equal(outRes.headers.get('Set-Cookie'), null);
   assert.equal(store.rows.has(sid), false);
 
   const replayRes = await handleAuthRequest({
@@ -480,4 +481,61 @@ test('Login asks for openid email; callback stores the Google sub from the token
   }));
   assert.equal(refreshRes.status, 200);
   assert.equal(store.rows.get(sid).user_sub, 'google-user-123');
+});
+
+test('signing out while Google answers a refresh leaves no session and no token', async () => {
+  const env = makeEnv();
+  for (const rotated of [undefined, 'rt-2']) {
+    const store = createMemorySessionStore();
+    const sealed = await sealRefreshToken(TEST_ENC_KEY, { sid: 'sid-late', epoch: 1, refreshToken: 'rt-1' });
+    await store.put({ sid: 'sid-late', user_sub: 'u1', enc_refresh_token: sealed.ciphertext, nonce: sealed.nonce, scope: '', token_epoch: 1, expires_at: 2_000_000_000_000, created_at: 1, last_used_at: 1 });
+    const ask = (action, fetchImpl) => handleAuthRequest({
+      request: new Request(`https://sisic-music.pages.dev/api/auth/${action}`, {
+        method: action === 'session' ? 'GET' : 'POST',
+        headers: { Origin: 'https://sisic-music.pages.dev', Cookie: '__Host-sisic_session=sid-late' },
+      }),
+      env, fetchImpl, sessionStore: store, now: () => 1_700_000_000_000,
+    });
+    const session = await (await ask('session')).json();
+    assert.match(session.account, /^[\w-]{22}$/);
+    assert.ok(!JSON.stringify(session).includes('u1'));
+    assert.equal((await ask('refresh', async () => Response.json({ access_token: 'on time', expires_in: 3600 }))).status, 200);
+    assert.equal(store.rows.get('sid-late').expires_at, 2_000_000_000_000, 'a session ends with its cookie, which only signing in sets');
+    const res = await ask('refresh', async () => {
+      await ask('logout', async () => new Response('{}'));
+      return Response.json({ access_token: 'late', expires_in: 3600, ...(rotated && { refresh_token: rotated }) });
+    });
+    assert.equal(res.status, 401);
+    assert.equal(res.headers.get('Set-Cookie'), null, 'this answer may meet the cookie of the next one');
+    assert.ok(!(await res.text()).includes('late'));
+    assert.equal(store.rows.size, 0);
+  }
+});
+
+test('the answer to a sign-out that comes after the next person has signed in leaves that person signed in', async () => {
+  const env = makeEnv(), store = createMemorySessionStore(), jar = new Map();
+  const add = async (sid, user) => {
+    const sealed = await sealRefreshToken(TEST_ENC_KEY, { sid, epoch: 1, refreshToken: `rt-${user}` });
+    await store.put({ sid, user_sub: user, enc_refresh_token: sealed.ciphertext, nonce: sealed.nonce, scope: '', token_epoch: 1, expires_at: 2_000_000_000_000, created_at: 1, last_used_at: 1 });
+    jar.set('__Host-sisic_session', sid);
+  };
+  // As a browser does: every answer's cookies are stored when it arrives.
+  const ask = async (action, fetchImpl) => {
+    const answer = await handleAuthRequest({
+      request: new Request(`https://sisic-music.pages.dev/api/auth/${action}`, {
+        method: 'POST', headers: { Origin: 'https://sisic-music.pages.dev', Cookie: [...jar].map(([name, value]) => `${name}=${value}`).join('; ') },
+      }),
+      env, fetchImpl, sessionStore: store, now: () => 1_700_000_000_000,
+    });
+    for (const cookie of answer.headers.getSetCookie()) {
+      const [, name, value] = cookie.match(/^([^=]+)=([^;]*)/);
+      if (/Max-Age=0/i.test(cookie)) jar.delete(name); else jar.set(name, value);
+    }
+    return answer;
+  };
+  await add('sid-a', 'a');
+  await ask('logout', async () => { await add('sid-b', 'b'); return new Response('{}'); }); // Google is slow to answer
+  assert.deepEqual([[...store.rows.keys()], jar.get('__Host-sisic_session')], [['sid-b'], 'sid-b']);
+  const reload = await ask('refresh', async () => Response.json({ access_token: 'for b', expires_in: 3600 }));
+  assert.deepEqual([reload.status, (await reload.json()).access_token], [200, 'for b']);
 });

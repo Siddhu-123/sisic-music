@@ -1,4 +1,4 @@
-import { resolveUser } from '../_session.js';
+import { accountKey, resolveUser } from '../_session.js';
 
 const encoder = new TextEncoder();
 
@@ -213,21 +213,20 @@ async function handleGetEvents(url, env, user) {
     limit = Math.min(parsed, MAX_EVENTS_LIMIT);
   }
 
-  const stmt = since !== null
-    ? env.AUTH_DB.prepare(
-      `SELECT id, song_key, event_type, seconds_played, duration_seconds, skip_reason, session_id, context_json, source_surface, created_at
-       FROM play_events
-       WHERE user_sub = ? AND created_at >= ?
-       ORDER BY created_at DESC, id DESC
-       LIMIT ?`
-    ).bind(user.userSub, since, limit)
-    : env.AUTH_DB.prepare(
-      `SELECT id, song_key, event_type, seconds_played, duration_seconds, skip_reason, session_id, context_json, source_surface, created_at
-       FROM play_events
-       WHERE user_sub = ?
-       ORDER BY created_at DESC, id DESC
-       LIMIT ?`
-    ).bind(user.userSub, limit);
+  // The next page: what comes after the last row of the one before. Its id counts, as plays can share a time.
+  const beforeRaw = url.searchParams.get('before'), beforeId = url.searchParams.get('beforeId') || '';
+  const before = beforeRaw === null || beforeRaw === '' ? null : Number(beforeRaw);
+  if (before !== null && (!/^\d+$/.test(beforeRaw) || !Number.isSafeInteger(before) || !beforeId || beforeId.length > FIELD_LIMITS.id)) {
+    return jsonResponse({ error: 'invalid_query', message: 'before must be a non-negative integer and come with beforeId.' }, 400);
+  }
+
+  const stmt = env.AUTH_DB.prepare(
+    `SELECT id, song_key, event_type, seconds_played, duration_seconds, skip_reason, session_id, context_json, source_surface, created_at
+     FROM play_events
+     WHERE user_sub = ?${since === null ? '' : ' AND created_at >= ?'}${before === null ? '' : ' AND created_at <= ? AND (created_at < ? OR id < ?)'}
+     ORDER BY created_at DESC, id DESC
+     LIMIT ?`
+  ).bind(user.userSub, ...(since === null ? [] : [since]), ...(before === null ? [] : [before, before, beforeId]), limit);
 
   const result = await stmt.all();
   return jsonResponse({ events: result?.results || [] }, 200);
@@ -340,11 +339,15 @@ async function handlePutTaste(request, env, user, currentNow) {
   return jsonResponse({ ok: true, updated_at: currentNow }, 200);
 }
 
+const isPlaylist = row => Boolean(row) && typeof row === 'object' && !Array.isArray(row)
+  && typeof row.playlistKey === 'string' && row.playlistKey !== '' && typeof row.name === 'string'
+  && Array.isArray(row.songKeys) && row.songKeys.every(key => typeof key === 'string');
+
 function parseStoredPlaylists(playlistsJson) {
   if (!playlistsJson) return [];
   try {
     const parsed = JSON.parse(playlistsJson);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed.filter(isPlaylist) : []; // saved before rows were checked
   } catch {
     return [];
   }
@@ -394,6 +397,10 @@ async function handlePutPlaylists(request, env, user, currentNow) {
     return jsonResponse({ error: 'invalid_body', message: 'Body must be { playlists: [...] }.' }, 400);
   }
 
+  if (!body.playlists.every(isPlaylist)) {
+    return jsonResponse({ error: 'invalid_body', message: 'Each playlist needs playlistKey, name and songKeys, a list of text.' }, 400);
+  }
+
   const hasBaseUpdatedAt = Object.prototype.hasOwnProperty.call(body, 'baseUpdatedAt') && body.baseUpdatedAt !== undefined;
   let baseUpdatedAt;
   if (hasBaseUpdatedAt) {
@@ -412,6 +419,8 @@ async function handlePutPlaylists(request, env, user, currentNow) {
   }
 
   if (hasBaseUpdatedAt) {
+    // Always newer than the one it replaces: two writes in the same millisecond, or a clock set back, must still differ.
+    const revision = baseUpdatedAt === null ? currentNow : Math.max(currentNow, baseUpdatedAt + 1);
     const writeResult = baseUpdatedAt === null
       ? await env.AUTH_DB.prepare(
         `INSERT OR IGNORE INTO user_playlists (user_sub, playlists_json, updated_at)
@@ -421,23 +430,24 @@ async function handlePutPlaylists(request, env, user, currentNow) {
         `UPDATE user_playlists
          SET playlists_json = ?, updated_at = ?
          WHERE user_sub = ? AND updated_at = ?`
-      ).bind(canonical, currentNow, user.userSub, baseUpdatedAt).run();
+      ).bind(canonical, revision, user.userSub, baseUpdatedAt).run();
 
     if (Number(writeResult?.meta?.changes || 0) === 0) {
       return conflictPlaylistsResponse(env, user);
     }
-    return jsonResponse({ ok: true, updatedAt: currentNow }, 200);
+    return jsonResponse({ ok: true, updatedAt: revision }, 200);
   }
 
-  await env.AUTH_DB.prepare(
+  const saved = await env.AUTH_DB.prepare(
     `INSERT INTO user_playlists (user_sub, playlists_json, updated_at)
      VALUES (?, ?, ?)
      ON CONFLICT(user_sub) DO UPDATE SET
        playlists_json = excluded.playlists_json,
-       updated_at = excluded.updated_at`
-  ).bind(user.userSub, canonical, currentNow).run();
+       updated_at = MAX(excluded.updated_at, user_playlists.updated_at + 1)
+     RETURNING updated_at`
+  ).bind(user.userSub, canonical, currentNow).first();
 
-  return jsonResponse({ ok: true, updatedAt: currentNow }, 200);
+  return jsonResponse({ ok: true, updatedAt: Number(saved.updated_at) }, 200);
 }
 
 export async function handleMeRequest({ request, env, now = () => Date.now() }) {
@@ -459,6 +469,11 @@ export async function handleMeRequest({ request, env, now = () => Date.now() }) 
   const user = await resolveUser(request, env, currentNow);
   if (!user) {
     return jsonResponse({ error: 'unauthorized', message: 'Valid session required.' }, 401);
+  }
+  // A page still showing one person's data must not read or write another's after a sign-in in the next tab.
+  const shown = request.headers.get('X-Sisic-Account');
+  if (shown && shown !== await accountKey(user.userSub)) {
+    return jsonResponse({ error: 'account_changed', message: 'Another account is signed in.' }, 401);
   }
 
   const resource = resolveResource(url.pathname);

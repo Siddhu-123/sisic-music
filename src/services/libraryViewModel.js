@@ -5,6 +5,7 @@
  * merged playback events across Home, Explore, Galaxy, Recommendations, and
  * Taste Profile so individual views cannot drift out of sync.
  */
+import { quoted } from '../utils/format.js';
 import { getPlaylistKey, getSongKey, normalizeText } from '../songIdentity.js';
 import { countMatchingWords, rankedExploreSearch } from './exploreService.js';
 
@@ -248,7 +249,7 @@ export function getPlaylistPickerState({
 
   if (!hasSong) {
     if (conflictingName) {
-      const hint = `A playlist named "${conflictingName}" already exists.`;
+      const hint = `A playlist named ${quoted(conflictingName)} already exists.`;
       return {
         toAddKeys: [],
         toRemoveKeys: [],
@@ -273,7 +274,7 @@ export function getPlaylistPickerState({
 
   const { toAddKeys, toRemoveKeys } = computePlaylistMembershipDiff({ initialKeys, selectedKeys });
   if (conflictingName) {
-    const hint = `A playlist named "${conflictingName}" already exists — select it above instead.`;
+    const hint = `A playlist named ${quoted(conflictingName)} already exists. Select it above instead.`;
     return {
       toAddKeys,
       toRemoveKeys,

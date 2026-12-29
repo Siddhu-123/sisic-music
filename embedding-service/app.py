@@ -6,13 +6,14 @@ from collections import deque
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import secrets
 import tempfile
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
 import numpy as np
@@ -116,11 +117,26 @@ def create_app(db_path: str, spool_dir: str, embedder):
         parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         return jobqueue.connect(db_path)
 
+    def finish(*result):
+        # Until it is written down the job counts as running, and nobody would take it up again.
+        while True:
+            try:
+                with closing(db()) as con:
+                    return jobqueue.finish(con, *result)
+            except Exception:
+                logging.exception("The result of a job could not be written; trying again")
+                if stop.wait(1.0):
+                    return None
+
     def worker():
         while not stop.is_set():
-            con = db()
-            job = jobqueue.claim_next(con)
-            con.close()
+            try:
+                with closing(db()) as con:
+                    job = jobqueue.claim_next(con)
+            except Exception:
+                logging.exception("No job could be claimed; trying again")
+                stop.wait(1.0)
+                continue
             if not job:
                 wake.wait(1.0)
                 wake.clear()
@@ -132,18 +148,17 @@ def create_app(db_path: str, spool_dir: str, embedder):
                 if len(clip) < core.SAMPLE_RATE * core.MIN_SECONDS:
                     raise ValueError("spooled clip is shorter than 5 seconds")
                 vectors = embedder.embed_clips([clip])
-                con = db()
-                store.put_clips(con, job["file_hash"], [job["offset_s"]], vectors,
-                                model=job["model"], source="vm")
-                jobqueue.finish(con, job["id"], "done", duration_s=time.perf_counter() - started)
-                con.close()
+                with closing(db()) as con:
+                    store.put_clips(con, job["file_hash"], [job["offset_s"]], vectors,
+                                    model=job["model"], source="vm")
                 cache["stamp"] = None
+                finish(job["id"], "done", None, time.perf_counter() - started)
             except Exception as exc:
-                con = db()
-                jobqueue.finish(con, job["id"], "error", str(exc), time.perf_counter() - started)
-                con.close()
-            finally:
+                finish(job["id"], "error", str(exc), time.perf_counter() - started)
+            try:
                 jobqueue.discard_pcm(path)
+            except OSError:
+                logging.exception("A finished clip could not be removed")
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -330,13 +345,13 @@ def create_app(db_path: str, spool_dir: str, embedder):
             fields = {k: payload.get(k) for k in ("title", "artist", "duration") if payload.get(k) is not None}
             store.upsert_song(con, file_hash, song_key=song_key, **fields)
             try:
-                job_id, state = jobqueue.enqueue(
+                job_id, state, adopted = jobqueue.enqueue(
                     con, file_hash, song_key, offset, core.MODEL_ID,
                     priority, pcm_path, max_queued=max_queued_jobs,
                 )
             finally:
                 con.close()
-            if state != "queued":
+            if not adopted:
                 jobqueue.discard_pcm(pcm_path)
             else:
                 wake.set()
@@ -436,7 +451,8 @@ def create_app(db_path: str, spool_dir: str, embedder):
         con = db()
         queued = con.execute("SELECT count(*) FROM jobs WHERE state='queued'").fetchone()[0]
         con.close()
-        return {"ok": True, "model": core.MODEL_ID, "queued": queued}
+        ok = worker_thread is not None and worker_thread.is_alive()
+        return JSONResponse({"ok": ok, "model": core.MODEL_ID, "queued": queued}, 200 if ok else 503)
 
     return api
 

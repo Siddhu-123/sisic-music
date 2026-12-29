@@ -296,7 +296,7 @@ test('next-path metrics hide fake scores without signal, use real cosine similar
   assert.equal(formatNextPathValue({ metric: near, highlightMode: 'focus', hasSignal: true }), `${Math.round(near.similarity * 100)}%`);
   assert.equal(formatNextPathValue({ metric: { similarity: 0.874, similarityPct: 100 } }), '87%');
   assert.equal(formatNextPathValue({ metric: { similarity: -0.2, similarityPct: 3 } }), '0%');
-  assert.equal(formatNextPathValue({ metric: { focusPct: 100 }, hasSignal: true }), '100th pct');
+  assert.equal(formatNextPathValue({ metric: { focusPct: 100 }, hasSignal: true }), '100%');
 
   const orderedShift = selectNextConstellationSongs({
     points: galaxy.points,

@@ -69,9 +69,9 @@
 .galaxy-tooltip i { margin-right: 6px; }
 .galaxy-tooltip small { margin-top: var(--s1); color: var(--text); font-size: var(--fs-12); }
 
-.galaxy-side { min-height: 0; padding: var(--s5) var(--s5) var(--s6); overflow-y: auto; border-left: 1px solid var(--line); }
+.galaxy-side { min-height: 0; padding: var(--s5) var(--side) var(--s6); overflow-y: auto; border-left: 1px solid var(--line); }
 .galaxy-side > section + section { margin-top: var(--s6); }
-.galaxy-side h3, .galaxy-sheet-title, .phone-sheet .galaxy-next h3, .phone-sheet .galaxy-path h3 { margin-bottom: var(--s2); font-size: var(--fs-15); font-weight: 700; }
+.galaxy-side h3, .galaxy-sheet-title, .phone-sheet .galaxy-next h3, .phone-sheet .galaxy-path h3 { margin-bottom: var(--s2); font-size: var(--fs-17); }
 .galaxy-song__head { display: flex; align-items: center; gap: var(--s3); }
 .galaxy-song__head > div { display: grid; flex: 1; min-width: 0; }
 .galaxy-song__head > .icon-btn { align-self: flex-start; margin: -8px -10px 0 0; }
@@ -84,7 +84,6 @@
 .galaxy-song .button-row { margin-top: var(--s4); }
 .galaxy-song .button-row > button { flex: 1; }
 .galaxy-song .facts { margin-top: var(--s3); font-size: var(--fs-14); }
-.galaxy-song .facts > div { padding: 8px 0; }
 .galaxy-song .facts dt { flex: none; }
 .galaxy-song .facts i { margin-right: 8px; }
 .galaxy-path { margin-top: var(--s4); }

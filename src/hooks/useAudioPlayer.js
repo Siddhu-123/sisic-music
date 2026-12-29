@@ -10,6 +10,7 @@ import {
   createMediaSessionReporter,
   registerMediaSessionActions,
 } from '../services/playbackMediaSession.js';
+import { accountStorage, forAccount } from '../services/accountStore.js';
 import { subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.js';
 
 export const ACTIONS = ['loadAndPlay', 'configurePlayback', 'togglePlay', 'play', 'pause', 'seek', 'changeVolume', 'toggleMute', 'setRpm',
@@ -21,9 +22,7 @@ export const ACTIONS = ['loadAndPlay', 'configurePlayback', 'togglePlay', 'play'
 
 export function useAudioPlayer() {
   const [controller] = useState(() => {
-    let storage;
-    try { storage = window.localStorage; } catch { /* private mode */ }
-    return new PlaybackController({ resolveUrl: resolvePlaybackUrl, warmStart, prepareRecord: song => { readGroovePicture(song.driveFileId).catch(() => {}); }, storage });
+    return new PlaybackController({ resolveUrl: resolvePlaybackUrl, warmStart, prepareRecord: song => { readGroovePicture(song.driveFileId).catch(() => {}); }, storage: accountStorage() || undefined });
   });
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [reportMediaSession] = useState(() => createMediaSessionReporter(navigator.mediaSession));
@@ -33,7 +32,7 @@ export function useAudioPlayer() {
     const onVisibility = () => controller.visibilityChanged(document.hidden);
     const onPageHide = () => controller.persist({ flush: true });
     const timer = window.setInterval(controller.checkSleep, 1000);
-    const unsubStorage = subscribeStorageKey(QUEUE_STORAGE_KEY, () => controller.syncFromStorage());
+    const unsubStorage = subscribeStorageKey(forAccount(QUEUE_STORAGE_KEY), () => controller.syncFromStorage());
     const unsubTab = subscribeTabMessages(msg => {
       if (msg.type === 'queue-state-updated') controller.syncFromStorage();
     });

@@ -55,7 +55,7 @@
 .expanded-player__lyrics { position: relative; flex: 1; min-height: 0; }
 .expanded-player__lyrics > * { position: absolute; inset: 0; }
 
-.expanded-player__title { font-size: clamp(1.25rem, 1.8vw, 1.875rem); font-weight: 800; line-height: 1.12; letter-spacing: -.025em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-bottom: .08em; overflow-wrap: anywhere; }
+.expanded-player__title { font-size: clamp(var(--fs-20), 1.8vw, var(--fs-32)); font-weight: 800; line-height: 1.12; letter-spacing: -.025em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-bottom: .08em; overflow-wrap: anywhere; }
 .expanded-player__artist { margin-top: var(--s1); font-size: var(--fs-17); font-weight: 500; }
 .expanded-player__subtitle { margin-top: 2px; color: var(--muted); }
 /* The blank rest of each line belongs to the page, where a tap closes the player. */
@@ -94,10 +94,10 @@
 .sleeve__label h2 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding-bottom: .1em; font-size: 5.4cqw; font-weight: 700; line-height: 1.08; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .sleeve__label :is(a, span) { display: block; width: fit-content; max-width: 100%; overflow: hidden; color: inherit; font-size: 4.1cqw; font-weight: 600; line-height: 1.3; opacity: .86; text-overflow: ellipsis; white-space: nowrap; pointer-events: auto; }
 .sleeve__tools { display: flex; flex: none; align-items: center; margin: -6px -10px 0 0; }
-.sleeve__tool { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; color: var(--muted); }
+.sleeve__tool { display: grid; place-items: center; width: var(--control); height: var(--control); border-radius: 50%; color: var(--muted); }
 .sleeve__tool:hover { background: var(--raised); color: var(--text); }
 .sleeve__tool.is-on { color: #ff7a66; }
-.sleeve__tool svg { width: 21px; height: 21px; }
+.sleeve__tool svg { width: 20px; height: 20px; }
 
 /* --- Putting the sleeve away: playlists in the middle, the other copy and the bin under the thumb ---------- */
 .putaway { --tile: 132px; position: fixed; inset: 0; z-index: 20; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; justify-items: center; padding: env(safe-area-inset-top, 0px) var(--edge) calc(20px + env(safe-area-inset-bottom, 0px)); animation: putaway-fade .2s; }
@@ -106,7 +106,7 @@
 .putaway > :not(.putaway__back, .putaway__ghost, .putaway__close) { position: relative; width: 100%; max-width: 940px; }
 .putaway__back { position: absolute; inset: 0; background: var(--bg); cursor: default; }
 .putaway--dragging { cursor: grabbing; }
-.putaway__hint { padding: 22px 48px 18px; font-size: var(--fs-20); font-weight: 750; letter-spacing: -.015em; text-align: center; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.putaway__hint { padding: 22px 48px 18px; font-size: var(--fs-20); font-weight: 700; letter-spacing: -.015em; text-align: center; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .putaway__close { position: absolute; top: calc(14px + env(safe-area-inset-top, 0px)); right: calc(var(--edge) - 8px); color: var(--text); }
 .putaway__folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--tile), 1fr)); align-content: start; gap: 14px 18px; overflow: hidden auto; overscroll-behavior: contain; padding: 14px 4px 28px; scrollbar-width: none; animation: putaway-up .28s var(--ease); -webkit-mask: linear-gradient(transparent, #000 14px calc(100% - 28px), transparent); mask: linear-gradient(transparent, #000 14px calc(100% - 28px), transparent); }
 /* A playlist is a pile of its own covers: the first in full, two more behind it. */
@@ -126,7 +126,7 @@
 .putaway__dock { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 520px !important; animation: putaway-up .28s .04s var(--ease) backwards; }
 .dock-spot { display: grid; place-items: center; align-content: center; gap: 6px; height: 84px; border-radius: var(--r-lg); background: var(--raised); color: var(--text); font-size: var(--fs-14); transition: transform .16s var(--ease), background .16s; }
 .dock-spot svg { width: 22px; height: 22px; }
-.dock-spot strong { font-weight: 650; }
+.dock-spot strong { font-weight: 600; }
 .dock-spot--bin { color: var(--danger); }
 .dock-spot:is(:hover, :focus-visible) { background: var(--raised-hover); }
 .dock-spot.is-over { transform: scale(1.04); background: var(--accent); color: #1b1403; }
@@ -174,7 +174,7 @@
 .print__head { display: block; padding-top: .5em; color: var(--mark); font-weight: 800; }
 .print__head:empty { padding-top: .55em; }
 .print__outline + .print__head { padding-top: 0; }
-.print__column span b { font-weight: 750; }
+.print__column span b { font-weight: 700; }
 .print__column span i { font-style: normal; font-weight: 500; font-variant-numeric: tabular-nums; opacity: .75; }
 .print__column small { font-size: inherit; font-variant-numeric: tabular-nums; opacity: .75; white-space: nowrap; }
 /* What was looked up joins the print together. */
@@ -213,7 +213,7 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
 .drawer-layer.is-open { --out: 1; }
 .drawer-layer:not(.is-open, .is-dragged) { pointer-events: none; }
 .drawer-layer__shade { position: absolute; inset: 0; background: rgba(0, 0, 0, .42); opacity: var(--out); transition: opacity .32s var(--ease); cursor: default; }
-.drawer { --pad: 28px; position: absolute; right: 0; top: 0; bottom: 0; width: 432px; display: flex; flex-direction: column; background: var(--bg); box-shadow: -18px 0 50px rgba(0, 0, 0, .3); transform: translateX(calc((1 - var(--out)) * 112%)); transition: transform .32s var(--ease); }
+.drawer { --pad: var(--side); position: absolute; right: 0; top: 0; bottom: 0; width: 432px; display: flex; flex-direction: column; background: var(--bg); box-shadow: -18px 0 50px rgba(0, 0, 0, .3); transform: translateX(calc((1 - var(--out)) * 112%)); transition: transform .32s var(--ease); }
 .is-dragged :is(.drawer, .drawer-layer__shade) { transition: none; }
 @starting-style { .is-open:not(.is-dragged) .drawer { transform: translateX(112%); } .is-open:not(.is-dragged) .drawer-layer__shade { opacity: 0; } }
 .drawer__top { flex: none; display: flex; align-items: center; height: calc(68px + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) 14px 0 var(--pad); }
@@ -229,8 +229,7 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
 .queue-list--lead > .queue-item:first-child .queue-item__sleeve { --disc-out: 33%; width: 74%; }
 .queue-list--lead > .queue-item:first-child .queue-item__sleeve img { border-radius: 4px; }
 .queue-list--lead > .queue-item:first-child .queue-item__info { margin-top: var(--s4); }
-.queue-list--lead > .queue-item:first-child .queue-item__title { white-space: normal; font-size: 1.25rem; font-weight: 750; line-height: 1.2; letter-spacing: -.015em; }
-.queue-item.is-leaving .disc { translate: 110% 0; opacity: 0; transition: translate .26s ease-in, opacity .1s .16s; }
+.queue-list--lead > .queue-item:first-child .queue-item__title { white-space: normal; font-size: var(--fs-20); font-weight: 700; line-height: 1.2; letter-spacing: -.015em; }
 .drawer .queue-item:hover { background: none; }
 
 /* Lyrics */
@@ -426,11 +425,11 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
   .pitch__track i { left: 3px; top: calc(10px + (100% - 20px) * var(--stop)); width: 5px; }
   .pitch__track i.is-zero { width: 8px; }
   .pitch__lever { top: calc(10px + (100% - 20px) * var(--at)); width: 28px; height: 16px; border-radius: 3px; }
-  .pitch__value, .pitch__range { font-size: 11px; }
+  .pitch__value, .pitch__range { font-size: var(--fs-12); }
   .pitch__range { min-width: 40px; min-height: 26px; }
 
   .putaway { --tile: 92px; --edge: 14px; }
-  .drawer { --pad: 16px; width: min(86vw, 400px); }
+  .drawer { width: min(86vw, 400px); }
   .drawer__top { height: calc(56px + env(safe-area-inset-top, 0px)); padding-right: 4px; }
 }
 /* Little of the cover shows here, so its slip has one line. */
@@ -444,8 +443,8 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
 
 /* --- Playback settings ------------------------------------------------------------- */
 .playback-settings { position: relative; }
-.playback-settings__panel { position: absolute; right: 0; bottom: calc(100% + 14px); z-index: 70; display: grid; gap: var(--s2); width: 320px; padding: var(--s5); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--lift); color: var(--text); font-size: var(--fs-14); }
-.playback-settings__panel h3 { font-size: var(--fs-17); }
+.playback-settings__panel { position: absolute; right: 0; bottom: calc(100% + 14px); z-index: 70; display: grid; gap: var(--s2); width: 320px; padding: var(--side); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--lift); color: var(--text); font-size: var(--fs-14); }
+.playback-settings__panel h3 { font-size: var(--fs-20); font-weight: 800; }
 .playback-settings__panel > label { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); margin-top: var(--s2); font-weight: 600; }
 .playback-settings__panel > label > span:last-child { color: var(--muted); font-weight: 500; }
 .playback-settings__panel p, .playback-settings__panel small { color: var(--muted); font-size: var(--fs-13); font-weight: 400; }
@@ -453,10 +452,10 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
 .playback-settings__keys { margin-top: var(--s2); }
 .expanded-player .playback-settings__panel { top: calc(100% + 8px); bottom: auto; background: var(--raised); }
 @media (max-width: 768px) {
-  .playback-settings[open] .playback-settings__panel { position: fixed; inset: auto 0 0; top: auto; width: auto; max-height: 82dvh; overflow-y: auto; padding-bottom: calc(var(--s5) + env(safe-area-inset-bottom, 0px)); border-radius: var(--r-lg) var(--r-lg) 0 0; box-shadow: 0 0 0 100vmax var(--scrim); }
+  .playback-settings[open] .playback-settings__panel { position: fixed; inset: auto 0 0; top: auto; width: auto; max-height: 82dvh; overflow-y: auto; padding-bottom: calc(var(--side) + env(safe-area-inset-bottom, 0px)); border-radius: var(--r-lg) var(--r-lg) 0 0; box-shadow: 0 0 0 100vmax var(--scrim); }
   .playback-settings__keys { display: none; }
 }
 @media (max-height: 760px) and (min-width: 961px) {
-  .expanded-player__title { font-size: 1.25rem; }
+  .expanded-player__title { font-size: var(--fs-20); }
   .expanded-player__song { margin-top: var(--s4); }
 }

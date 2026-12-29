@@ -40,19 +40,19 @@ class QueueFullError(RuntimeError):
 
 def enqueue(con: sqlite3.Connection, file_hash: str, song_key: str, offset_s: float,
             model: str, priority: int, pcm_path: str,
-            max_queued: int | None = None) -> tuple[str | None, str]:
-    """Add a clip unless its vector or a matching queued job already exists."""
+            max_queued: int | None = None) -> tuple[str | None, str, bool]:
+    """Add a clip unless its vector or a matching queued job already exists. The last value: is pcm_path the job's file?"""
     con.execute("BEGIN IMMEDIATE")
     try:
         if con.execute("SELECT 1 FROM clips WHERE file_hash=? AND offset_s=? AND model=?",
                        (file_hash, offset_s, model)).fetchone():
             con.execute("COMMIT")
-            return None, "done"
+            return None, "done", False
         row = con.execute("SELECT id, state FROM jobs WHERE file_hash=? AND offset_s=? AND model=?",
                           (file_hash, offset_s, model)).fetchone()
         if row and row[1] != "error":
             con.execute("COMMIT")
-            return row[0], row[1]
+            return row[0], row[1], False
         if max_queued is not None and max_queued > 0:
             active = con.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
             if active >= int(max_queued):
@@ -62,13 +62,13 @@ def enqueue(con: sqlite3.Connection, file_hash: str, song_key: str, offset_s: fl
             con.execute("UPDATE jobs SET state='queued',error=NULL,pcm_path=?,priority=MIN(priority,?),updated_at=? "
                         "WHERE id=?", (pcm_path, int(priority), time.time(), row[0]))
             con.execute("COMMIT")
-            return row[0], "queued"
+            return row[0], "queued", True
         job_id, now = uuid.uuid4().hex, time.time()
         con.execute("INSERT INTO jobs (id,file_hash,song_key,offset_s,model,priority,state,attempts,error,pcm_path,created_at,updated_at) "
                     "VALUES (?,?,?,?,?,?,'queued',0,NULL,?,?,?)",
                     (job_id, file_hash, song_key, float(offset_s), model, int(priority), pcm_path, now, now))
         con.execute("COMMIT")
-        return job_id, "queued"
+        return job_id, "queued", True
     except Exception:
         if con.in_transaction:
             con.execute("ROLLBACK")

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, ListPlus, Play, X } from 'lucide-react';
+import { ArrowUp, ListEnd, Play } from 'lucide-react';
+import { DialogHeader } from './Dialog.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useSongMenu } from '../hooks/useSongMenu.js';
@@ -19,7 +20,7 @@ function Reply({ message, onPlay, onQueue, onOpenPlaylist, onUndo }) {
           {(all ? songs : songs.slice(0, SHOWN)).map(song => (
             <li key={song.songKey}>
               <button type="button" className="queue-item" {...songMenu.hold(song, () => onPlay(song, songs))} onClick={() => onPlay(song, songs)}>
-                <AsyncArtworkImage song={song} size={96} sizes="44px" alt="" className="queue-item__art" />
+                <AsyncArtworkImage song={song} size={96} sizes="48px" alt="" className="queue-item__art" />
                 <span className="queue-item__info">
                   <span className="queue-item__title">{displayTrackTitle(song.track)}</span>
                   <span className="queue-item__artist">{song.artist}</span>
@@ -31,9 +32,9 @@ function Reply({ message, onPlay, onQueue, onOpenPlaylist, onUndo }) {
       )}
       {(songs.length > 1 || message.undo) && (
         <div className="ask-actions">
-          {songs.length > SHOWN && !all && <button type="button" className="text-btn" onClick={() => setAll(true)}>Show all {songs.length}</button>}
+          {songs.length > SHOWN && !all && <button type="button" className="text-btn" onClick={() => setAll(true)}>Show all {songs.length.toLocaleString()}</button>}
           {message.action !== 'play' && songs.length > 1 && <button type="button" className="explore-chip" onClick={() => onPlay(songs[0], songs)}><Play size={16} /> Play</button>}
-          {message.action === 'play' && songs.length > 1 && <button type="button" className="explore-chip" onClick={() => onQueue(songs)}><ListPlus size={16} /> Add to queue</button>}
+          {message.action === 'play' && songs.length > 1 && <button type="button" className="explore-chip" onClick={() => onQueue(songs)}><ListEnd size={16} /> Add to queue</button>}
           {message.playlistKey && <button type="button" className="explore-chip" onClick={() => onOpenPlaylist(message.playlistKey)}>Open playlist</button>}
           {message.undo && <button type="button" className="explore-chip" onClick={() => onUndo(message)}>Undo</button>}
         </div>
@@ -54,10 +55,7 @@ export function AskPanel({ messages, busy, suggestions, onSend, onPlay, onQueue,
   };
   return (
     <aside ref={panelRef} className="queue-panel ask-panel" role="dialog" aria-modal="true" aria-labelledby="ask-panel-title" tabIndex={-1}>
-      <div className="queue-panel__header">
-        <h2 id="ask-panel-title">Ask</h2>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><X size={20} /></button>
-      </div>
+      <DialogHeader title="Ask" titleId="ask-panel-title" onClose={onClose} />
       <div className="ask-log" role="log" aria-live="polite">
         {messages.length === 0 && (
           <div className="ask-start">

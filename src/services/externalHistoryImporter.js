@@ -83,7 +83,10 @@ export async function extractMatchingZipEntries(blob, matcher) {
     const rawBytes = item.method === 0
       ? payload
       : item.method === 8
-        ? await decompressDeflateRaw(payload)
+        ? await decompressDeflateRaw(payload).catch(error => {
+          if (/\.json$/i.test(item.name)) return new Uint8Array(); // one of many: the reader reports it and goes on
+          throw error;
+        })
         : null;
     if (rawBytes) out.set(item.name, decodeUtf8(rawBytes));
   }
@@ -130,17 +133,21 @@ export async function importExternalListeningFile(file, librarySongs = []) {
 
   const spotifyJsonKeys = [...entries.keys()].filter(k => /Streaming_History_Audio_.*\.json$/i.test(k));
   if (spotifyJsonKeys.length > 0) {
-    const records = [];
+    const records = [], unreadable = [];
     for (const key of spotifyJsonKeys) {
-      const arr = JSON.parse(entries.get(key));
-      if (Array.isArray(arr)) records.push(...arr);
+      let arr = null;
+      try { arr = JSON.parse(entries.get(key)); } catch { /* damaged */ }
+      if (!Array.isArray(arr)) { unreadable.push(key.split('/').pop()); continue; }
+      for (const record of arr) records.push(record); // one at a time: a long file is too much for one call
     }
+    if (unreadable.length === spotifyJsonKeys.length) throw new Error('None of the Spotify history files in this archive could be read');
     const converted = convertSpotifyStreamsToPlaybackEvents(records, librarySongs);
     return {
       source: 'spotify',
       spotifyEvents: converted.events,
       likedSongKeys: [],
       summary: converted.stats,
+      ...(unreadable.length ? { unreadable } : {}),
     };
   }
 

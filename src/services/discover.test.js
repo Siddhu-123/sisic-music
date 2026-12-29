@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchLibrary, readYouTubeLink, requestFacts, toSong } from './discover.js';
+import { matchLibrary, readYouTubeLink, requestFacts, toSong, youTubeSummary } from './discover.js';
 import { getSongKey } from '../songIdentity.js';
 import { discover, newReleases, readVideo, similarSongs, youtubePlaylist } from '../../functions/api/discover/_sources.js';
 import { handleDiscoverRequest } from '../../functions/api/discover/[[path]].js';
@@ -118,4 +118,53 @@ test('a download request carries what the catalogues know, and never waits long 
   assert.deepEqual(await requestFacts({}, Promise.resolve({ found: false })), {});
   assert.deepEqual(await requestFacts({}, Promise.reject(new Error('offline'))), {});
   assert.deepEqual(await requestFacts({}, new Promise(() => {}), 5), {});
+});
+
+test('a long YouTube playlist is read past 200 songs, and one that is cut off says so', async () => {
+  const list = count => async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/playlists')) return Response.json({ items: [{ snippet: { title: 'Long' } }] });
+    if (pathname.endsWith('/videos')) return Response.json({ items: searchParams.get('id').split(',').map(id => ({ id, snippet: { title: `Song ${id}`, channelTitle: 'Artist - Topic' }, contentDetails: { duration: 'PT3M' } })) });
+    const from = Number(searchParams.get('pageToken') || 0), next = from + 50;
+    return Response.json({
+      items: Array.from({ length: Math.min(50, count - from) }, (_, i) => ({ contentDetails: { videoId: `v${from + i}` } })),
+      pageInfo: { totalResults: count }, ...(next < count && { nextPageToken: String(next) }),
+    });
+  };
+  const all = await youtubePlaylist(list(201), 'key', 'PLabcdefghijkl');
+  assert.deepEqual([all.songs.length, all.partOf], [201, undefined]);
+  const cut = await youtubePlaylist(list(1204), 'key', 'PLabcdefghijkl');
+  assert.deepEqual([cut.songs.length, cut.partOf], [500, 1204]);
+});
+
+test('a playlist of 501 says how many were looked at, whether none, one or two of them can be played', async () => {
+  for (const alive of [0, 1, 2]) {
+    const fetchImpl = async url => {
+      const { pathname, searchParams } = new URL(url), from = Number(searchParams.get('pageToken') || 0);
+      if (pathname.endsWith('/playlists')) return Response.json({ items: [{ snippet: { title: 'Long' } }] });
+      if (pathname.endsWith('/videos')) return Response.json({ items: searchParams.get('id').split(',').filter(id => Number(id.slice(1)) < alive).map(id => ({ id, snippet: { title: `Artist - ${id}`, channelTitle: 'Artist' }, contentDetails: { duration: 'PT3M' } })) });
+      return Response.json({ items: Array.from({ length: Math.min(50, 501 - from) }, (_, i) => ({ contentDetails: { videoId: `v${from + i}` } })), pageInfo: { totalResults: 501 }, ...(from + 50 < 501 && { nextPageToken: String(from + 50) }) });
+    };
+    const list = await youtubePlaylist(fetchImpl, 'key', 'PLabcdefghijkl');
+    assert.deepEqual([list.songs.length, list.missing, list.checked, list.partOf], [alive, 500 - alive, 500, 501]);
+    assert.equal(youTubeSummary(list, list.songs, true), [
+      'None of the first 500 of 501 songs of this playlist can be played on YouTube.',
+      '1 song from the first 500 of 501, 0 in your library, 499 not available on YouTube',
+      '2 songs from the first 500 of 501, 0 in your library, 498 not available on YouTube',
+    ][alive]);
+  }
+  assert.equal(youTubeSummary({ missing: 3 }, [], true), 'None of the 3 songs of this playlist can be played on YouTube.');
+  assert.equal(youTubeSummary({}, [{ driveFileId: 'x' }, {}], true), '2 songs, 1 in your library');
+  assert.equal(youTubeSummary({}, [{}], false), 'Tap it to play it');
+});
+
+test('a playlist with private or removed videos says how many are missing', async () => {
+  const fetchImpl = async url => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith('/playlists')) return Response.json({ items: [{ snippet: { title: 'Mixed' } }] });
+    if (pathname.endsWith('/playlistItems')) return Response.json({ items: ['one', 'private', 'removed'].map(videoId => ({ contentDetails: { videoId } })) });
+    return Response.json({ items: [{ id: 'one', snippet: { title: 'Artist - One', channelTitle: 'Artist' }, contentDetails: { duration: 'PT3M' } }] });
+  };
+  const list = await youtubePlaylist(fetchImpl, 'key', 'PLabcdefghijkl');
+  assert.deepEqual([list.songs.length, list.missing, list.partOf], [1, 2, undefined]);
 });

@@ -94,14 +94,14 @@ flowchart LR
 
 ## Quick start
 
-Requires Node 24, the version CI uses.
+Requires Node 24, the version CI uses, and pnpm.
 
 ```bash
 git clone https://github.com/Siddhu-123/sisic-music.git
 cd sisic-music
-npm ci
-npm test
-npm run dev
+pnpm install
+pnpm test
+pnpm dev
 ```
 
 To run it against your own library you also need:
@@ -119,12 +119,12 @@ To run it against your own library you also need:
 
 | Command | What it does |
 |---|---|
-| `npm run dev` | Development server |
-| `npm test` | Unit tests with Node's test runner |
-| `npm run lint` | ESLint |
-| `npm run build` | Production bundle in `dist/` |
-| `npm run budget` | Checks bundle sizes against the limits |
-| `npm run e2e` | Browser smoke test |
+| `pnpm dev` | Development server |
+| `pnpm test` | Unit tests with Node's test runner |
+| `pnpm lint` | ESLint |
+| `pnpm build` | Production bundle in `dist/` |
+| `pnpm budget` | Checks bundle sizes against the limits |
+| `pnpm e2e` | Browser smoke test |
 
 <details>
 <summary><b>Project structure</b></summary>

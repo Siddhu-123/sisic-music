@@ -8,8 +8,12 @@ const FOCUSABLE_SELECTOR = [
   'input:not([disabled])',
   'select:not([disabled])',
   'textarea:not([disabled])',
+  'summary',
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
+
+/** Closes a dialog when the press starts on the dimmed page around it, not when a drag inside happens to end there. */
+export const closeOutside = onClose => event => { if (event.target === event.currentTarget) onClose?.(); };
 
 export function useDialogFocus(active, onClose, { canClose = true } = {}) {
   const dialogRef = useRef(null);
@@ -30,7 +34,7 @@ export function useDialogFocus(active, onClose, { canClose = true } = {}) {
     if (activeDialogs.length === 1) {
       document.body.style.overflow = 'hidden';
     }
-    const focusable = () => [...(dialog?.querySelectorAll(FOCUSABLE_SELECTOR) || [])].filter(item => item.getClientRects().length > 0);
+    const focusable = () => [...(dialog?.querySelectorAll(FOCUSABLE_SELECTOR) || [])].filter(item => item.getClientRects().length > 0 && (item.checkVisibility?.() ?? true)); // what a closed disclosure hides can still have a size
     (dialog?.querySelector('[data-dialog-autofocus]') || focusable()[0] || dialog)?.focus?.();
 
     const handleKeyDown = event => {

@@ -54,7 +54,7 @@ export function GemmaServicePanel({ librarySongs = [], onSynced, status: externa
     </label>
     <div className="button-row">
       <button type="button" className="panel-action-btn" onClick={save}>Save</button>
-      <button type="button" className="panel-action-btn panel-action-btn--primary" onClick={sync} disabled={busy}>{busy ? 'Syncing…' : 'Sync now'}</button>
+      <button type="button" className="btn-primary" onClick={sync} disabled={busy}>{busy ? 'Syncing…' : 'Sync now'}</button>
       <button type="button" className="panel-action-btn" onClick={clearToken}>Clear token</button>
     </div>
     <p className="gemma-service-panel__status" role="status" aria-live="polite">{gemmaServiceStatusText(status)}</p>

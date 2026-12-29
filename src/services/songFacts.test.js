@@ -1,14 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { albumFacts, fileFacts, formatBytes, formatDate, formatLength, listeningFacts, mergeKnown, recordingFacts, soundFacts } from './songFacts.js';
+import { albumFacts, fileFacts, formatDate, listeningFacts, mergeKnown, recordingFacts, soundFacts } from './songFacts.js';
 
-test('formats file sizes, lengths and dates', () => {
-  assert.equal(formatBytes(0), '');
-  assert.equal(formatBytes(2048), '2 KB');
-  assert.equal(formatBytes(8.4 * 1024 * 1024), '8.4 MB');
-  assert.equal(formatLength(291), '4:51');
-  assert.equal(formatLength(3725.4), '1:02:05');
-  assert.equal(formatLength(undefined), '');
+test('formats dates', () => {
   assert.equal(formatDate('2021'), '2021');
   assert.match(formatDate('2021-12-06'), /2021/);
   assert.equal(formatDate('soon'), 'soon');

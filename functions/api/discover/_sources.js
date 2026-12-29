@@ -152,17 +152,25 @@ export async function videoFromLink(fetchImpl, id) {
   return [readVideo({ id, title: data.title, channel: data.author_name })];
 }
 
+const PLAYLIST_LIMIT = 500; // two questions to YouTube for every 50, and one request may ask 50
 export async function youtubePlaylist(fetchImpl, key, id) {
   if (!PLAYLIST_ID.test(id)) return { title: '', songs: [] };
   const about = await youtube(fetchImpl, key, 'playlists', { part: 'snippet', id });
   const ids = [];
-  let pageToken = '';
+  let pageToken = '', total;
   do {
     const page = await youtube(fetchImpl, key, 'playlistItems', { part: 'contentDetails', playlistId: id, maxResults: '50', ...(pageToken ? { pageToken } : {}) });
     ids.push(...(page.items || []).map(item => item.contentDetails.videoId));
     pageToken = page.nextPageToken || '';
-  } while (pageToken && ids.length < 200);
-  return { title: about.items?.[0]?.snippet.title || 'YouTube playlist', songs: await videosById(fetchImpl, key, [...new Set(ids)]) };
+    total = Number(page.pageInfo?.totalResults) || 0;
+  } while (pageToken && ids.length < PLAYLIST_LIMIT);
+  const wanted = [...new Set(ids)], songs = await videosById(fetchImpl, key, wanted);
+  return {
+    title: about.items?.[0]?.snippet.title || 'YouTube playlist',
+    songs,
+    ...(songs.length < wanted.length && { missing: wanted.length - songs.length }), // private or taken down
+    ...(pageToken && { partOf: Math.max(total, ids.length + 1), checked: ids.length }), // the rest was not read
+  };
 }
 
 export async function youtubeSearch(fetchImpl, key, query) {

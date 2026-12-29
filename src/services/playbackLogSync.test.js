@@ -479,3 +479,9 @@ test('createPlaybackLogSyncer falls back to localStorage cross-tab lease when na
     else delete globalThis.navigator;
   }
 });
+
+test('the heard seconds stay with a play that is folded into a day', () => {
+  const played = { id: 'one', eventId: 'one', songKey: 'a::b', eventType: 'playback-complete', createdAt: '2026-12-01T10:00:00Z', sessionId: 's', positionSeconds: 600, durationSeconds: 600, heardSeconds: 2 };
+  const [back] = summariesToEvents(compactEventsIntoSummaries({}, [played]));
+  assert.deepEqual([back.positionSeconds, back.heardSeconds], [600, 2]);
+});

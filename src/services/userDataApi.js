@@ -1,11 +1,13 @@
-// Once the account's own data has answered here, a bad moment (offline, a server error) must not send plays and
-// playlists to the shared Drive files instead: they wait and are tried again.
-const ANSWERED_KEY = 'sisic_user_data_answered';
-const hasAnswered = () => { try { return globalThis.localStorage?.getItem(ANSWERED_KEY) === '1'; } catch { return false; } };
-const rememberAnswer = () => { try { globalThis.localStorage?.setItem(ANSWERED_KEY, '1'); } catch { /* private mode */ } };
+import { currentAccount } from './accountStore.js';
 
-let cachedAvailability = null;
-let availabilityProbePromise = null;
+// The server refuses when the account signed in is no longer the one this page shows.
+const accountHeader = () => (currentAccount() ? { 'X-Sisic-Account': currentAccount() } : {});
+
+/**
+ * Plays and playlists belong to one person and go to their own account. Only a build that says so keeps them in the
+ * Drive files, which others may share: what a server answers (404, a page instead of data, nothing) never decides it.
+ */
+export const isUserDataInDrive = () => (import.meta.env?.VITE_USER_DATA_IN_DRIVE || globalThis.process?.env?.VITE_USER_DATA_IN_DRIVE) === '1';
 
 function resolveMeUrl(endpoint, baseUrl = import.meta.env?.BASE_URL || '/') {
   const cleanEndpoint = String(endpoint || '').replace(/^\/+/, '');
@@ -31,60 +33,18 @@ async function parseJsonOrThrow(response, label) {
   return response.json();
 }
 
-export function resetUserDataApiAvailabilityCache() {
-  cachedAvailability = null;
-  availabilityProbePromise = null;
-}
-
-export async function isUserDataApiAvailable({ fetchImpl = globalThis.fetch, baseUrl, force = false } = {}) {
-  if (!force && cachedAvailability !== null) {
-    return cachedAvailability;
-  }
-  if (!force && availabilityProbePromise) {
-    return availabilityProbePromise;
-  }
-
-  const url = resolveMeUrl('taste', baseUrl);
-  const probe = (async () => {
-    try {
-      const response = await fetchImpl(url, {
-        method: 'GET',
-        credentials: 'same-origin',
-      });
-      if (response.status >= 500 && hasAnswered()) return true;
-      if (response.status === 404 || response.status >= 500) {
-        cachedAvailability = false;
-        return false;
-      }
-      const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
-      if (response.ok && contentType && !contentType.includes('application/json')) {
-        cachedAvailability = false;
-        return false;
-      }
-      const available = response.status === 401 || response.status === 403 || response.ok;
-      cachedAvailability = available;
-      if (available) rememberAnswer();
-      return available;
-    } catch {
-      if (hasAnswered()) return true;
-      cachedAvailability = false;
-      return false;
-    } finally {
-      availabilityProbePromise = null;
-    }
-  })();
-
-  availabilityProbePromise = probe;
-  return probe;
-}
-
-export async function fetchMyEvents({ since, limit } = {}, { fetchImpl = globalThis.fetch, baseUrl } = {}) {
+/** The newest first. The page after one that ended with `last` has `before: last.created_at, beforeId: last.id`. */
+export async function fetchMyEvents({ since, limit, before, beforeId } = {}, { fetchImpl = globalThis.fetch, baseUrl } = {}) {
   const params = new URLSearchParams();
   if (since !== undefined && since !== null && since !== '') {
     params.set('since', String(since));
   }
   if (limit !== undefined && limit !== null && limit !== '') {
     params.set('limit', String(limit));
+  }
+  if (before !== undefined) {
+    params.set('before', String(before));
+    params.set('beforeId', beforeId);
   }
   const query = params.toString();
   const baseTarget = resolveMeUrl('events', baseUrl);
@@ -93,6 +53,7 @@ export async function fetchMyEvents({ since, limit } = {}, { fetchImpl = globalT
   const response = await fetchImpl(url, {
     method: 'GET',
     credentials: 'same-origin',
+    headers: accountHeader(),
   });
   const data = await parseJsonOrThrow(response, 'fetchMyEvents');
   return Array.isArray(data?.events) ? data.events : [];
@@ -110,6 +71,7 @@ export async function postMyEvents(events = [], { fetchImpl = globalThis.fetch, 
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
+      ...accountHeader(),
     },
     body: JSON.stringify({ events }),
   });
@@ -120,6 +82,7 @@ export async function getMyTaste({ fetchImpl = globalThis.fetch, baseUrl } = {})
   const response = await fetchImpl(resolveMeUrl('taste', baseUrl), {
     method: 'GET',
     credentials: 'same-origin',
+    headers: accountHeader(),
   });
   return parseJsonOrThrow(response, 'getMyTaste');
 }
@@ -130,6 +93,7 @@ export async function putMyTaste(obj, { fetchImpl = globalThis.fetch, baseUrl } 
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
+      ...accountHeader(),
     },
     body: JSON.stringify(obj ?? {}),
   });
@@ -140,6 +104,7 @@ export async function getMyPlaylists({ fetchImpl = globalThis.fetch, baseUrl } =
   const response = await fetchImpl(resolveMeUrl('playlists', baseUrl), {
     method: 'GET',
     credentials: 'same-origin',
+    headers: accountHeader(),
   });
   const data = await parseJsonOrThrow(response, 'getMyPlaylists');
   return {
@@ -158,6 +123,7 @@ export async function putMyPlaylists(playlists = [], baseUpdatedAt, { fetchImpl 
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
+      ...accountHeader(),
     },
     body: JSON.stringify(payload),
   });

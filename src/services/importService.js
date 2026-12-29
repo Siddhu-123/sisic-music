@@ -5,14 +5,14 @@ import {
   findSongByFileIdentity,
   updateImportJob,
   upsertSongToDb,
-} from '../db';
-import { asSongRecord } from '../songIdentity';
-import { dedupeFileList, extensionFor, isSupportedAudioFile, parseAudioFilename, fileSignature } from '../importIdentity';
+} from '../db.js';
+import { asSongRecord } from '../songIdentity.js';
+import { dedupeFileList, extensionFor, isSupportedAudioFile, parseAudioFilename, fileSignature } from '../importIdentity.js';
 
 let embeddingServicePromise;
 
 function loadEmbeddingService() {
-  embeddingServicePromise ||= import('./embeddingService');
+  embeddingServicePromise ||= import('./embeddingService.js');
   return embeddingServicePromise;
 }
 
@@ -85,6 +85,44 @@ export async function collectAudioFiles(items = []) {
   return files.filter(isSupportedAudioFile);
 }
 
+async function saveSong(file, fileIdentity, { update, onProgress, job }) {
+  await update({ status: 'reading-metadata', progress: 0.35, fileIdentity, message: 'Reading audio metadata' });
+  onProgress?.({ ...job, status: 'reading-metadata', progress: 0.35 });
+  const metadata = await readAudioMetadata(file);
+  const { getEmbeddingProvider } = await loadEmbeddingService();
+  const hasEmbeddingProvider = typeof getEmbeddingProvider() === 'function';
+  const song = asSongRecord({
+    ...metadata,
+    album: '',
+    fileIdentity,
+    localFileName: file.name,
+    format: extensionFor(file.name),
+    durationSeconds: metadata.durationSeconds,
+    sourceType: 'local-import',
+    importStatus: 'importing',
+    syncStatus: 'queued',
+    embeddingStatus: hasEmbeddingProvider ? 'queued' : '',
+  });
+  await update({ status: 'importing', progress: 0.6, songKey: song.songKey, message: 'Saving import metadata' });
+  await upsertSongToDb(song);
+  const storedSong = await upsertSongToDb({ ...song, importStatus: 'complete' });
+  if (hasEmbeddingProvider) {
+    await enqueueEmbeddingJob(storedSong || song);
+  }
+  await enqueueSyncOutbox({ entityType: 'song', entityKey: song.songKey, songKey: song.songKey, payload: {
+    songKey: song.songKey,
+    artist: song.artist,
+    track: song.track,
+    album: song.album,
+    fileIdentity,
+    localFileName: file.name,
+    durationSeconds: song.durationSeconds,
+    format: song.format,
+    sourceType: 'local-import',
+  } });
+  return storedSong || song;
+}
+
 export async function importAudioFile(file, { onProgress, driveService = null, driveFolderId = '' } = {}) {
   if (!isSupportedAudioFile(file)) throw new Error(`Unsupported audio format: ${file?.name || 'unknown file'}`);
   const job = await createImportJob({ fileName: file.name, status: 'waiting', progress: 0 });
@@ -93,55 +131,24 @@ export async function importAudioFile(file, { onProgress, driveService = null, d
     await update({ status: 'importing', progress: 0.1, message: 'Calculating file identity' });
     onProgress?.({ ...job, status: 'importing', progress: 0.1 });
     const fileIdentity = await hashFile(file);
-    const duplicate = await findSongByFileIdentity(fileIdentity);
-    if (duplicate) {
-      await update({ status: 'duplicate', progress: 1, songKey: duplicate.songKey, fileIdentity, message: `Already imported as ${duplicate.track}` });
-      return { status: 'duplicate', song: duplicate, jobId: job.jobId };
+    const stored = await findSongByFileIdentity(fileIdentity);
+    const canUpload = Boolean(driveService && driveFolderId);
+    // Saved here before, but its file never reached Drive: choosing it again sends it.
+    const unsent = stored?.sourceType === 'local-import' && !stored.driveImportJobId && !stored.driveFileId;
+    if (stored && !(unsent && canUpload)) {
+      await update({ status: 'duplicate', progress: 1, songKey: stored.songKey, fileIdentity, message: `Already imported as ${stored.track}` });
+      return { status: 'duplicate', song: stored, jobId: job.jobId };
     }
-
-    await update({ status: 'reading-metadata', progress: 0.35, fileIdentity, message: 'Reading audio metadata' });
-    onProgress?.({ ...job, status: 'reading-metadata', progress: 0.35 });
-    const metadata = await readAudioMetadata(file);
-    const { getEmbeddingProvider } = await loadEmbeddingService();
-    const hasEmbeddingProvider = typeof getEmbeddingProvider() === 'function';
-    const song = asSongRecord({
-      ...metadata,
-      album: '',
-      fileIdentity,
-      localFileName: file.name,
-      format: extensionFor(file.name),
-      durationSeconds: metadata.durationSeconds,
-      sourceType: 'local-import',
-      importStatus: 'importing',
-      syncStatus: 'queued',
-      embeddingStatus: hasEmbeddingProvider ? 'queued' : '',
-    });
-    await update({ status: 'importing', progress: 0.6, songKey: song.songKey, message: 'Saving import metadata' });
-    await upsertSongToDb(song);
-    const storedSong = await upsertSongToDb({ ...song, importStatus: 'complete' });
-    if (hasEmbeddingProvider) {
-      await enqueueEmbeddingJob(storedSong || song);
-    }
-    await enqueueSyncOutbox({ entityType: 'song', entityKey: song.songKey, songKey: song.songKey, payload: {
-      songKey: song.songKey,
-      artist: song.artist,
-      track: song.track,
-      album: song.album,
-      fileIdentity,
-      localFileName: file.name,
-      durationSeconds: song.durationSeconds,
-      format: song.format,
-      sourceType: 'local-import',
-    } });
+    const saved = stored || await saveSong(file, fileIdentity, { update, onProgress, job });
     let driveJob = null;
-    let finalSong = storedSong || song;
-    if (driveService && driveFolderId) {
-      await update({ status: 'importing', progress: 0.85, message: 'Uploading source to Drive for the Mac worker' });
+    let finalSong = saved;
+    if (canUpload) {
+      await update({ status: 'importing', progress: 0.85, songKey: saved.songKey, fileIdentity, message: 'Uploading source to Drive for the Mac worker' });
       onProgress?.({ ...job, status: 'importing', progress: 0.85, message: 'Uploading source to Drive for the Mac worker' });
-      driveJob = await driveService.createImportedAudioJob(song, file, driveFolderId);
-      finalSong = await upsertSongToDb({ ...finalSong, driveImportJobId: driveJob.jobId, syncStatus: 'queued' });
+      driveJob = await driveService.createImportedAudioJob(saved, file, driveFolderId);
+      finalSong = await upsertSongToDb({ ...saved, driveImportJobId: driveJob.jobId, syncStatus: driveJob.status === 'done' ? 'done' : 'queued' });
     }
-    const completionMessage = driveJob
+    const completionMessage = driveJob?.status === 'done' ? 'Already in Drive' : driveJob
       ? 'Imported locally · Queued for Mac upload'
       : 'Imported metadata only · Re-import the source after signing in to queue Mac upload';
     await update({ status: 'complete', progress: 1, message: completionMessage, driveJobId: driveJob?.jobId || '' });

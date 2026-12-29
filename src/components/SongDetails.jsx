@@ -3,7 +3,8 @@ import { ChevronRight, ExternalLink, Play } from 'lucide-react';
 import { songLinkProps } from './songActions.js';
 import { displayTrackTitle } from '../services/titleClean.js';
 import { matchLibrary, toSong } from '../services/discover.js';
-import { albumFacts, artistFacts, fileFacts, filmFacts, formatLength, listeningFacts, mergeKnown, recordingFacts, songStoryFacts, soundFacts } from '../services/songFacts.js';
+import { formatLength } from '../utils/format.js';
+import { albumFacts, artistFacts, fileFacts, filmFacts, listeningFacts, mergeKnown, recordingFacts, songStoryFacts, soundFacts } from '../services/songFacts.js';
 import { useCatalogue, useStory } from '../hooks/useSongStory.js';
 
 function Awards({ title, awards }) {
@@ -91,7 +92,7 @@ export function SongDetails({ song: shown, seconds = 0, library = [], songsByKey
       )}
       <Facts title="Credits" rows={[...credits.map(([role, names]) => [role, names.join(', ')]), ...(works.length ? [['Composition', works.join(', ')]] : [])]} />
       <details className="song-details__technical">
-        <summary>Recording, sound and file <ChevronRight size={18} aria-hidden="true" /></summary>
+        <summary>Recording, sound and file <ChevronRight size={16} aria-hidden="true" /></summary>
         <Facts title="Recording" rows={recordingFacts(song, track, seconds)} />
         <Facts title="Sound" rows={soundFacts(song, track)} />
         <Facts title="File" rows={[...fileFacts(song), ...(song.sourceUrl && /^https:/.test(song.sourceUrl) ? [['Source', <Outside key="source" href={song.sourceUrl}>Open</Outside>]] : []), ...extraFileRows]} />

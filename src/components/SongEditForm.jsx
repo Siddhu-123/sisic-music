@@ -6,14 +6,17 @@ const showEditForm = form => form?.scrollIntoView({ block: 'nearest' });
 
 /** The song's own details, saved to Drive. */
 export function SongEditForm({ song, onSave, onDone }) {
-  const [form, setForm] = useState(() => Object.fromEntries(FIELDS.map(field => [field, song[field] || ''])));
+  const [opened] = useState(() => Object.fromEntries(FIELDS.map(field => [field, song[field] || ''])));
+  const [form, setForm] = useState(opened);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState('');
   const bind = field => ({ value: form[field], onChange: event => setForm(previous => ({ ...previous, [field]: event.target.value })) });
   const save = async () => {
     setSaving(true); setFailure('');
     try {
-      await onSave?.(song, form);
+      // Only what was changed here: another device may have changed the rest since.
+      const changed = Object.fromEntries(FIELDS.filter(field => form[field].trim() !== opened[field].trim()).map(field => [field, form[field]]));
+      if (Object.keys(changed).length) await onSave?.(song, changed);
       onDone();
     } catch (error) {
       setFailure(`Not saved. ${error.message || 'Try again.'}`);

@@ -1,3 +1,4 @@
+import { countOf } from '../utils/format.js';
 import { displayTrackTitle } from '../services/titleClean.js';
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, Pause, Play, Search, MessageCircle } from 'lucide-react';
@@ -53,13 +54,13 @@ export function StudioTopBar({
   }, []);
 
   const driveLabel = getDriveChipLabel({ isSyncing, isAuthenticated, isDev: import.meta.env.DEV, hasLocalData });
-  const songCount = Number.isFinite(readyCount) ? `${readyCount.toLocaleString()} ${readyCount === 1 ? 'song' : 'songs'}` : '';
+  const songCount = Number.isFinite(readyCount) ? countOf(readyCount, 'song') : '';
   const tone = isSyncing ? 'busy' : isAuthenticated ? 'ok' : 'off';
 
   return (
     <header className="topbar" aria-label="Library search and status">
       <form className="topbar__search" onSubmit={event => { event.preventDefault(); onSearchSubmit?.(searchQuery); }}>
-        <Search size={18} aria-hidden="true" />
+        <Search size={16} aria-hidden="true" />
         <input
           ref={inputRef}
           type="search"
@@ -97,7 +98,7 @@ function calibratedMatchPct(song, tasteVectors, gemmaVectors, packRevision) {
   return cosines.length ? calibrateMatchCosine(Math.max(...cosines), entry?.embeddingModel) : null;
 }
 
-function TrackList({ title, songs, getMatchPercent, onPlaySong, matchLabel }) {
+function TrackList({ title, songs, getMatchPercent, onPlaySong }) {
   const { rows, showBpm, showMatch } = getPrecisionTracklist(songs, getMatchPercent);
   const songMenu = useSongMenu();
   return (
@@ -105,7 +106,7 @@ function TrackList({ title, songs, getMatchPercent, onPlaySong, matchLabel }) {
       <header>
         <h2>{title}</h2>
         {showBpm && <span>BPM</span>}
-        {showMatch && <span>{matchLabel}</span>}
+        {showMatch && <span>Match</span>}
       </header>
       {rows.map(({ song, bpm, match }, index) => (
         <button key={`${song.songKey}-${index}`} type="button" className="track-row" {...songMenu.hold(song, () => onPlaySong?.(song, songs))} onClick={() => onPlaySong?.(song, songs)}>
@@ -138,7 +139,7 @@ function SpotlightCard({ song, label, isPlaying, onPlay, onOpen }) {
         <h1 title={title}>{title}</h1>
         <span>{song.artist}</span>
         <button type="button" className="spotlight__play" onClick={onPlay}>
-          {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
+          {isPlaying ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
           {isPlaying ? 'Pause' : 'Play'}
         </button>
       </div>
@@ -235,7 +236,7 @@ export function TasteDeckHud({
           <section className="taste-card" aria-label="What you listen to">
             <header>
               <h2>What you listen to</h2>
-              <button type="button" className="text-btn" onClick={onOpenTasteProfile}>Your taste <ArrowRight size={15} /></button>
+              <button type="button" className="text-btn" onClick={onOpenTasteProfile}>Your taste <ArrowRight size={16} /></button>
             </header>
             {interests.length > 0 ? (
               <>
@@ -286,7 +287,7 @@ export function TasteDeckHud({
                 <span className="mix-card__covers" aria-hidden="true">
                   {mix.tracks.slice(0, 3).map(song => <AsyncArtworkImage key={song.songKey} song={song} size={200} alt="" />)}
                 </span>
-                <Play size={18} fill="currentColor" className="mix-card__play" aria-hidden="true" />
+                <Play size={20} fill="currentColor" className="mix-card__play" aria-hidden="true" />
               </button>
             ))}
           </div>
@@ -295,8 +296,8 @@ export function TasteDeckHud({
 
       {(focusRanked.length > 0 || upNext.length > 0) && (
         <div className="track-lists">
-          {focusRanked.length > 0 && <TrackList title="Picked for you" songs={focusRanked} getMatchPercent={getMatchPercent} onPlaySong={onPlaySong} matchLabel="Match" />}
-          {upNext.length > 0 && <TrackList title="Up next" songs={upNext} getMatchPercent={getMatchPercent} onPlaySong={onPlaySong} matchLabel="Fit" />}
+          {focusRanked.length > 0 && <TrackList title="Picked for you" songs={focusRanked} getMatchPercent={getMatchPercent} onPlaySong={onPlaySong} />}
+          {upNext.length > 0 && <TrackList title="Up next" songs={upNext} getMatchPercent={getMatchPercent} onPlaySong={onPlaySong} />}
         </div>
       )}
     </>

@@ -25,7 +25,7 @@ export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) 
       </div>
       <main className="login-card">
         <h1>Your music, on every device you own.</h1>
-        <p className="login-sub">Sisic plays the library in your Google Drive. Nothing is stored anywhere else.</p>
+        <p className="login-sub">Sisic plays the music in your Google Drive. Your playlists and what you listened to are kept with your account.</p>
         <button type="button" className="btn-primary login-btn" onClick={onLogin} disabled={busy}>
           {busy ? 'Connecting…' : 'Sign in with Google'}
         </button>
@@ -35,8 +35,8 @@ export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) 
             <summary>First-time setup</summary>
             <p>
               {setupStatus.hasOptionHAuth
-                ? 'Your Google sign-in is kept encrypted on this site’s own server. Your music stays private in your Drive.'
-                : 'This site hosts the interface only. Your music stays private in your Google Drive.'}
+                ? 'Your Google sign-in is kept encrypted on this site’s own server, with your playlists and listening history. Your music stays in your Drive.'
+                : 'This site hosts the interface only. Your music stays in your Google Drive.'}
             </p>
             <ol className="setup-card__steps">
               <li>Create a Google Cloud OAuth web client and enable the Google Drive API.</li>
@@ -47,10 +47,10 @@ export function LoginScreen({ onLogin, error, busy = false, setupStatus = {} }) 
             </ol>
             <div className="setup-card__links">
               <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">
-                Google Cloud credentials <ExternalLink size={13} />
+                Google Cloud credentials <ExternalLink size={14} />
               </a>
               <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noreferrer">
-                Enable Drive API <ExternalLink size={13} />
+                Enable Drive API <ExternalLink size={14} />
               </a>
             </div>
             <p className="setup-card__missing">Missing from this build: {missing.join(', ')}</p>

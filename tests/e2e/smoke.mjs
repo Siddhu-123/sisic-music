@@ -52,6 +52,8 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   await page.addInitScript(installAudioTrackingInBrowser);
+  // The dev server also offers this Mac's real library copy; the made-up songs must stay the only ones.
+  await page.route('**/@sisic-dev-cache/snapshot', route => route.fulfill({ json: {} }));
   await page.route('**/qa-audio/*.mp3', route => {
     const response = buildAudioRangeResponse(silentWav, route.request().headers().range);
     return route.fulfill(response);
@@ -112,7 +114,7 @@ try {
     const dialog = page.getByRole('dialog', { name: 'Similar songs' });
     await dialog.locator('.recommendation-card').first().waitFor();
     assert.ok(await dialog.locator('.recommendation-card').count() > 0);
-    await page.getByRole('button', { name: 'Close recommendations' }).click();
+    await page.getByRole('button', { name: 'Close similar songs' }).click();
   });
 
   await check('recommendations loading and missing seed vector', async () => {
@@ -134,7 +136,7 @@ export function gemmaNeighbors() { return []; }\n`;
     await dialog.getByRole('status').getByText('Finding similar songs…').waitFor();
     await modalPage.waitForFunction(() => typeof window.resolveVectors === 'function');
     await modalPage.evaluate(() => window.resolveVectors({ rows: [] }));
-    await dialog.getByText('No recommendations found in your library yet.').waitFor();
+    await dialog.getByRole('heading', { name: 'Nothing similar yet' }).waitFor();
     await modalPage.waitForFunction(() => window.impressionCount === 1);
     await modalPage.evaluate(() => { window.resolveVectors = null; });
     await modalPage.getByRole('button', { name: 'Use full synthetic library' }).click({ force: true });
@@ -295,8 +297,8 @@ export function gemmaNeighbors() { return []; }\n`;
 
   await check('failed lazy module offers retry', async () => {
     await page.route('**/src/components/EqualizerModal.jsx*', route => route.abort());
-    await page.getByRole('button', { name: 'Open audio equalizer' }).click();
-    await page.getByRole('button', { name: 'Retry', exact: true }).waitFor({ timeout: 10000 });
+    await page.getByRole('button', { name: 'Equalizer' }).click();
+    await page.getByRole('button', { name: 'Try again', exact: true }).waitFor({ timeout: 10000 });
   });
 
   console.log(`${passed} passed, ${failed} failed`);

@@ -1,7 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { showMore } from '../utils/format.js';
 import {
   calculateColumnCount,
   computeVirtualSlice,
+  mountedIndexes,
 } from './virtualGridMath.js';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -53,7 +55,8 @@ export function VirtualSongGrid({
     containerTop: 0,
     tracks: null,
   }));
-  const [pinnedIndex, setPinnedIndex] = useState(-1);
+  const [focusedKey, setFocusedKey] = useState(null);
+  const mounted = useRef([]);
   const loadingMoreRef = useRef(false);
 
   // Attach ResizeObserver + scroll/resize listeners without synchronous layout reads on mount.
@@ -144,18 +147,15 @@ export function VirtualSongGrid({
     };
   }, [hasMore, onLoadMore]);
 
-  // Keep focused card mounted even during rapid scrolling
+  // The card with the keyboard stays mounted however far the list is scrolled, or the keyboard would lose its place.
   const handleFocusIn = useCallback(event => {
-    const card = event.target.closest('.song-card');
-    if (card && containerRef.current) {
-      const allCards = containerRef.current.querySelectorAll('.song-card');
-      const idx = Array.prototype.indexOf.call(allCards, card);
-      if (idx >= 0) setPinnedIndex(idx);
-    }
+    const card = [...(gridRef.current?.children || [])].findIndex(item => item.contains(event.target));
+    if (card >= 0) setFocusedKey(mounted.current[card] ?? null);
   }, []);
 
-  const handleFocusOut = useCallback(() => {
-    setPinnedIndex(-1);
+  // Going on inside the list, or to another window, is not leaving: a card let go now would take the next button with it.
+  const handleFocusOut = useCallback(event => {
+    if (!gridRef.current?.contains(event.relatedTarget) && document.hasFocus()) setFocusedKey(null);
   }, []);
 
   const { containerWidth, scrollTop, viewportHeight, containerTop, tracks } = layoutMetrics;
@@ -193,14 +193,29 @@ export function VirtualSongGrid({
       viewportHeight,
       containerTop,
       overscanRows,
-      pinnedIndex,
     });
-  }, [songs.length, columns, rowHeight, rowGap, scrollTop, viewportHeight, containerTop, overscanRows, pinnedIndex]);
+  }, [songs.length, columns, rowHeight, rowGap, scrollTop, viewportHeight, containerTop, overscanRows]);
 
   const { startIndex, endIndex, totalHeight, topOffset } = virtualSlice;
-  const visibleSongs = useMemo(() => {
-    return songs.slice(startIndex, endIndex);
-  }, [songs, startIndex, endIndex]);
+  const focusedIndex = useMemo(() => (focusedKey == null ? -1 : songs.findIndex((song, index) => keyExtractor(song, index) === focusedKey)), [songs, focusedKey, keyExtractor]);
+  const indexes = mountedIndexes({ startIndex, endIndex }, focusedIndex, songs.length);
+  const outside = indexes.filter(index => index < startIndex || index >= endIndex).join();
+
+  // Outside the slice a card lies at its own place in the list, where the grid would have put it.
+  useIsomorphicLayoutEffect(() => {
+    mounted.current = indexes.map(index => keyExtractor(songs[index], index));
+  });
+  useIsomorphicLayoutEffect(() => {
+    if (!outside || !gridRef.current) return undefined;
+    const width = (containerWidth - ((columns - 1) * rowGap)) / columns;
+    const all = [...gridRef.current.children], places = outside.split(',').map(Number), before = places.filter(index => index < startIndex).length;
+    const cards = [...all.slice(0, before), ...all.slice(all.length - (places.length - before))];
+    cards.forEach((card, i) => Object.assign(card.style, {
+      position: 'absolute', width: `${width}px`, left: `${(places[i] % columns) * (width + rowGap)}px`,
+      top: `${(Math.floor(places[i] / columns) * (rowHeight + rowGap)) - topOffset}px`,
+    }));
+    return () => cards.forEach(card => Object.assign(card.style, { position: '', width: '', left: '', top: '' }));
+  }, [outside, startIndex, containerWidth, columns, rowGap, rowHeight, topOffset]);
 
   return (
     <div
@@ -222,8 +237,8 @@ export function VirtualSongGrid({
           willChange: 'transform',
         }}
       >
-        {visibleSongs.map((song, i) => {
-          const index = startIndex + i;
+        {indexes.map(index => {
+          const song = songs[index];
           return (
             <React.Fragment key={keyExtractor(song, index)}>
               {renderSong(song, index)}
@@ -239,7 +254,7 @@ export function VirtualSongGrid({
             className="load-more-btn"
             onClick={onLoadMore}
           >
-            Show more {remainingCount > 0 ? `(${remainingCount} remaining)` : ''}
+            {remainingCount > 0 ? showMore(remainingCount) : 'Show more'}
           </button>
         </div>
       )}

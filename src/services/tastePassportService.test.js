@@ -13,6 +13,7 @@ import {
   signedTasteBarHeight,
   validateTastePassport,
 } from './tastePassportService.js';
+import { computeListenedSeconds } from './libraryStats.js';
 import { dot } from './tasteInterests.js';
 import { compactPlaybackBatch, expandPlaybackSummaries } from './playbackRetention.js';
 
@@ -74,7 +75,11 @@ test('resolveListeningTime prefers real positions, falls back to completed plays
     events: [{ eventType: 'playback-complete', sessionId: 's1', songKey: 'a', positionSeconds: 180 }],
     songs: [{ songKey: 'a', playCount: 10, duration: 200 }],
   });
-  assert.deepEqual(real, { minutes: 3, estimated: false });
+  assert.deepEqual(real, { minutes: 3, estimated: true }); // only where it ended is known
+  const measured = { eventType: 'playback-complete', sessionId: 's2', songKey: 'b', positionSeconds: 180, heardSeconds: 180 };
+  const spotify = { eventType: 'playback-complete', songKey: 'c', positionSeconds: 180, sourceType: 'spotify-export' };
+  assert.deepEqual(resolveListeningTime({ events: [measured], externalEvents: [spotify] }), { minutes: 6, estimated: false });
+  assert.deepEqual(resolveListeningTime({ events: [measured, { ...measured, sessionId: 's3', heardSeconds: undefined }] }), { minutes: 6, estimated: true });
 
   // Events with 0s errors fall back to completed-play durations from songs
   const fromSongs = resolveListeningTime({
@@ -366,8 +371,17 @@ test('artist listens count separate plays within one session', () => {
 
 test('listening time groups stopped and resumed snapshots but counts a replay', () => {
   const events = ['playback-start', 'playback-stop', 'playback-resume', 'playback-complete', 'playback-start', 'playback-complete'].map((eventType, i) => ({ id: String(i), sessionId: 's', songKey: 'a', eventType, positionSeconds: [0, 60, 60, 180, 0, 180][i] }));
-  assert.deepEqual(resolveListeningTime({ events }), { minutes: 6, estimated: false });
-  assert.deepEqual(resolveListeningTime({ events: events.slice(0, 4) }), { minutes: 3, estimated: false });
+  assert.deepEqual(resolveListeningTime({ events }), { minutes: 6, estimated: true });
+  assert.deepEqual(resolveListeningTime({ events: events.slice(0, 4) }), { minutes: 3, estimated: true });
+});
+
+test('a song the DJ leaves early counts the time it was heard, once', () => {
+  const play = (eventType, minute, heardSeconds, positionSeconds = heardSeconds) => ({ eventType, sessionId: 's', songKey: 'a', createdAt: `2026-12-01T10:0${minute}:00Z`, durationSeconds: 300, heardSeconds, positionSeconds });
+  const early = [play('playback-start', 0, 0), play('playback-pause', 1, 60), play('dj-transition', 2, 120)];
+  assert.deepEqual(resolveListeningTime({ events: early }), { minutes: 2, estimated: false });
+  assert.deepEqual(resolveListeningTime({ events: [...early, play('playback-stop', 3, 120)] }), { minutes: 2, estimated: false });
+  assert.deepEqual(resolveListeningTime({ events: [play('playback-start', 0, 0), play('playback-seek', 1, 60, 280), play('dj-transition', 2, 120, 290)] }), { minutes: 2, estimated: false }, 'jumping near the end adds nothing');
+  assert.equal(computeListenedSeconds(early).totalSeconds, 120, 'the export says the same');
 });
 
 test('rankCoreArtists, resolveListeningTime, and buildTastePassport do not double count raw and summary overlaps', () => {
@@ -380,8 +394,8 @@ test('rankCoreArtists, resolveListeningTime, and buildTastePassport do not doubl
   const overlap = [...rawEvents, ...expandPlaybackSummaries(summaries)];
   assert.deepEqual(rankCoreArtists(songs, overlap), [{ artist: 'Artist', plays: 1 }]);
   assert.deepEqual(rankCoreArtists(songs, rawEvents, { playbackSummaries: summaries }), [{ artist: 'Artist', plays: 1 }]);
-  assert.deepEqual(resolveListeningTime({ events: overlap, songs }), { minutes: 3, estimated: false });
-  assert.deepEqual(resolveListeningTime({ events: rawEvents, playbackSummaries: summaries, songs }), { minutes: 3, estimated: false });
+  assert.deepEqual(resolveListeningTime({ events: overlap, songs }), { minutes: 3, estimated: true });
+  assert.deepEqual(resolveListeningTime({ events: rawEvents, playbackSummaries: summaries, songs }), { minutes: 3, estimated: true });
   const passport = buildTastePassport({ songs, playbackEvents: rawEvents, playbackSummaries: summaries, now: Date.parse('2026-01-02T00:00:00Z') });
   assert.equal(passport.stats.positiveSignals, 1);
 
@@ -392,4 +406,30 @@ test('rankCoreArtists, resolveListeningTime, and buildTastePassport do not doubl
     resolveListeningTime({ events: [...unpositionedRaw, ...expandPlaybackSummaries(unpositionedSummaries)], songs }),
     { minutes: 3, estimated: true },
   );
+});
+
+test('a skip near the end counts the seconds that sounded, not the position', () => {
+  const skipped = { eventType: 'playback-complete', sessionId: 'one', songKey: 'a', positionSeconds: 600 };
+  assert.equal(estimateListeningMinutes([{ ...skipped, heardSeconds: 60 }], []), 1);
+  assert.equal(estimateListeningMinutes([skipped], []), 10); // from before it was measured
+});
+
+test('the same song on two devices at once counts both, and a play that is paused counts once, in both places that show it', () => {
+  const at = minute => new Date(Date.UTC(2026, 0, 1, 10, minute)).toISOString();
+  const play = (sessionId, eventType, minute, heardSeconds) => ({ songKey: 'a', artist: 'A', sessionId, eventType, createdAt: at(minute), positionSeconds: heardSeconds, heardSeconds, durationSeconds: 300 });
+  const both = events => [computeListenedSeconds(events).totalSeconds, resolveListeningTime({ events }).minutes * 60];
+  const phone = [play('phone', 'playback-start', 0, 0), play('phone', 'playback-pause', 1, 60), play('phone', 'playback-resume', 3, 60), play('phone', 'user-skip', 4, 120)];
+  const laptop = [play('laptop', 'playback-start', 2, 0), play('laptop', 'playback-pause', 3, 30), play('laptop', 'playback-stop', 5, 60)];
+  assert.deepEqual(both([...phone, ...laptop]), [180, 180]);
+  assert.deepEqual(both([...laptop, ...phone].reverse()), [180, 180]);
+  // The other device's play in the middle of a pause that is long enough for a new session.
+  const later = [play('phone', 'playback-start', 0, 0), play('phone', 'playback-pause', 1, 60), play('laptop', 'playback-start', 2, 0), play('laptop', 'user-skip', 3, 60),
+    play('phone 2', 'playback-resume', 50, 60), play('phone 2', 'playback-pause', 51, 120), play('phone 3', 'playback-resume', 99, 120), play('phone 3', 'user-skip', 100, 180)];
+  assert.deepEqual(both(later), [240, 240]);
+  // One that was stopped is over: the next session starts another.
+  const stopped = [play('phone', 'playback-start', 0, 0), play('phone', 'playback-stop', 1, 60), play('phone 2', 'playback-resume', 50, 60), play('phone 2', 'playback-stop', 52, 120)];
+  assert.deepEqual(both(stopped), [180, 180]);
+  // Named plays of one song in one session.
+  const named = [['x', 120], ['y', 60]].flatMap(([playInstanceId, heard]) => [play('one', 'playback-start', 0, 0), play('one', 'user-skip', 5, heard)].map(event => ({ ...event, playInstanceId })));
+  assert.deepEqual(both(named), [180, 180]);
 });

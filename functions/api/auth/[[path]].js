@@ -1,3 +1,4 @@
+import { accountKey } from '../_session.js';
 import {
   SESSION_TTL_MS,
   SESSION_TTL_SECONDS,
@@ -129,14 +130,13 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
     const row = await store.get(sid);
     if (!row || Number(row.expires_at) <= currentNow) {
       if (row) await store.delete(sid);
-      return jsonResponse({ authenticatedSession: false }, 200, {
-        'Set-Cookie': buildSetCookie(sessCookie, '', { maxAgeSeconds: 0, path: '/', secure }),
-      });
+      return jsonResponse({ authenticatedSession: false }, 200);
     }
     return jsonResponse({
       authenticatedSession: true,
       expiresAt: row.expires_at,
       scope: row.scope,
+      account: await accountKey(row.user_sub),
     }, 200);
   }
 
@@ -330,7 +330,9 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
     }, 200, headers);
   }
 
-  // 5. POST /api/auth/refresh — Mint short-lived access_token from D1 sealed refresh_token
+  // 5. POST /api/auth/refresh — Mint short-lived access_token from D1 sealed refresh_token.
+  // Only signing in touches the session cookie. This answer can arrive after somebody else signed in, and
+  // would then take their cookie away. The one of an ended session stays behind, and opens nothing.
   if (request.method === 'POST' && action === 'refresh') {
     const sid = cookies.get(sessCookie);
     if (!sid) {
@@ -339,9 +341,7 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
     const row = await store.get(sid);
     if (!row || Number(row.expires_at) <= currentNow) {
       if (row) await store.delete(sid);
-      return jsonResponse({ error: 'session_expired', message: 'Auth session expired.' }, 401, {
-        'Set-Cookie': buildSetCookie(sessCookie, '', { maxAgeSeconds: 0, path: '/', secure }),
-      });
+      return jsonResponse({ error: 'session_expired', message: 'Auth session expired.' }, 401);
     }
 
     let refreshToken;
@@ -354,9 +354,7 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
       });
     } catch {
       await store.delete(sid);
-      return jsonResponse({ error: 'vault_decrypt_failed', message: 'Session could not be decrypted.' }, 401, {
-        'Set-Cookie': buildSetCookie(sessCookie, '', { maxAgeSeconds: 0, path: '/', secure }),
-      });
+      return jsonResponse({ error: 'vault_decrypt_failed', message: 'Session could not be decrypted.' }, 401);
     }
 
     let tokenResp = await fetchImpl(GOOGLE_TOKEN_URL, {
@@ -413,9 +411,7 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
         return jsonResponse({
           error: tokenData.error || 'invalid_grant',
           message: tokenData.error_description || 'Google refresh grant revoked or expired.',
-        }, 401, {
-          'Set-Cookie': buildSetCookie(sessCookie, '', { maxAgeSeconds: 0, path: '/', secure }),
-        });
+        }, 401);
       }
       return jsonResponse({
         error: tokenData.error || 'upstream_refresh_failed',
@@ -429,34 +425,33 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
       ? await sealRefreshToken(env.AUTH_ENC_KEY, { sid, epoch: nextEpoch, refreshToken: nextRefresh })
       : { ciphertext: activeRow.enc_refresh_token, nonce: activeRow.nonce };
 
-    await store.put({
+    const kept = await store.update({
       sid,
-      user_sub: activeRow.user_sub ?? null,
       enc_refresh_token: sealed.ciphertext,
       nonce: sealed.nonce,
       scope: String(tokenData.scope || activeRow.scope || ''),
       token_epoch: nextEpoch,
-      expires_at: currentNow + SESSION_TTL_MS,
-      created_at: activeRow.created_at,
+      expires_at: activeRow.expires_at,
       last_used_at: currentNow,
     });
+    // Signed out while Google was answering: no token.
+    if (!kept && !await store.get(sid)) {
+      return jsonResponse({ error: 'session_missing', message: 'Signed out.' }, 401);
+    }
 
-    const sessSetCookie = buildSetCookie(sessCookie, sid, {
-      maxAgeSeconds: SESSION_TTL_SECONDS,
-      path: '/',
-      secure,
-      sameSite: 'Lax',
-    });
     return jsonResponse({
       access_token: tokenData.access_token,
       expires_in: tokenData.expires_in,
       token_type: tokenData.token_type || 'Bearer',
       scope: tokenData.scope || activeRow.scope,
       session_active: true,
-    }, 200, { 'Set-Cookie': sessSetCookie });
+      account: await accountKey(activeRow.user_sub),
+    }, 200);
   }
 
-  // 6. POST /api/auth/logout (or /revoke) — Delete D1 vault row, clear cookie, revoke upstream grant
+  // 6. POST /api/auth/logout (or /revoke) — Delete D1 vault row, revoke upstream grant.
+  // The cookie names a row that is gone, so it opens nothing. It is not cleared here: this answer waits for Google and
+  // may arrive after someone has signed in again, whose cookie has the same name.
   if (request.method === 'POST' && (action === 'logout' || action === 'revoke')) {
     const sid = cookies.get(sessCookie);
     let tokenToRevoke = '';
@@ -493,9 +488,7 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
       }
     }
     await store.pruneExpired?.(currentNow);
-    return jsonResponse({ signedOut: true, revoked }, 200, {
-      'Set-Cookie': buildSetCookie(sessCookie, '', { maxAgeSeconds: 0, path: '/', secure }),
-    });
+    return jsonResponse({ signedOut: true, revoked }, 200);
   }
 
   return jsonResponse({ error: 'not_found', message: 'Unknown auth endpoint.' }, 404);

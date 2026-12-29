@@ -9,11 +9,6 @@ export function clampAudioRate(rate, minimum = -8, maximum = 8) {
   return Math.max(minimum, Math.min(maximum, Number(rate) || 0));
 }
 
-export function playbackRateFromAngularVelocity(angularVelocity, nominalAngularVelocity, pitchModifier = 1) {
-  if (!Number.isFinite(angularVelocity) || !Number.isFinite(nominalAngularVelocity) || nominalAngularVelocity === 0) return 0;
-  return clampAudioRate((angularVelocity / nominalAngularVelocity) * pitchModifier);
-}
-
 export function exponentialInertiaVelocity(initialVelocity, targetVelocity, elapsedMs, timeConstantMs = 190) {
   const elapsed = Math.max(0, Number(elapsedMs) || 0);
   const timeConstant = Math.max(1, Number(timeConstantMs) || 190);
@@ -60,12 +55,10 @@ export class VinylAudioEngine {
     this.listeners = new Map();
     this.brakeFrame = null;
     this.timeUpdateTimer = null;
-    this.scratchTimer = null;
-    this.scratchLastAt = 0;
-    this.scratchPosition = 0;
     this.nativePauseSuppressed = false;
     this.platter = null; // the sound near the needle (src/vinyl/PlatterVoice.js), while the player is open
-    this.scratchHand = null;
+    this.scratchHand = null; // { seconds }: where a hand has the record while its sound is still being decoded
+    this.scratchToldAt = 0;
 
     this.handleLoadedMetadata = this.handleLoadedMetadata.bind(this);
     this.handleDurationChange = this.handleDurationChange.bind(this);
@@ -121,7 +114,7 @@ export class VinylAudioEngine {
   }
 
   get currentTime() {
-    return this.isScratching && this.currentRate < 0 ? this.position : this._nativeTime();
+    return this.scratchHand ? this.scratchHand.seconds : this._nativeTime();
   }
 
   set currentTime(value) {
@@ -222,9 +215,7 @@ export class VinylAudioEngine {
   }
 
   handleNativeTimeUpdate() {
-    if (!(this.isScratching && this.currentRate < 0)) {
-      this.position = this._nativeTime();
-    }
+    this.position = this.currentTime;
     if (nowMs() - (this.needleToldAt || 0) > 5000) this._tellNeedle();
     this._emit('timeupdate');
   }
@@ -240,8 +231,8 @@ export class VinylAudioEngine {
     this.isStopping = false;
     this.isScratching = false;
     this.wasPlayingBeforeScratch = false;
+    this.scratchHand = null;
     this.currentRate = 0;
-    this._stopScratchTicker();
     this._stopTicker();
     this._emit('timeupdate');
     this._emit('ended');
@@ -255,9 +246,9 @@ export class VinylAudioEngine {
     this.isPlaying = false;
     this.isScratching = false;
     this.wasPlayingBeforeScratch = false;
+    this.scratchHand = null;
     this.currentRate = 0;
     this.platter?.dispose();
-    this._stopScratchTicker();
     this._stopTicker();
     const nativeError = this.element?.error;
     this._emit('error', {
@@ -280,7 +271,6 @@ export class VinylAudioEngine {
     this.graph.setSweep('off');
     this.graph.setEcho(0);
     this.graph.setBassCut(0);
-    this._stopScratchTicker();
     this._stopTicker();
     this._cancelBrake();
     this._cancelRateRamp();
@@ -288,6 +278,7 @@ export class VinylAudioEngine {
     this.isStopping = false;
     this.isScratching = false;
     this.wasPlayingBeforeScratch = false;
+    this.scratchHand = null;
     this.currentRate = 0;
 
     if (this.element) {
@@ -441,20 +432,36 @@ export class VinylAudioEngine {
     this.currentRate = nextRate;
     if (this.isScratching || !this.isPlaying) return;
     if (Math.abs(nextRate) < 0.002) {
-      this.nativePauseSuppressed = true;
-      this.element?.pause();
-      this.nativePauseSuppressed = false;
+      this._pauseElement();
       return;
     }
     this._nativePlaybackRate(nextRate);
   }
 
-  get targetMotorRate() {
-    return (this.rpm / 45) * this.pitchModifier;
+  /** Stops the element without anyone taking it for the song being paused. */
+  _pauseElement() {
+    this.nativePauseSuppressed = true;
+    this.element?.pause();
+    this.nativePauseSuppressed = false;
   }
 
-  get nominalAngularVelocity() {
-    return (this.rpm * 2 * Math.PI) / 60;
+  /** The element has the song to itself again: it plays, stands and runs as the song should, whatever a hand did to it meanwhile. */
+  soundReturned() {
+    if (!this.element || this.isScratching || this.needleLifted) return;
+    if (!this.playRequested) { if (!this.element.paused) this._pauseElement(); return; }
+    if (!this.isPlaying) return;
+    this.currentRate = this.targetMotorRate;
+    this._nativePlaybackRate(this.currentRate);
+    if (!this.element.paused) return;
+    const request = this.playRequest, source = this.sourceRequest;
+    this.element.play()?.catch(error => {
+      // Refused, as a phone may do in the background: then the song is paused and says so.
+      if (error?.name !== 'AbortError' && request === this.playRequest && source === this.sourceRequest) this.pause();
+    });
+  }
+
+  get targetMotorRate() {
+    return (this.rpm / 45) * this.pitchModifier;
   }
 
   setRpm(rpm) {
@@ -475,102 +482,63 @@ export class VinylAudioEngine {
   }
 
   beginScratch({ resume = this.isPlaying } = {}) {
-    if (this.isStopping) this._cancelBrake();
+    if (this.isStopping) this._finishPause();
     this._cancelRateRamp();
     this.position = this._nativeTime();
-    this.scratchPosition = this.position;
-    this.scratchHand = null;
+    this.isScratching = true;
+    this.wasPlayingBeforeScratch = Boolean(resume && this.isPlaying);
     if (this.platter?.holds || this.platter?.readyAt(this.position)) {
       // The sound here is in memory: the hand is heard in both directions, playing or not.
-      this.isScratching = true;
-      this.wasPlayingBeforeScratch = Boolean(resume && this.isPlaying);
       if (!this.platter.holds) this.platter.take(this.position, this.isPlaying ? this.targetMotorRate : 0, { grabbed: true });
       this.platter.hold(this.position);
       return;
     }
-    this.isScratching = true;
-    this.wasPlayingBeforeScratch = Boolean(resume && this.isPlaying);
+    // Until it is, the hand chooses the place in silence: an <audio> element cannot play backwards.
+    this.scratchHand = { seconds: this.position };
     this.currentRate = 0;
-    if (this.wasPlayingBeforeScratch) {
-      // Stop exactly at the hand position. setScratchAngularVelocity starts
-      // the native decoder again as soon as the hand moves.
-      this.nativePauseSuppressed = true;
-      this.element?.pause();
-      this.nativePauseSuppressed = false;
-      this._startScratchTicker();
-    }
+    this._pauseElement();
   }
 
   /** The sound near the needle has just been decoded: a hand already on the record is heard from here on. */
   recordArrived() {
-    const place = this.scratchHand?.seconds ?? this.position;
-    if (!this.isScratching || this.platter.holds || !this.platter.readyAt(place)) return;
-    this._stopScratchTicker();
+    if (!this.scratchHand || !this.platter?.readyAt(this.scratchHand.seconds)) return;
+    const { seconds } = this.scratchHand;
     this.scratchHand = null;
-    this.currentRate = 0;
-    this.platter.take(place, 0, { grabbed: true });
-    this.platter.hold(place);
-  }
-
-  setScratchAngularVelocity(angularVelocity) {
-    if (!this.isScratching) return;
-    // The hand controls the platter directly. The pitch modifier is already
-    // reflected in the motor's physical target, so applying it here too
-    // would make scratch audio run at pitch squared during release inertia.
-    this.currentRate = playbackRateFromAngularVelocity(angularVelocity, this.nominalAngularVelocity);
-    if (!this.wasPlayingBeforeScratch) return;
-    const magnitude = Math.abs(this.currentRate);
-    if (magnitude < 0.002) {
-      this.nativePauseSuppressed = true;
-      this.element?.pause();
-      this.nativePauseSuppressed = false;
-    } else {
-      // Native media has no portable reverse-playback support. Forward
-      // motion is audible at the hand speed; reverse motion is represented
-      // by a low forward decoder rate plus a controlled backwards seek.
-      this._nativePlaybackRate(this.currentRate < 0 ? NATIVE_MIN_PLAYBACK_RATE : magnitude);
-      if (this.element?.paused) this.element.play().catch(() => {});
-    }
-    this._startScratchTicker();
+    this.platter.take(seconds, 0, { grabbed: true });
+    this.platter.hold(seconds);
   }
 
   /** Holds the record so that `seconds` is under the needle, turning at `rate`. Call it on every frame of a hand movement. */
   scratchTo(seconds, { rate = 0, rides = false } = {}) {
     if (!this.isScratching) return;
     if (this.platter?.holds) { this.platter.hold(seconds, rate, rides); return; }
-    this.scratchHand = { seconds };
-    this.setScratchAngularVelocity(rate * this.nominalAngularVelocity);
+    this.position = Math.max(0, Math.min(this.duration || 0, seconds));
+    this.scratchHand = { seconds: this.position };
+    if (nowMs() - this.scratchToldAt > 120) { this.scratchToldAt = nowMs(); this._emit('timeupdate'); }
+    this.platter?.reach(this.position);
+    this.recordArrived();
   }
 
   endScratch() {
+    if (!this.isScratching) return;
+    const resume = this.wasPlayingBeforeScratch && this.isPlaying, { scratchHand } = this;
+    this.isScratching = false;
+    this.wasPlayingBeforeScratch = false;
+    this.scratchHand = null;
     if (this.platter?.holds) {
-      const resume = this.wasPlayingBeforeScratch;
-      this.isScratching = false;
-      this.wasPlayingBeforeScratch = false;
       this.platter.hold(null);
       this.platter.motor(resume ? this.targetMotorRate : 0);
       return;
     }
-    const resume = this.wasPlayingBeforeScratch, { scratchHand } = this;
-    this.scratchHand = null;
+    if (scratchHand && resume && this.duration && scratchHand.seconds >= this.duration - 0.01) { this.handleNativeEnded(); return; }
     if (scratchHand) this.seek(scratchHand.seconds);
-    this.isScratching = false;
-    this.wasPlayingBeforeScratch = false;
-    this._stopScratchTicker();
-    if (resume && this.isPlaying) {
-      this.currentRate = this.targetMotorRate;
-      this._nativePlaybackRate(this.currentRate);
-      if (this.element?.paused) this.element.play().catch(() => {});
-    } else {
-      this.currentRate = 0;
-    }
+    this.soundReturned();
   }
 
   seek(seconds) {
     if (!this.element || !this.src) return;
     this._syncDuration();
     this.position = Math.max(0, Math.min(this.duration || Number.MAX_SAFE_INTEGER, Number(seconds) || 0));
-    this.scratchPosition = this.position;
     this.jumped = true;
     this._tellNeedle();
     if (this.element.readyState < 1) { this.pendingSeek = this.position; return; }
@@ -696,16 +664,15 @@ export class VinylAudioEngine {
 
   _finishPause() {
     if (this.platter?.holds) this.platter.giveBack({ align: true });
-    if (!(this.isScratching && this.currentRate < 0)) this.position = this._nativeTime();
+    this.position = this.currentTime;
+    if (this.scratchHand) { this.element.currentTime = this.position; this.jumped = true; }
     this._cancelBrake();
     this._cancelRateRamp();
-    this._stopScratchTicker();
-    this.nativePauseSuppressed = true;
-    this.element?.pause();
-    this.nativePauseSuppressed = false;
+    this._pauseElement();
     this.isPlaying = false;
     this.isScratching = false;
     this.wasPlayingBeforeScratch = false;
+    this.scratchHand = null;
     this.currentRate = 0;
     this._stopTicker();
     this._emit('pause');
@@ -722,7 +689,7 @@ export class VinylAudioEngine {
   _startTicker() {
     if (this.timeUpdateTimer) return;
     this.timeUpdateTimer = setInterval(() => {
-      this.position = this._nativeTime();
+      this.position = this.currentTime;
       this._emit('timeupdate');
     }, 250);
   }
@@ -731,56 +698,6 @@ export class VinylAudioEngine {
     if (!this.timeUpdateTimer) return;
     clearInterval(this.timeUpdateTimer);
     this.timeUpdateTimer = null;
-  }
-
-  _startScratchTicker() {
-    if (this.scratchTimer) return;
-    this.scratchLastAt = nowMs();
-    this.scratchTimer = setInterval(() => {
-      if (!this.isScratching || !this.wasPlayingBeforeScratch || !this.element) return;
-      const now = nowMs();
-      const elapsedSeconds = Math.min(0.1, Math.max(0, now - this.scratchLastAt) / 1000);
-      this.scratchLastAt = now;
-      if (this.currentRate < -0.002) {
-        // HTMLAudioElement has no reliable reverse playback. Keep it at a
-        // safe audible rate while the hand-driven seek moves the playhead
-        // backwards; forward hand motion uses the native decoder directly.
-        const nextPosition = this.scratchPosition + (this.currentRate * elapsedSeconds);
-        const bounded = Math.max(0, Math.min(this.duration || Number.MAX_SAFE_INTEGER, nextPosition));
-        this.scratchPosition = bounded;
-        this.position = bounded;
-        try {
-          this.element.currentTime = bounded;
-        } catch {
-          // Ignore a seek that races metadata loading.
-        }
-      } else {
-        this.position = this._nativeTime();
-        this.scratchPosition = this.position;
-      }
-      this._emit('timeupdate');
-      if (this.currentRate < 0 && this.position <= 0) {
-        this.currentRate = 0;
-        this.element.pause();
-      } else if (this.currentRate > 0 && this.duration && this.position >= this.duration) {
-        this.isPlaying = false;
-        this.isScratching = false;
-        this.wasPlayingBeforeScratch = false;
-        this.currentRate = 0;
-        this.nativePauseSuppressed = true;
-        this.element.pause();
-        this.nativePauseSuppressed = false;
-        this._stopScratchTicker();
-        this._stopTicker();
-        this._emit('ended');
-      }
-    }, 50);
-  }
-
-  _stopScratchTicker() {
-    if (!this.scratchTimer) return;
-    clearInterval(this.scratchTimer);
-    this.scratchTimer = null;
   }
 
   _cancelBrake() {
@@ -851,13 +768,13 @@ export class VinylAudioEngine {
   setNeedleLifted(lifted) {
     const next = Boolean(lifted);
     if (next === this.needleLifted) return;
-    if (next) this.platter?.giveBack({ align: true });
     this.needleLifted = next;
+    if (next) this.platter?.giveBack({ align: true });
     this._applyOutputVolume();
     if (!this.isPlaying || !this.element) return;
     if (next) this.element.pause();
     else {
-      this.element.play().catch(() => {});
+      this.soundReturned();
       if (this.platter?.readyAt(this._nativeTime())) {
         this.platter.take(this._nativeTime(), this.targetMotorRate);
         this.platter.motor(this.targetMotorRate);
@@ -887,12 +804,14 @@ export class VinylAudioEngine {
 
   handleVisibilityChange(hidden) {
     if (hidden) {
+      // The element alone keeps playing on a locked phone. It takes the song over from whatever a hand was doing to it,
+      // and PlatterVoice.readyAt lets nothing take it back before the page is seen again.
       if (this.isStopping) this._finishPause();
-      if (this.isScratching) this.endScratch();
-      this.platter?.giveBack({ align: true }); // the element alone keeps playing on a locked phone
+      this.endScratch();
+      this.platter?.giveBack({ align: true });
       this._cancelRateRamp();
-      if (this.isPlaying) this._nativePlaybackRate(this.targetMotorRate);
       this.setNeedleLifted(false);
+      this.soundReturned();
     } else if (this.isPlaying && this.graph.isAttachedTo(this.element) && this.graph.audioContext && this.graph.audioContext.state !== 'running' && this.graph.audioContext.state !== 'closed') {
       this.graph.audioContext.resume().catch(() => {});
     }

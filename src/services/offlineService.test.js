@@ -1,3 +1,4 @@
+import process from 'node:process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -334,12 +335,14 @@ test('offlineStatusDetails formats saving progress, saved size, and failed retry
   assert.equal(saved.badgeText, 'Available offline');
   assert.match(saved.badgeTitle, /2 KB/);
   const failed = offlineStatusDetails({ status: 'failed', error: 'Quota full' });
-  assert.equal(failed.actionLabel, 'Retry offline');
+  assert.equal(failed.actionLabel, 'Try offline again');
   assert.equal(failed.failed, true);
   assert.equal(failed.badgeTitle, 'Quota full');
 });
 
-test('flushOfflineOutbox defers offline, batches playback/imports/playlists, and stops on 401', async () => {
+test('flushOfflineOutbox defers offline, batches playback/imports/playlists, and stops on 401', async t => {
+  process.env.VITE_USER_DATA_IN_DRIVE = '1';
+  t.after(() => { delete process.env.VITE_USER_DATA_IN_DRIVE; });
   const outbox = [
     { opId: '1', entityType: 'playback-event', entityKey: 'e1', payload: { id: 'e1' }, status: 'queued', createdAt: '2026-01-01T00:00:01Z' },
     { opId: '2', entityType: 'playback-event', entityKey: 'e2', payload: { id: 'e2' }, status: 'queued', createdAt: '2026-01-01T00:00:02Z' },
@@ -752,4 +755,27 @@ test('saveOffline records failed state and notifies subscribers when Cache Stora
     unsubscribe();
     globalThis.caches = prevCaches;
   }
+});
+
+test('a playlist change made without a connection waits, is tried again after a failure, and is sent as it is then', async t => {
+  process.env.VITE_USER_DATA_IN_DRIVE = '1';
+  t.after(() => { delete process.env.VITE_USER_DATA_IN_DRIVE; });
+  const kept = { opId: '1', entityType: 'playlist-index', entityKey: 'playlists', payload: {}, status: 'queued', attempts: 0, createdAt: '2026-01-01T00:00:01Z' };
+  const sent = [];
+  let playlists = [{ playlistKey: 'a' }], down = true;
+  const flush = isOnline => flushOfflineOutbox({
+    syncOutbox: [{ ...kept }], isOnline, isAuthenticated: true, driveAuthenticated: true, driveFolderId: 'folder',
+    isSyncRetryReady: () => true, syncRetryDelayMs: () => 30_000,
+    claimSyncOutbox: async () => ({ ...kept, claimId: 'c' }),
+    updateSyncOutbox: async (_, patch) => { Object.assign(kept, patch); },
+    driveService: { isAuthenticated: true, writePlaylistIndex: async (_, rows) => { if (down) throw new Error('no answer'); sent.push(rows); } },
+    getPlaylistSnapshotForDrive: async () => playlists,
+  });
+  await flush(false);
+  assert.deepEqual([kept.status, kept.attempts, sent.length], ['queued', 0, 0]);
+  await flush(true);
+  assert.deepEqual([kept.status, kept.attempts, sent.length], ['queued', 1, 0]);
+  playlists = [{ playlistKey: 'a' }, { playlistKey: 'b' }]; down = false;
+  await flush(true);
+  assert.deepEqual([kept.status, sent], ['done', [playlists]]);
 });

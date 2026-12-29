@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, Infinity as InfinityIcon, Music2, Play, Search, SlidersHorizontal, Waves, X } from 'lucide-react';
+import { countOf, quoted, showMore } from '../utils/format.js';
 import { AsyncArtworkImage } from './Components.jsx';
 import { CompactShelf, PhoneSheet } from './PhoneLayout.jsx';
 import { useCompactLayout } from '../hooks/useCompactLayout.js';
@@ -184,7 +185,7 @@ export function ExploreView({
         <h3>Genre</h3>
         <div>
           {shownGenres.map(facet => chip(facet.label, genre === facet.label, pick(setGenre, facet.label), facet.count))}
-          {!isCompact && genres.length > 9 && <button type="button" className="text-btn" onClick={() => setAllGenres(value => !value)}>{allGenres ? 'Fewer genres' : `${genres.length - shownGenres.length} more`}</button>}
+          {!isCompact && genres.length > 9 && <button type="button" className="text-btn" onClick={() => setAllGenres(value => !value)}>{allGenres ? 'Show fewer' : `Show all ${genres.length.toLocaleString()}`}</button>}
         </div>
       </div>
       <div className="filters__group">
@@ -203,7 +204,7 @@ export function ExploreView({
         <h1>Explore</h1>
         {isCompact && (
           <button type="button" className="panel-action-btn" aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
-            <SlidersHorizontal size={17} /> Filters{activeFilterCount ? ` (${activeFilterCount})` : ''}
+            <SlidersHorizontal size={16} /> Filters{activeFilterCount ? ` (${activeFilterCount})` : ''}
           </button>
         )}
       </header>
@@ -218,7 +219,7 @@ export function ExploreView({
           )}
           <PhoneSheet open={filtersOpen} title="Filters" onClose={() => setFiltersOpen(false)}>
             {filterSection}
-            <button type="button" className="btn-primary btn-wide" onClick={() => setFiltersOpen(false)}>{isFiltering ? `Show ${filteredSongs.length.toLocaleString()} ${filteredSongs.length === 1 ? 'song' : 'songs'}` : 'Done'}</button>
+            <button type="button" className="btn-primary btn-wide" onClick={() => setFiltersOpen(false)}>{isFiltering ? `Show ${countOf(filteredSongs.length, 'song')}` : 'Done'}</button>
           </PhoneSheet>
         </>
       ) : filterSection}
@@ -230,7 +231,7 @@ export function ExploreView({
       ) : activeMix ? (
         <section className="shelf">
           <header className="shelf__head">
-            <div><h2>{activeMix.title}</h2><p>{activeMix.songs.length} songs. {activeMix.subtitle}</p></div>
+            <div><h2>{activeMix.title}</h2><p>{countOf(activeMix.songs.length, 'song')}. {activeMix.subtitle}</p></div>
             <div className="button-row">
               <button type="button" className="btn-primary" onClick={() => onPlayMix?.(activeMix.songs, { sourceType: 'mix', sourceId: activeMix.id })}><Play size={16} fill="currentColor" />Play mix</button>
               <button type="button" className="panel-action-btn" onClick={() => setActiveMixId('')}>Close mix</button>
@@ -243,11 +244,11 @@ export function ExploreView({
       ) : isFiltering ? (
         resultPage.items.length ? (
           <section className="shelf">
-            <header className="shelf__head"><div><h2>{resultPage.total.toLocaleString()} {resultPage.total === 1 ? 'song' : 'songs'}</h2></div></header>
+            <header className="shelf__head"><div><h2>{countOf(resultPage.total, 'song')}</h2></div></header>
             <div className="songs-grid">{resultPage.items.map(song => renderSong(song, query.trim() ? null : filteredSongs, { isSearch: Boolean(query.trim()), searchText: query }))}</div>
             {resultPage.hasMore && (
               <button type="button" className="load-more-btn" onClick={() => setPageState({ key: resultFilterKey, limit: resultLimit + EXPLORE_PAGE_SIZE })}>
-                Show more ({(resultPage.total - resultPage.shown).toLocaleString()} left)
+                {showMore(resultPage.total - resultPage.shown)}
               </button>
             )}
             {query.trim() && <YouTubeResults query={query.trim()} library={librarySongs} renderSong={renderSong} onSavePlaylist={onSavePlaylist} />}
@@ -256,7 +257,7 @@ export function ExploreView({
           <>
             <div className={query.trim() ? 'empty-state is-short' : 'empty-state'}>
               <Music2 size={40} />
-              <h3>{query.trim() ? `No songs for “${query.trim()}”` : 'No songs match'}</h3>
+              <h3>{query.trim() ? `No songs for ${quoted(query.trim())}` : 'No songs match'}</h3>
               <p>{activeFilterCount ? 'Take off a genre or mood, or search for something else.' : 'Check the spelling, or look for it on YouTube.'}</p>
             </div>
             {query.trim() && <YouTubeResults query={query.trim()} library={librarySongs} renderSong={renderSong} onSavePlaylist={onSavePlaylist} />}
@@ -272,10 +273,10 @@ export function ExploreView({
             </section>
           )}
           {!taste ? (
-            <div className="empty-state" role="status"><span className="spinner" /><h3>Building your mixes</h3></div>
+            <div className="empty-state" role="status"><span className="spinner" /><h3>Building your mixes</h3><p>This takes a moment the first time.</p></div>
           ) : (
             <>
-              <CompactShelf
+              {taste.mixes.length > 0 && <CompactShelf
                 title="Made from your library"
                 subtitle={taste.hasTasteSignal ? '' : 'These learn as you play and like music.'}
                 minCard={210}
@@ -288,11 +289,11 @@ export function ExploreView({
                         {(covers.length >= 4 ? covers : covers.slice(0, 1)).map(song => <AsyncArtworkImage key={song.songKey} song={song} size={200} alt="" />)}
                       </span>
                       <strong title={mix.title}>{mix.title}</strong>
-                      <small>{mix.songs.length} songs. {mix.subtitle}</small>
+                      <small>{countOf(mix.songs.length, 'song')}. {mix.subtitle}</small>
                     </button>
                   );
                 }}
-              />
+              />}
               {taste.suggestions.length > 0 && (() => {
                 const suggestions = taste.suggestions.slice(0, 8);
                 return <CompactShelf title="Suggested for you" items={suggestions} renderItem={song => renderSong(song, suggestions, { sourceType: 'mix', sourceId: 'suggested-for-you' })} />;

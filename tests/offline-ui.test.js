@@ -322,10 +322,10 @@ test('SongCard and SongInfoPanel record and surface failure state when Cache Sto
     const alert = findElements(panel.getTree(), el => el.type === 'p' && el.props?.role === 'alert')[0];
     assert.ok(alert, 'SongInfoPanel must render an alert showing the Cache Storage error');
     assert.match(textOf(alert), /unavailable/i);
-    const retryBtn = findElements(panel.getTree(), el => el.type === 'button' && /Retry offline/.test(textOf(el)))[0];
-    assert.ok(retryBtn, 'SongInfoPanel must offer Retry offline after early failure');
+    const retryBtn = findElements(panel.getTree(), el => el.type === 'button' && /Try offline again/.test(textOf(el)))[0];
+    assert.ok(retryBtn, 'SongInfoPanel must offer Try offline again after early failure');
 
-    // Also verify SongCard shows failed status and Retry offline action.
+    // Also verify SongCard shows failed status and Try offline again action.
     const song2 = { ...song, songKey: 'nocache-card', driveFileId: 'nocache-card-id' };
     const card = mountComponent(SongCard.type, { song: song2, onPlay: () => {} });
     const article = findElements(card.getTree(), el => el.type === 'article')[0];
@@ -339,7 +339,7 @@ test('SongCard and SongInfoPanel record and surface failure state when Cache Sto
     assert.match(failedTileFace.props.statusText, /Offline failed/);
     assert.match(failedTileFace.props.statusTitle, /unavailable/i);
     const updatedMenu = findElements(card.getTree(), el => typeof el.type === 'function' && el.type.name === 'SongCardMenu')[0];
-    assert.equal(updatedMenu.props.offlineUi.actionLabel, 'Retry offline');
+    assert.equal(updatedMenu.props.offlineUi.actionLabel, 'Try offline again');
     assert.equal(updatedMenu.props.offlineUi.failed, true);
 
     card.unmount();

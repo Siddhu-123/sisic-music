@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { BackCover } from './BackCover.jsx';
+import { DialogHeader } from './Dialog.jsx';
 import { SongEditForm } from './SongEditForm.jsx';
-import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { closeOutside, useDialogFocus } from '../hooks/useDialogFocus.js';
 import { useOfflineSong } from '../hooks/useOfflineSong.js';
 import { closeUp, closeUpPlace, coverTurn } from '../services/coverTurn.js';
 import { mergeKnown } from '../services/songFacts.js';
@@ -110,12 +110,9 @@ export function SleeveBack({ song: shown, sleeveRef, label, onClose, library = [
 function EditSheet({ song, onSave, onClose }) {
   const dialogRef = useDialogFocus(true, onClose);
   return (
-    <div className="modal-backdrop modal-backdrop--side" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <section ref={dialogRef} className="song-info-panel" role="dialog" aria-modal="true" aria-label="Edit details" tabIndex={-1}>
-        <div className="panel-header">
-          <span className="panel-header__label">Edit details</span>
-          <button data-dialog-autofocus type="button" className="icon-btn" onClick={onClose} aria-label="Close without saving"><X size={20} /></button>
-        </div>
+    <div className="modal-backdrop modal-backdrop--side" role="presentation" onMouseDown={closeOutside(onClose)}>
+      <section ref={dialogRef} className="song-info-panel" role="dialog" aria-modal="true" aria-labelledby="edit-details-title" tabIndex={-1}>
+        <DialogHeader title="Edit details" titleId="edit-details-title" onClose={onClose} />
         <SongEditForm song={song} onSave={onSave} onDone={onClose} />
       </section>
     </div>

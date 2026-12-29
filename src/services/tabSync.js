@@ -1,3 +1,5 @@
+import { forAccount } from './accountStore.js';
+
 const CHANNEL_NAME = 'sisic:tab-sync';
 
 function createTabId() {
@@ -15,7 +17,7 @@ function getChannel() {
   if (sharedChannel) return sharedChannel;
   if (typeof BroadcastChannel === 'undefined') return null;
   try {
-    sharedChannel = new BroadcastChannel(CHANNEL_NAME);
+    sharedChannel = new BroadcastChannel(forAccount(CHANNEL_NAME));
     // Node (tests, SSR) keeps the process alive while a channel is open; browsers have no unref.
     sharedChannel.unref?.();
     return sharedChannel;

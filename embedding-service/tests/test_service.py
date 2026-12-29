@@ -45,6 +45,41 @@ def test_enqueue_idempotency_priority_and_spool_cleanup(service):
     assert not list((tmp / "spool").glob("*.f32"))
 
 
+def test_worker_goes_on_after_database_errors(service, monkeypatch):
+    import sqlite3
+    from sisic_embed import jobqueue
+    c, _ = service
+    headers = {"Authorization": "Bearer test-only-token"}
+    failures = {"claim_next": 1, "finish": 1}
+
+    def failing(name, real):
+        def call(*args, **kwargs):
+            if failures[name]:
+                failures[name] -= 1
+                raise sqlite3.OperationalError("database is locked")
+            return real(*args, **kwargs)
+        return call
+
+    for name in failures:
+        monkeypatch.setattr(jobqueue, name, failing(name, getattr(jobqueue, name)))
+    assert post_clip(c).status_code == 200
+    deadline = time.time() + 8
+    while time.time() < deadline and c.get("/jobs", headers=headers).json()["states"].get("done", 0) < 1:
+        time.sleep(.03)
+    assert c.get("/jobs", headers=headers).json()["states"] == {"done": 1}
+    assert failures == {"claim_next": 0, "finish": 0}
+    assert c.get("/health").json()["ok"] is True
+
+
+def test_health_says_when_nothing_works_on_the_queue(service, monkeypatch):
+    c, _ = service
+    import threading
+    real = threading.Thread.is_alive
+    monkeypatch.setattr(threading.Thread, "is_alive", lambda self: self.name != "sisic-embed-worker" and real(self))
+    answer = c.get("/health")
+    assert (answer.status_code, answer.json()["ok"]) == (503, False)
+
+
 def test_vectors_since_cursor_and_neighbors_order(service):
     c, _ = service
     a = np.ones(80000, np.float32)
@@ -84,3 +119,18 @@ def test_clip_input_validation(service):
     payload["pcm"] = base64.b64encode(np.zeros(80000, dtype="<f4").tobytes()).decode()
     payload["priority"] = "bogus"
     assert c.post("/clips", headers=headers, json=payload).status_code == 422
+
+
+def test_repeating_a_waiting_clip_keeps_one_spool_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("SISIC_EMBED_TOKEN", "test-only-token")
+    monkeypatch.setenv("SISIC_EMBED_MAX_SPOOL_BYTES", str(80000 * 4 * 2))  # room for two clips
+    from sisic_embed import jobqueue
+    monkeypatch.setattr(jobqueue, "claim_next", lambda con: None)  # nothing is worked off
+    with TestClient(create_app(str(tmp_path / "clips.sqlite"), str(tmp_path / "spool"), StubEmbedder())) as c:
+        audio = np.ones(80000, np.float32)
+        answers = [post_clip(c, file_hash="a" * 64, audio=audio) for _ in range(6)]
+        assert [r.status_code for r in answers] == [200] * 6
+        assert len({r.json()["jobId"] for r in answers}) == 1
+        assert len(list((tmp_path / "spool").glob("*.f32"))) == 1
+        assert post_clip(c, file_hash="b" * 64, audio=audio).status_code == 200
+        assert len(list((tmp_path / "spool").glob("*.f32"))) == 2

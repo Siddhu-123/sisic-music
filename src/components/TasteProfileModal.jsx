@@ -1,6 +1,6 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, Download, Merge, Play, Upload, X } from 'lucide-react';
+import { ChevronRight, FileDown, FileUp, Merge, Play } from 'lucide-react';
 import {
   blendTastePassports,
   binTasteVector,
@@ -14,7 +14,9 @@ import {
 import { buildTastePassportAsync } from '../services/recsWorkerClient.js';
 import { getPlaybackContext } from '../services/contextualRecommendationService.js';
 import { chooseGalaxySpace } from '../services/galaxyService.js';
-import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { formatDate } from '../services/songFacts.js';
+import { countOf } from '../utils/format.js';
+import { Dialog } from './Dialog.jsx';
 import { describeMemory, recommenderNumbers } from '../services/memoryView.js';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 
@@ -67,8 +69,8 @@ export function TasteProfileModal({
   onPlayMix,
   listeningMemory = null,
   libraryStats = null,
+  playsSince = '',
 }) {
-  const dialogRef = useDialogFocus(isOpen, onClose);
   const fileInputRef = useRef(null);
   const historyInputRef = useRef(null);
   const [imported, setImported] = useState(null);
@@ -144,6 +146,8 @@ export function TasteProfileModal({
     fallbackMinutes: metrics.estimatedListeningMinutes,
   }), [playbackEvents, externalHistoryPack, songs, metrics.estimatedListeningMinutes]);
 
+  const oldestPlay = useMemo(() => (playbackEvents || []).reduce((oldest, { createdAt }) => (createdAt && (!oldest || createdAt < oldest) ? createdAt : oldest), ''), [playbackEvents]);
+
   if (!isOpen) return null;
 
   const today = new Date().toISOString().slice(0, 10);
@@ -164,7 +168,7 @@ export function TasteProfileModal({
       return;
     }
     setImported({ passport: result.passport, fileName: file.name });
-    setNotice({ tone: result.errors.length ? 'warn' : 'info', text: result.errors.length ? `Imported with ${result.errors.length} part(s) skipped: ${result.errors[0]}` : `Imported ${file.name}. Nothing leaves your device.` });
+    setNotice({ tone: result.errors.length ? 'warn' : 'info', text: result.errors.length ? `Imported, but ${countOf(result.errors.length, 'part')} skipped: ${result.errors[0]}` : `Imported ${file.name}. Nothing leaves your device.` });
   };
 
   const handleImportHistoryFile = async event => {
@@ -179,7 +183,7 @@ export function TasteProfileModal({
       const likesCount = result?.merged?.likedSongKeys?.length || 0;
       setNotice({
         tone: 'info',
-        text: `Imported ${file.name}: ${eventsCount.toLocaleString()} plays and ${likesCount.toLocaleString()} likes now count.`,
+        text: `Imported ${file.name}: ${countOf(eventsCount, 'play')} and ${countOf(likesCount, 'like')} added.${result?.imported?.unreadable?.length ? ` Could not be read: ${result.imported.unreadable.join(', ')}.` : ''}`,
       });
     } catch (error) {
       setNotice({ tone: 'error', text: error?.message || 'Could not import that listening history archive.' });
@@ -194,7 +198,7 @@ export function TasteProfileModal({
       return;
     }
     onPlayMix?.(mix.songs);
-    setNotice({ tone: 'info', text: `Playing ${label}: ${mix.songs.length} songs. ${mix.explanation}` });
+    setNotice({ tone: 'info', text: `Playing ${label}: ${countOf(mix.songs.length, 'song')}. ${mix.explanation}` });
   };
 
   const blendedPassport = () => (passport && imported ? blendTastePassports(passport, imported.passport) : null);
@@ -206,27 +210,16 @@ export function TasteProfileModal({
   const history = externalHistoryPack?.events?.length ? externalHistoryPack : null;
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div
-        ref={dialogRef}
-        className="modal-content taste-profile-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="taste-profile-title"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-header">
-          <h2 id="taste-profile-title" className="modal-title">Your taste</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close taste profile"><X size={20} /></button>
-        </div>
-
+    <Dialog className="taste-profile-modal" title="Your taste" onClose={onClose}>
         <div className="taste-body">
           <dl className="stat-row">
-            <div><dt>Time listening</dt><dd title={listeningTime.estimated ? 'Worked out from finished plays and song lengths' : undefined}>{listeningTime.estimated && Number.isFinite(listeningTime.minutes) ? 'About ' : ''}{listeningLabel(listeningTime.minutes)}</dd></div>
+            <div><dt>Time listening</dt><dd title={listeningTime.estimated ? 'Older plays did not record how long a song sounded, so part of this is worked out from positions and song lengths' : undefined}>{listeningTime.estimated && Number.isFinite(listeningTime.minutes) ? 'About ' : ''}{listeningLabel(listeningTime.minutes)}</dd></div>
             <div><dt>Songs</dt><dd>{librarySize.toLocaleString()}</dd></div>
             <div><dt>Artists played</dt><dd>{coreArtistCount.toLocaleString()}</dd></div>
           </dl>
+          {playsSince
+            ? <p className="taste-note">Your newest plays, from {formatDate(playsSince)} on{history ? ', and your imported history' : ''}. “Export my data” has the older ones too.</p>
+            : oldestPlay && <p className="taste-note">Your plays since {formatDate(oldestPlay)}{history ? ', and your imported history' : ''}.{playsSince === null && ' Your account could not be read just now, so some may be missing.'}</p>}
 
           {interests.length > 0 && (
             <section aria-labelledby="taste-sounds">
@@ -237,14 +230,14 @@ export function TasteProfileModal({
                   return (
                     <li key={interest.label} style={{ '--ink': `var(--ink-${(index % 8) + 1})` }}>
                       <span className="taste-sounds__name">{interest.label}</span>
-                      <span className="taste-sounds__pct" title={pct === null ? 'Share not known' : undefined}>{pct === null ? '–' : `${pct}%`}</span>
+                      <span className="taste-sounds__pct" title={pct === null ? 'Share not known' : undefined}>{pct === null ? '' : `${pct}%`}</span>
                       <span className="taste-sounds__bar" aria-hidden="true">{pct !== null && <span style={{ width: `${Math.max(2, pct)}%` }} />}</span>
                     </li>
                   );
                 })}
               </ul>
               {currentBucketEntry && (
-                <p className="taste-note">Picks right now also lean on {currentBucketEntry.sessions.toLocaleString()} earlier {currentBucket} session{currentBucketEntry.sessions === 1 ? '' : 's'}.</p>
+                <p className="taste-note">Picks right now also lean on {countOf(currentBucketEntry.sessions, `earlier ${currentBucket} session`)}.</p>
               )}
             </section>
           )}
@@ -261,7 +254,7 @@ export function TasteProfileModal({
                       <li key={item.artist}>
                         <a href={`#/artist/${encodeURIComponent(item.artist)}`}>
                           <AsyncArtworkImage song={song || { artist: item.artist, track: item.artist }} alt="" size={160} sizes="80px" />
-                          <span className="track-row__name"><strong>{item.artist}</strong><small>{item.plays.toLocaleString()} {item.plays === 1 ? 'play' : 'plays'}</small></span>
+                          <span className="track-row__name"><strong>{item.artist}</strong><small>{countOf(item.plays, 'play')}</small></span>
                         </a>
                       </li>
                     );
@@ -302,17 +295,17 @@ export function TasteProfileModal({
 
           <section aria-labelledby="taste-passport">
             <h3 id="taste-passport">Share your taste</h3>
-            <p className="taste-note">A taste passport is one small file with the shape of your taste and {passport?.anchors.liked.length || 0} songs that define it. It leaves out your play history. It is made and read on this device; nothing is uploaded.</p>
+            <p className="taste-note">A taste passport is one small file with the shape of your taste and {countOf(passport?.anchors.liked.length || 0, 'song')} that define it. It leaves out your play history. It is made and read on this device; nothing is uploaded.</p>
             <div className="button-row">
               <button type="button" className="btn-primary" disabled={!canExport} onClick={() => downloadJson(passport, `sisic-taste-passport-${today}.json`)}>
-                <Download size={16} /> Export passport
+                <FileDown size={16} /> Export passport
               </button>
-              <button type="button" className="panel-action-btn" onClick={() => fileInputRef.current?.click()}><Upload size={16} /> Open a passport</button>
+              <button type="button" className="panel-action-btn" onClick={() => fileInputRef.current?.click()}><FileUp size={16} /> Open a passport</button>
               <input ref={fileInputRef} type="file" accept="application/json,.json" className="import-input" onChange={handleImportFile} aria-label="Import a taste passport file" />
               {typeof onImportListeningHistory === 'function' && (
                 <>
                   <button type="button" className="panel-action-btn" disabled={importingHistory} onClick={() => historyInputRef.current?.click()}>
-                    <Upload size={16} /> {importingHistory ? 'Importing history…' : 'Import Spotify or YouTube Music history'}
+                    <FileUp size={16} /> {importingHistory ? 'Importing history…' : 'Import Spotify or YouTube Music history'}
                   </button>
                   <input ref={historyInputRef} type="file" accept=".zip,.json,application/zip,application/json" className="import-input" onChange={handleImportHistoryFile} aria-label="Import Spotify or YouTube Music history archive" />
                 </>
@@ -329,7 +322,7 @@ export function TasteProfileModal({
                     <small>
                       {imported.fileName}
                       {imported.passport.createdAt ? `, ${new Date(imported.passport.createdAt).toLocaleDateString()}` : ''}
-                      {`, ${imported.passport.anchors.liked.length} songs`}
+                      {`, ${countOf(imported.passport.anchors.liked.length, 'song')}`}
                     </small>
                   </div>
                   <button type="button" className="text-btn" onClick={() => { setImported(null); setNotice({ tone: 'info', text: '' }); }}>Remove</button>
@@ -339,7 +332,7 @@ export function TasteProfileModal({
                 <div className="button-row">
                   <button type="button" className="btn-primary" disabled={!theirMix.songs.length || !onPlayMix} onClick={() => playMix(theirMix, 'their mix')}><Play size={16} fill="currentColor" /> Play their mix</button>
                   <button type="button" className="panel-action-btn" disabled={!canExport || !onPlayMix} onClick={() => playMix(scoreLibraryWithPassport(blendedPassport(), pool, { limit: MIX_SIZE, gemmaVectors }), 'a blend of you both')}><Merge size={16} /> Play a blend of us</button>
-                  <button type="button" className="panel-action-btn" disabled={!canExport} onClick={() => downloadJson(blendedPassport(), `sisic-taste-blend-${today}.json`)}><Download size={16} /> Export blend</button>
+                  <button type="button" className="panel-action-btn" disabled={!canExport} onClick={() => downloadJson(blendedPassport(), `sisic-taste-blend-${today}.json`)}><FileDown size={16} /> Export blend</button>
                 </div>
               </div>
             )}
@@ -382,7 +375,7 @@ export function TasteProfileModal({
             </p>
             {history && (
               <p className="taste-note">
-                Imported history: {history.events.length.toLocaleString()} plays
+                Imported history: {countOf(history.events.length, 'play')}
                 {history.sources?.spotify?.matchedStreams ? `, ${history.sources.spotify.matchedStreams.toLocaleString()} from Spotify` : ''}
                 {history.sources?.youtubeMusic?.matchedStreams ? `, ${history.sources.youtubeMusic.matchedStreams.toLocaleString()} from YouTube Music` : ''}
                 {personalRankerState?.collabEnabled ? `, giving ${personalRankerState.collabGraph?.edgeCount?.toLocaleString?.() || 0} links between songs you play together` : ''}.
@@ -390,7 +383,6 @@ export function TasteProfileModal({
             )}
           </details>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

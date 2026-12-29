@@ -9,6 +9,7 @@ import {
   buildTextMix,
 } from './mixEngine.js';
 import { GEMMA2_MODEL, queryTextVector } from './gemmaVectors.js';
+import { quoted } from '../utils/format.js';
 import { computeAffinities, createSessionSteer, outcomeWeight } from './behaviourLearning.js';
 
 const withPlainTerms = rules => rules.map(([label, terms]) => [label, terms.map(normalizeText)]);
@@ -225,7 +226,7 @@ export async function buildExploreTextMix(text, ctx = {}, serviceOptions = {}) {
   const model = result?.model || GEMMA2_MODEL;
   const gemmaVectors = new Map([...(source || [])].filter(([, row]) => (row.embeddingModel || GEMMA2_MODEL) === model));
   const songs = textVector ? buildTextMix(textVector, { ...ctx, gemmaVectors, vectors: null }, { size: serviceOptions.size || 40 }) : [];
-  return { id: `text-${normalizeText(query)}`, title: `Inspired by “${query}”`, subtitle: 'Expanded from your search with EmbeddingGemma', songs };
+  return { id: `text-${normalizeText(query)}`, title: `Inspired by ${quoted(query)}`, subtitle: 'Expanded from your search with EmbeddingGemma', songs };
 }
 
 function songKey(song) {

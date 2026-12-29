@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ListPlus, Search } from 'lucide-react';
+import { quoted } from '../utils/format.js';
 import { CompactShelf } from './PhoneLayout.jsx';
-import { CHART_COUNTRIES, fetchDiscover, matchLibrary, readYouTubeLink } from '../services/discover.js';
+import { CHART_COUNTRIES, fetchDiscover, matchLibrary, readYouTubeLink, youTubeSummary } from '../services/discover.js';
 
 const COUNTRY_KEY = 'sisic-chart-country';
 const readCountry = () => {
@@ -47,6 +48,7 @@ export function DiscoverShelves({ topArtists, library, renderSong, isHidden }) {
   // One after the other: both ask Deezer, which limits how many questions come at once.
   const similar = useDiscover(artists && !releases.busy && 'similar', { artists: artists.split('|').slice(0, 6).join('|') }).data?.songs || NO_SONGS;
   const top = useDiscover('chart', { country });
+  const [asked, setAsked] = useState(false); // the choice of country stays while another list loads
   const youtube = useDiscover('status', {}).data?.youtube;
   const trending = useDiscover(youtube && 'trending', { country }).data?.songs || NO_SONGS;
 
@@ -54,18 +56,24 @@ export function DiscoverShelves({ topArtists, library, renderSong, isHidden }) {
     const own = songs => matchLibrary(songs, library).filter(song => !isHidden(song));
     return { fresh: own(fresh), similar: own(similar).filter(song => !song.driveFileId), chart: own(top.data?.songs || NO_SONGS), trending: own(trending) };
   }, [fresh, similar, top.data, trending, library, isHidden]);
-  const choose = code => { setCountry(code); try { localStorage.setItem(COUNTRY_KEY, code); } catch { /* private mode */ } };
+  const choose = code => { setAsked(true); setCountry(code); try { localStorage.setItem(COUNTRY_KEY, code); } catch { /* private mode */ } };
 
   return (
     <>
       {shown.fresh.length > 0 && <CompactShelf title="New from artists you play" items={shown.fresh} renderItem={renderFrom(shown.fresh, renderSong, 'new-releases')} />}
       {shown.similar.length > 0 && <CompactShelf title="Not in your library yet" items={shown.similar.slice(0, 40)} renderItem={renderFrom(shown.similar, renderSong, 'similar-artists')} />}
-      {shown.chart.length > 0 && (
+      {(top.data || top.error || asked) && (
         <div className="chart-shelf">
           <CompactShelf title="Top songs" items={shown.chart} renderItem={renderFrom(shown.chart, renderSong, `chart-${country}`)}>
             <div className="chart-shelf__countries" role="group" aria-label="Country">
               {CHART_COUNTRIES.map(([code, name]) => <button key={code} type="button" className={code === country ? 'explore-chip is-active' : 'explore-chip'} aria-pressed={code === country} onClick={() => choose(code)}>{name}</button>)}
             </div>
+            {!shown.chart.length && (
+              <div className="youtube-note" role="status">
+                {top.error ? 'This list could not be loaded.' : top.busy ? 'Loading…' : 'Nothing in this list right now.'}
+                {top.error && <button type="button" className="panel-action-btn" onClick={() => { setAsked(true); top.retry(); }}>Try again</button>}
+              </div>
+            )}
           </CompactShelf>
         </div>
       )}
@@ -84,20 +92,19 @@ export function YouTubeResults({ query, library, renderSong, onSavePlaylist }) {
   const { data, busy, error, retry } = useDiscover(link?.type || (searching && 'search'), link ? { id: link.id } : { q: query });
   const songs = useMemo(() => matchLibrary(data?.songs || NO_SONGS, library), [data, library]);
   if (!link && !searching) {
-    return youtube ? <button type="button" className="panel-action-btn youtube-search" onClick={() => setAsked(query)}><Search size={17} /> Search YouTube for “{query}”</button> : null;
+    return youtube ? <button type="button" className="panel-action-btn youtube-search" onClick={() => setAsked(query)}><Search size={16} /> Search YouTube for {quoted(query)}</button> : null;
   }
   const say = busy ? 'Looking on YouTube…'
     : error ? 'YouTube did not answer.'
       : data?.needsKey ? 'Playlist links need the YouTube key, which is not set up yet. A link to one song works.'
-        : !songs.length ? 'No songs found on YouTube.' : '';
+        : !songs.length ? youTubeSummary(data || {}, songs) : '';
   if (say) return <div className="youtube-note" role="status">{say}{error && <button type="button" className="panel-action-btn" onClick={retry}>Try again</button>}</div>;
-  const owned = songs.filter(song => song.driveFileId).length;
   const save = async () => { setSaving(true); try { await onSavePlaylist(data.title, songs); } finally { setSaving(false); } };
   return (
     <CompactShelf
       title={data.title || 'On YouTube'}
-      subtitle={songs.length > 1 ? `${songs.length} songs, ${owned} in your library` : songs[0].driveFileId ? 'Already in your library' : 'Tap it to play it'}
-      action={link?.type === 'playlist' ? <button type="button" className="btn-primary" disabled={saving} onClick={save}><ListPlus size={17} /> {saving ? 'Saving…' : 'Save as playlist'}</button> : undefined}
+      subtitle={youTubeSummary(data, songs, link?.type === 'playlist')}
+      action={link?.type === 'playlist' ? <button type="button" className="btn-primary" disabled={saving} onClick={save}><ListPlus size={16} /> {saving ? 'Saving…' : data.partOf ? `Save ${songs.length === 1 ? 'this song' : `these ${songs.length}`}` : 'Save as playlist'}</button> : undefined}
       items={songs}
       phoneLimit={songs.length}
       expandable={false}

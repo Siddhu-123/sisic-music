@@ -1,9 +1,10 @@
+import { SONG_ICONS } from './songIcons.js';
 import { displayTrackTitle } from '../services/titleClean.js';
 import { allSongActions, songLinkProps } from './songActions.js';
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDownToLine, Disc3, FolderOpen, ListMinus, LoaderCircle, UserRound } from 'lucide-react';
-import { YOUTUBE_SONG, statusDetails } from './componentUtils.jsx';
+import { LoaderCircle } from 'lucide-react';
+import { YOUTUBE_SONG, songStatus } from './componentUtils.jsx';
 import { TileFaceArtwork } from './AsyncArtworkImage.jsx';
 import { useDialogFocus } from '../hooks/useDialogFocus.js';
 import {
@@ -35,7 +36,7 @@ const ROW_SLOTS = ['next', 'play', 'queue', 'playlist', 'like', 'similar'];
 // across the top, five down the right side, and the rest along the bottom. Nothing overlaps.
 const TOUCH_MENU = '(hover: none), (max-width: 768px)';
 const TOUCH_CELL = 66;
-const CAPTIONS = { next: 'Next', queue: 'Queue', playlist: 'Playlist', similar: 'Similar', info: 'Info', artist: 'Artist', album: 'Album', 'playlist-remove': 'Remove', download: 'Get song', duplicate: 'Duplicate', offline: 'Offline' };
+const CAPTIONS = { next: 'Next', queue: 'Queue', playlist: 'Playlist', similar: 'Similar', info: 'Info', artist: 'Artist', album: 'Album', 'playlist-remove': 'Remove', download: 'To Drive', duplicate: 'Duplicate', offline: 'Offline' };
 const frameCell = (index, count, inRow) => (inRow ? { gridColumn: 6 - (count - 1 - index), gridRow: 1 } : index < 5 ? { gridColumn: 6, gridRow: index + 2 } : { gridColumn: 6 - (count - 1 - index), gridRow: 7 });
 
 function sameStringList(a, b) {
@@ -126,7 +127,6 @@ const ACTION_GLYPHS = {
   review: reviewIcon,
   delete: deleteIcon,
 };
-const ACTION_ICONS = { artist: UserRound, album: Disc3, 'playlist-remove': ListMinus, offline: ArrowDownToLine, restore: FolderOpen };
 
 let reducedMotionQuery = null;
 let reducedMotionMatches = false;
@@ -250,11 +250,11 @@ function SongCardMenu({
   const actionItems = allSongActions(song, {
     onPlay: playSong, onPlayNext, onAddToQueue, onAddToPlaylist, onToggleLike, onMoreLikeThis, onInfo, onGoToArtist, onGoToAlbum,
     onRemoveFromPlaylist, onPrepare, onToggleOffline, onMarkDuplicate, onRestoreDuplicate, onReview, onDelete: onDeleteReady,
-  }, { isLiked, isDownloading, offline: offlineUi, playlistName: activePlaylistName }).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot], Icon: ACTION_ICONS[item.slot] }));
+  }, { isLiked, isDownloading, offline: offlineUi, playlistName: activePlaylistName }).map(item => ({ ...item, glyph: ACTION_GLYPHS[item.slot], Icon: ACTION_GLYPHS[item.slot] ? null : SONG_ICONS[item.slot] }));
 
   // Lit buttons are what the song already is; pressing one takes it back.
   const lit = { like: isLiked && 'Liked', offline: offlineUi.status === 'saved' && 'Saved' };
-  const captionOf = ({ slot, label }) => lit[slot] || (slot === 'offline' && offlineUi.failed && 'Retry') || (slot === 'offline' && offlineUi.busy && label.replace('Saving ', '')) || CAPTIONS[slot] || label;
+  const captionOf = ({ slot, label }) => lit[slot] || (slot === 'offline' && offlineUi.failed && 'Try again') || (slot === 'offline' && offlineUi.busy && label.replace('Saving ', '')) || CAPTIONS[slot] || label;
 
   const renderAction = (item, index, group) => {
     const Icon = item.Icon;
@@ -362,10 +362,10 @@ export const SongCard = memo(function SongCard({
   // Mouse only: on a touch screen holding a tile opens its menu, which has the same action.
   const canDragToDrive = Boolean(onDragToDrive && song.videoUrl && !song.driveFileId && window.matchMedia('(pointer: fine)').matches);
   const offlineUi = offlineStatusDetails(offlineState);
-  const status = statusDetails(song);
+  const status = songStatus(song);
   const statusText = [
     offlineUi.badgeText,
-    status.label === 'Ready' ? '' : status.label,
+    status === 'Ready' ? '' : status,
     song.syncStatus && song.syncStatus !== 'done' ? `Sync ${song.syncStatus}` : '',
     song.embeddingStatus && song.embeddingStatus !== 'done' ? `Embedding ${song.embeddingStatus}` : '',
   ].filter(Boolean).join(' · ');

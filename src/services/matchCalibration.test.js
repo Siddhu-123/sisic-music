@@ -42,16 +42,16 @@ describe('matchCalibration percentiles and missing-value helpers', () => {
   });
 
   it('formats ordinal percentiles accurately including 11th/12th/13th and 100th', () => {
-    assert.equal(formatPercentile(0), '0th pct');
-    assert.equal(formatPercentile(1), '1st pct');
-    assert.equal(formatPercentile(2), '2nd pct');
-    assert.equal(formatPercentile(3), '3rd pct');
-    assert.equal(formatPercentile(11), '11th pct');
-    assert.equal(formatPercentile(12), '12th pct');
-    assert.equal(formatPercentile(13), '13th pct');
-    assert.equal(formatPercentile(21), '21st pct');
-    assert.equal(formatPercentile(98), '98th pct');
-    assert.equal(formatPercentile(100), '100th pct');
+    assert.equal(formatPercentile(0), '0%');
+    assert.equal(formatPercentile(1), '1%');
+    assert.equal(formatPercentile(2), '2%');
+    assert.equal(formatPercentile(3), '3%');
+    assert.equal(formatPercentile(11), '11%');
+    assert.equal(formatPercentile(12), '12%');
+    assert.equal(formatPercentile(13), '13%');
+    assert.equal(formatPercentile(21), '21%');
+    assert.equal(formatPercentile(98), '98%');
+    assert.equal(formatPercentile(100), '100%');
     assert.equal(formatPercentile(null), '—');
     assert.equal(formatPercentile(Number.NaN), '—');
   });

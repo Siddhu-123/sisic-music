@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CloudUpload, LoaderCircle, Play, SkipForward, X } from 'lucide-react';
+import { CloudDownload, LoaderCircle, Play, SkipForward, X } from 'lucide-react';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { downloadStatusText } from './componentUtils.jsx';
 import { displayTrackTitle } from '../services/titleClean.js';
@@ -115,11 +115,11 @@ export function YouTubeDock({ song, videoId, job, ready, saving, muted, volume, 
         </p>
       )}
       {ready ? (
-        <button type="button" className="btn-primary youtube-dock__save" onClick={onPlayReady}><Play size={17} fill="currentColor" /> In your Drive. Play it from there</button>
+        <button type="button" className="btn-primary youtube-dock__save" onClick={onPlayReady}><Play size={16} fill="currentColor" /> In your Drive. Play it from there</button>
       ) : canSave ? (
-        <button ref={saveRef} type="button" className={`btn-primary youtube-dock__save${drag ? ' is-target' : ''}${drag?.over ? ' is-over' : ''}`} onClick={onSave}><CloudUpload size={18} /> {drag ? 'Drop here to save' : job ? 'Try saving again' : 'Save to Drive'}</button>
+        <button ref={saveRef} type="button" className={`btn-primary youtube-dock__save${drag ? ' is-target' : ''}${drag?.over ? ' is-over' : ''}`} onClick={onSave}><CloudDownload size={16} /> {drag ? 'Drop here to save' : job ? 'Try again' : 'Save to Drive'}</button>
       ) : (
-        <p className="youtube-dock__status" role="status"><LoaderCircle className="spin" size={17} /> {job ? downloadStatusText({ downloadJob: job }) : 'Asking your Mac…'}</p>
+        <p className="youtube-dock__status" role="status"><LoaderCircle className="is-spinning" size={16} /> {job ? downloadStatusText({ downloadJob: job }) : 'Asking your Mac…'}</p>
       )}
     </section>
   );

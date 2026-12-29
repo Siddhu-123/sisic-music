@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useDeferredValue, startTransition } from 'react';
-import { ChevronRight, CloudUpload, Compass, Copy, Download, FileDown, FileUp, FolderPlus, HardDrive, Home, Library, ListMusic, LogOut, Menu, Music2, Orbit, Play, Plus, RefreshCw, Search, Sliders, Trash2, UserRound, X } from 'lucide-react';
+import { ChevronRight, CloudDownload, Compass, Copy, Download, FileDown, FileUp, FolderPlus, HardDrive, Home, Library, ListMusic, LogOut, Menu, Music2, Orbit, Play, Plus, RefreshCw, Search, SlidersVertical, Trash2, UserRound } from 'lucide-react';
 import {
   db,
   addSongToPlaylist,
@@ -15,6 +15,7 @@ import {
   removeSongFromPlaylist,
   removeSongsFromPlaylist,
   resetLocalDatabase,
+  playbackEventsSent,
   recordPlaybackEvent,
   syncDownloadJobsToDb,
   touchSongPlayed,
@@ -25,9 +26,10 @@ import {
   upsertSongToDb,
 } from './db.js';
 import { driveService } from './services/GoogleDriveService.js';
-import { isUserDataApiAvailable } from './services/userDataApi.js';
-import { loadMyPlaybackEvents, migrateLegacyDriveHistoryOnce, writePlaybackEvents } from './services/playbackHistory.js';
-import { bringInMyPlaylists, migrateLegacyPlaylistsOnce, saveMyPlaylists } from './services/playlistStore.js';
+import { isUserDataInDrive } from './services/userDataApi.js';
+import { formatDate } from './services/songFacts.js';
+import { loadAllMyPlaybackEvents, loadMyPlaybackEvents, migrateLegacyDriveHistoryOnce, writePlaybackEvents } from './services/playbackHistory.js';
+import { bringInMyPlaylists, migrateLegacyPlaylistsOnce } from './services/playlistStore.js';
 import { isRealListen, isVerificationFresh, rememberVerification } from './services/playbackSource.js';
 import { createCountedPlaybackSet, createPlaybackLogSyncer, dropShadowedSynthetic } from './services/playbackLogSync.js';
 import { expandPlaybackSummaries } from './services/playbackRetention.js';
@@ -51,7 +53,6 @@ import { ToastContainer } from './components/Toast.jsx';
 import { AsyncBoundary } from './components/AsyncBoundary.jsx';
 import { lazyWithRetry } from './utils/lazyWithRetry.js';
 import { useToast, TOAST_DURATIONS } from './hooks/useToast.js';
-import { useDialogFocus } from './hooks/useDialogFocus.js';
 import { asSongRecord, getSongKey, normalizeText } from './songIdentity.js';
 import { collectAudioFiles, importAudioFiles } from './services/importService.js';
 import { enrichPlaybackEvent } from './services/contextualRecommendationService.js';
@@ -116,18 +117,19 @@ import {
   MAX_DOWNLOAD_DURATION_SECONDS,
 } from './services/downloadPolicy.js';
 import { formatStorageError, STORAGE_QUOTA_EVENT } from './services/storageQuota.js';
+import { countOf, formatBytes, quoted, quotedSong } from './utils/format.js';
 import {
   flushOfflineOutbox,
   getOfflineStorageSummary,
   isOffline,
   setActiveOfflineSong,
   subscribeOffline,
-  formatOfflineBytes,
 } from './services/offlineService.js';
 import { broadcastTabMessage, subscribeStorageKey, subscribeTabMessages } from './services/tabSync.js';
 import { useSteadySongs } from './hooks/useSteadySongs.js';
 import { useScrollPlace } from './hooks/useScrollPlace.js';
 import { useHashRoute, metadataPath } from './hooks/useHashRoute.js';
+import { Dialog, DialogLoading } from './components/Dialog.jsx';
 import { ConfirmDialog } from './components/ConfirmDialog.jsx';
 import './theme.css';
 import './shell.css';
@@ -175,13 +177,20 @@ function isDeletablePlaylist(playlist) {
   return true;
 }
 
+const NO_DRIVE_FOLDER = 'No Drive folder is set up for Sisic (VITE_DRIVE_FOLDER_ID).';
+
 function errorMessage(error) {
   return formatStorageError(error, 'Unknown browser storage error.');
 }
 
 function durationLimitMessage(song = {}, durationSeconds = getKnownDurationSeconds(song)) {
-  const label = song.track || song.title || 'This song';
-  return `"${label}" is ${formatDurationSeconds(durationSeconds)} long and exceeds the ${formatDurationSeconds(MAX_DOWNLOAD_DURATION_SECONDS)} download limit.`;
+  return `${quotedSong(song)} is ${formatDurationSeconds(durationSeconds)} long, over the ${formatDurationSeconds(MAX_DOWNLOAD_DURATION_SECONDS)} limit.`;
+}
+
+// A song being replaced still carries the wrong file's length, which must not veto its replacement.
+function withoutReplacedLength(song) {
+  if (!song.driveFileId && !song.downloadJob?.replacementForFileId) return song;
+  return { ...song, durationSeconds: undefined, durationMs: undefined, duration: undefined, sourceDuration: undefined, downloadJob: undefined };
 }
 
 async function downloadDurationDecision(song = {}, { automatic = false, allowLongDownload = false } = {}, confirmAction) {
@@ -197,12 +206,12 @@ async function downloadDurationDecision(song = {}, { automatic = false, allowLon
       durationSeconds,
       durationLimitExceeded: true,
       requestTrashed: true,
-      message: `${message} No automatic download request was created.`,
+      message: `${message} It was not requested.`,
     };
   }
 
   const confirmed = await confirmAction(
-    `${message}\n\nCancel drops this request.`,
+    `${message}\n\nIf you cancel, the request is removed.`,
     { title: 'Download it anyway?', action: 'Download' },
   );
   return {
@@ -211,7 +220,7 @@ async function downloadDurationDecision(song = {}, { automatic = false, allowLon
     durationLimitExceeded: true,
     allowLongDownload: confirmed,
     requestTrashed: !confirmed,
-    message: confirmed ? `${message} Download approved.` : `${message} Download request trashed.`,
+    message: confirmed ? message : `${message} The request was removed.`,
   };
 }
 
@@ -552,6 +561,11 @@ function App() {
   const [streamSaving, setStreamSaving] = useState(new Set());
   const [draggedSong, setDraggedSong] = useState(null);
   const [actionError, setActionError] = useState('');
+  const reportError = useCallback(error => {
+    const message = errorMessage(error);
+    setActionError(message);
+    addToast(message);
+  }, [addToast]);
   const wasSyncingRef = useRef(false);
   useEffect(() => {
     if (wasSyncingRef.current && !isSyncing && !authError && syncStatus && syncStatus !== 'Sync failed.') {
@@ -578,21 +592,16 @@ function App() {
   const [driveDeletedSongs, setDriveDeletedSongs] = useState([]);
   const [driveDuplicateSongs, setDriveDuplicateSongs] = useState([]);
   const [drivePlaybackEvents, setDrivePlaybackEvents] = useState([]);
+  // From when on the plays loaded are all of the account's; '' is from the beginning, null when it could not be read. Undefined: not asked yet.
+  const [playsSince, setPlaysSince] = useState();
   // One serialized, batched writer for sisic-playback-log.json (never two overlapping writes).
   const [playbackLogSyncer] = useState(() => createPlaybackLogSyncer({
       lockName: 'sisic:playback-log-sync',
-      write: events => writePlaybackEvents({ driveService, folderId: DRIVE_FOLDER_ID, events }),
-      onFailure: (events, error) => {
-        console.warn('Playback log write failed; queued for retry:', error);
-        for (const event of events) {
-          enqueueSyncOutbox({
-            entityType: 'playback-event',
-            entityKey: event.id,
-            payload: event,
-            error: errorMessage(error),
-          }).catch(queueError => console.warn('Playback outbox enqueue failed:', queueError));
-        }
+      write: async events => {
+        await writePlaybackEvents({ driveService, folderId: DRIVE_FOLDER_ID, events });
+        await playbackEventsSent(events).catch(() => {}); // sent once more, and known there by their ids
       },
+      onFailure: (_events, error) => console.warn('Playback log write failed; the outbox sends it again:', error),
   }));
   const [driveQuota, setDriveQuota] = useState(null);
   const [playlistPicker, setPlaylistPicker] = usePanelValue('playlist', routing);
@@ -635,8 +644,6 @@ function App() {
   const fileInputRef = useRef(null);
   const gemmaFileInputRef = useRef(null);
   const autoGemmaSyncFailureToastRef = useRef(false);
-  const storageDialogRef = useDialogFocus(showStoragePanel, () => setShowStoragePanel(false));
-  const playlistDialogRef = useDialogFocus(Boolean(playlistPicker), () => setPlaylistPicker(null), { canClose: !playlistPicker?.busy });
 
   const closeMobileMore = () => setIsMobileMoreOpen(false);
 
@@ -657,6 +664,7 @@ function App() {
   const { currentSongKey, isPlaying, playbackEventQueue, configurePlayback } = player;
 
   useEffect(() => {
+    if (!isAuthenticated) return undefined; // the catalogue is only given to someone signed in
     const needsCatalogueForSearch = view === VIEWS.LIBRARY && !selectedPlaylistKey && Boolean(searchQuery.trim());
     if ((![VIEWS.EXPLORE, VIEWS.DOWNLOADS].includes(view) && !needsCatalogueForSearch) || catalogue.length || catalogueLoadStartedRef.current) return undefined;
     let cancelled = false;
@@ -701,7 +709,7 @@ function App() {
       cancel();
       if (!catalogue.length) catalogueLoadStartedRef.current = false;
     };
-  }, [catalogue.length, searchQuery, selectedPlaylistKey, view]);
+  }, [catalogue.length, isAuthenticated, searchQuery, selectedPlaylistKey, view]);
 
 
   const libraryData = useLibrarySnapshot();
@@ -773,7 +781,7 @@ function App() {
         setGemmaServiceStatus(current => ({ ...current, error: error?.message || 'Sync failed.' }));
         if (!autoGemmaSyncFailureToastRef.current) {
           autoGemmaSyncFailureToastRef.current = true;
-          addToast('EmbeddingGemma service sync failed. Check the service settings.');
+          addToast('Sound matching could not sync. Check its service settings in Storage.');
         }
       }
     };
@@ -788,7 +796,7 @@ function App() {
   const runImport = useCallback(async (files = []) => {
     const audioFiles = files.filter(file => file?.name);
     if (!audioFiles.length) {
-      addToast('No supported audio files found.');
+      addToast('Those files are not music Sisic can read.');
       return;
     }
     setIsImporting(true);
@@ -808,11 +816,17 @@ function App() {
         setHasPendingJobs(true);
       }
       setActionError('');
-      addToast(`Imported ${completed}${driveQueued ? ` · ${driveQueued} queued for Mac upload` : ''}${localOnly ? ` · ${localOnly} local-only` : ''}${duplicates ? ` · ${duplicates} duplicate${duplicates === 1 ? '' : 's'}` : ''}${failed ? ` · ${failed} failed` : ''}`);
+      addToast([
+        `Imported ${countOf(completed, 'song')}`,
+        driveQueued && `your Mac will upload ${driveQueued.toLocaleString()}`,
+        localOnly && `${localOnly.toLocaleString()} on this device only`,
+        duplicates && countOf(duplicates, 'duplicate'),
+        failed && `${failed.toLocaleString()} failed`,
+      ].filter(Boolean).join(', '));
     } catch (error) {
       const message = errorMessage(error);
       setActionError(message);
-      addToast(`Import failed: ${message}`);
+      addToast(`Not imported. ${message}`);
     } finally {
       setIsImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -860,6 +874,8 @@ function App() {
     const timer = window.setTimeout(() => setSyncRetryTick(value => value + 1), delay);
     return () => window.clearTimeout(timer);
   }, [isAuthenticated, isOnline, syncOutbox]);
+
+  const waitingPlaylists = useMemo(() => syncOutbox.filter(item => item.entityType.startsWith('playlist-') && item.status !== 'done'), [syncOutbox]);
 
   const onlineRetryIds = useRef(new Set());
   useEffect(() => {
@@ -1212,7 +1228,7 @@ function App() {
     return [...byKey.values()].sort((a, b) => TRACK_COLLATOR.compare(String(a.track || ''), String(b.track || '')));
   }, [catalogue, deletedSongKeySet, driveIndexSongs, duplicateSongKeySet, finishedJobs, metadataSongs]);
 
-  const songInfo = rawSongInfo ? { ...rawSongInfo, ...(allSongsByKey.get(rawSongInfo.songKey) || catalogueByKey.get(rawSongInfo.songKey) || (!rawSongInfo.songKey ? player.currentSong : null) || {}) } : null;
+  const songInfo = rawSongInfo ? { ...rawSongInfo, ...(allSongsByKey.get(rawSongInfo.songKey) || catalogueByKey.get(rawSongInfo.songKey) || (!rawSongInfo.songKey ? player.currentSong : null) || {}), isDeleted: deletedSongKeySet.has(rawSongInfo.songKey) } : null;
   const songInfoKeyRef = useRef('');
   songInfoKeyRef.current = songInfo?.songKey || '';
 
@@ -1305,8 +1321,7 @@ function App() {
 
     const loadIndexes = async () => {
       try {
-        // Per-user history and playlists live in /api/me when it exists; Drive stays the fallback.
-        const perUser = await isUserDataApiAvailable();
+        const perUser = !isUserDataInDrive();
         if (perUser) {
           await Promise.all([
             migrateLegacyDriveHistoryOnce({ driveService, folderId: DRIVE_FOLDER_ID })
@@ -1331,6 +1346,7 @@ function App() {
         setDriveDuplicateSongs(result.duplicates || []);
         if (!perUser) setDrivePlaybackEvents(result.playbackEventsWithSummaries || result.playbackEvents || []);
         else if (myHistory) setDrivePlaybackEvents(myHistory.events);
+        setPlaysSince(perUser ? myHistory?.since ?? null : '');
         setDriveQuota(result.quota || null);
         setHasPendingJobs((result.jobs || []).some(job => job.status === 'queued' || job.status === 'downloading'));
         setDriveIndexesLoaded(true);
@@ -1413,7 +1429,7 @@ function App() {
   }, [isAuthenticated, refreshDownloadJobs, hasPendingJobs, isPlaying]);
 
   const discardDownloadRequest = useCallback(async song => {
-    if (!DRIVE_FOLDER_ID) throw new Error('Missing required config: VITE_DRIVE_FOLDER_ID.');
+    if (!DRIVE_FOLDER_ID) throw new Error(NO_DRIVE_FOLDER);
     const result = await driveService.trashDownloadRequest(DRIVE_FOLDER_ID, song);
     if (result.job) await syncDownloadJobsToDb([result.job]);
     await refreshDownloadJobs();
@@ -1421,7 +1437,7 @@ function App() {
   }, [refreshDownloadJobs]);
 
   const queueSongForDownload = useCallback(async (song, options = {}) => {
-    if (!DRIVE_FOLDER_ID) throw new Error('Missing required config: VITE_DRIVE_FOLDER_ID.');
+    if (!DRIVE_FOLDER_ID) throw new Error(NO_DRIVE_FOLDER);
     const decision = await downloadDurationDecision(song, {
       automatic: Boolean(options.auto),
       allowLongDownload: Boolean(options.allowLongDownload),
@@ -1452,7 +1468,7 @@ function App() {
   }, [discardDownloadRequest, confirmAction]);
 
   const queueSongReplacement = useCallback(async (song, sourceUrl = '', reviewAction = 'reject-video', options = {}) => {
-    if (!DRIVE_FOLDER_ID) throw new Error('Missing required config: VITE_DRIVE_FOLDER_ID.');
+    if (!DRIVE_FOLDER_ID) throw new Error(NO_DRIVE_FOLDER);
     let replacementForFileId = '';
     if (song.driveFileId) {
       const currentAudio = await driveService.getAudioFileMetadata(song.driveFileId);
@@ -1485,34 +1501,30 @@ function App() {
       if (result.durationLimitExceeded) {
         addToast(result.message || durationLimitMessage(song, result.durationSeconds));
       } else if (result.blocked) {
-        addToast(`You deleted “${displayTrackTitle(song.track)}” earlier, so it is not requested.`);
+        addToast(`You deleted ${quotedSong(song)} earlier, so it is not requested.`);
       } else if (result.queued) {
-        addToast(`Requested “${displayTrackTitle(song.track)}”`);
+        addToast(`Requested ${quotedSong(song)}`);
       } else {
-        addToast(`"${displayTrackTitle(song.track)}" is already ${result.job?.status || 'queued'}`);
+        addToast(`${quotedSong(song)} is already requested`);
       }
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     }
-  }, [addToast, queueSongForDownload]);
+  }, [addToast, reportError, queueSongForDownload]);
 
   const handleTrashDownloadRequest = useCallback(async song => {
     setReviewBusy(true);
     try {
       await discardDownloadRequest(song);
       setActionError('');
-      addToast(`Trashed the download request for "${displayTrackTitle(song.track)}"`);
+      addToast(`Removed the request for ${quotedSong(song)}`);
       setReviewSong(null);
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     } finally {
       setReviewBusy(false);
     }
-  }, [addToast, discardDownloadRequest, setReviewSong]);
+  }, [addToast, reportError, discardDownloadRequest, setReviewSong]);
 
   const handleApproveSongReview = useCallback(async song => {
     if (!DRIVE_FOLDER_ID) return;
@@ -1530,22 +1542,20 @@ function App() {
       setActionError('');
       setDriveIndexSongs(prev => prev.map(item => item.songKey === song.songKey ? { ...item, ...updated } : item));
       setReviewSong(prev => prev ? { ...prev, ...updated } : prev);
-      addToast(`Marked "${displayTrackTitle(song.track)}" as the correct studio song`);
+      addToast(`Kept the current file of ${quotedSong(song)}`);
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     } finally {
       setReviewBusy(false);
     }
-  }, [addToast, setReviewSong]);
+  }, [addToast, reportError, setReviewSong]);
 
   const handleRetryStudioReview = useCallback(async song => {
     if (!DRIVE_FOLDER_ID) return;
     setReviewBusy(true);
     try {
       const retryingSearch = song.downloadJob?.status === 'needs-review';
-      const decision = retryingSearch ? await downloadDurationDecision(song, {}, confirmAction) : null;
+      const decision = retryingSearch ? await downloadDurationDecision(withoutReplacedLength(song), {}, confirmAction) : null;
       if (decision && !decision.allowed) {
         await discardDownloadRequest(song);
         setActionError('');
@@ -1575,29 +1585,27 @@ function App() {
         addToast(result.message || durationLimitMessage(song, result.durationSeconds));
       } else if (result.queued) {
         addToast(song.downloadJob?.status === 'needs-review'
-          ? `Looking for another source for “${displayTrackTitle(song.track)}”`
-          : `Your Mac will replace “${displayTrackTitle(song.track)}”`);
+          ? `Looking for another source for ${quotedSong(song)}`
+          : `Your Mac will replace ${quotedSong(song)}`);
         setReviewSong(null);
       } else {
         addToast(`Replacement is already ${result.job?.status || 'queued'}`);
       }
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     } finally {
       setReviewBusy(false);
     }
-  }, [addToast, discardDownloadRequest, queueSongReplacement, confirmAction, setReviewSong]);
+  }, [addToast, reportError, discardDownloadRequest, queueSongReplacement, confirmAction, setReviewSong]);
 
   const handleSelectReviewCandidate = useCallback(async (song, candidate) => {
     if (!DRIVE_FOLDER_ID) return;
     setReviewBusy(true);
     try {
-      const durationSeconds = getKnownDurationSeconds(candidate) || getKnownDurationSeconds(song);
+      const fallback = withoutReplacedLength(song);
       const decision = await downloadDurationDecision({
-        ...song,
-        durationSeconds,
+        ...fallback,
+        durationSeconds: getKnownDurationSeconds(candidate) || getKnownDurationSeconds(fallback),
       }, {}, confirmAction);
       if (!decision.allowed) {
         await discardDownloadRequest(song);
@@ -1614,16 +1622,14 @@ function App() {
         setHasPendingJobs(true);
       }
       setActionError('');
-      addToast(`Queued "${displayTrackTitle(song.track)}" from "${candidate.title || 'the selected YouTube result'}"`);
+      addToast(`Your Mac will get ${quotedSong(song)} from the source you picked`);
       setReviewSong(null);
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     } finally {
       setReviewBusy(false);
     }
-  }, [addToast, discardDownloadRequest, confirmAction, setReviewSong]);
+  }, [addToast, reportError, discardDownloadRequest, confirmAction, setReviewSong]);
 
   const handleRejectReviewCandidate = useCallback(async (song, candidate) => {
     if (!DRIVE_FOLDER_ID) return;
@@ -1631,26 +1637,24 @@ function App() {
     try {
       await driveService.recordSourceFeedback(DRIVE_FOLDER_ID, song, candidate, 'rejected');
       setActionError('');
-      addToast(`Saved your rejection for "${candidate.title || 'this source'}"`);
+      addToast('That source will not be used again');
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     } finally {
       setReviewBusy(false);
     }
-  }, [addToast]);
+  }, [addToast, reportError]);
 
   const handleYoutubeReplacement = useCallback(async (song, sourceUrl) => {
     let parsed;
     try {
       parsed = new URL(sourceUrl.trim());
     } catch {
-      addToast('Enter a valid YouTube URL.');
+      addToast('That is not a link. Paste one from YouTube.');
       return;
     }
     if (!['youtube.com', 'www.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtu.be'].includes(parsed.hostname.toLowerCase())) {
-      addToast('The replacement link must be from YouTube.');
+      addToast('That link is not from YouTube.');
       return;
     }
     setReviewBusy(true);
@@ -1668,19 +1672,17 @@ function App() {
       if (result.durationLimitExceeded) {
         addToast(result.message || durationLimitMessage(song, result.durationSeconds));
       } else if (result.queued) {
-        addToast(`Queued the YouTube replacement for "${displayTrackTitle(song.track)}"`);
+        addToast(`Your Mac will replace ${quotedSong(song)}`);
         setReviewSong(null);
       } else {
         addToast(`Replacement is already ${result.job?.status || 'queued'}`);
       }
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     } finally {
       setReviewBusy(false);
     }
-  }, [addToast, queueSongReplacement, setReviewSong]);
+  }, [addToast, reportError, queueSongReplacement, setReviewSong]);
 
   useEffect(() => {
     if (!isAuthenticated || !DRIVE_FOLDER_ID || !driveService.isAuthenticated || missingRequiredSongs.length === 0) return undefined;
@@ -1711,13 +1713,10 @@ function App() {
         }
       }
       if (!cancelled && (queuedCount > 0 || durationLimitCount > 0)) {
-        const queuedMessage = queuedCount > 0
-          ? `Queued ${queuedCount} missing playlist song${queuedCount === 1 ? '' : 's'}`
-          : '';
-        const skippedMessage = durationLimitCount > 0
-          ? `Skipped ${durationLimitCount} song${durationLimitCount === 1 ? '' : 's'} over the 8-minute limit`
-          : '';
-        addToast([queuedMessage, skippedMessage].filter(Boolean).join(' · '));
+        addToast([
+          queuedCount > 0 && `Requested ${countOf(queuedCount, 'song')} missing from your playlists`,
+          durationLimitCount > 0 && `Skipped ${countOf(durationLimitCount, 'song')} over the 8-minute limit`,
+        ].filter(Boolean).join('. '));
       }
     };
 
@@ -1761,7 +1760,7 @@ function App() {
             const confidenceScore = parseFiniteNumber(found.similarity?.score);
             const confidenceLine = confidenceScore !== null ? `\nConfidence: ${Math.round(confidenceScore * 100)}%` : '';
             const confirmed = await confirmAction(
-              `“${displayTrackTitle(resolved.track)}” by ${resolved.artist}\n\nFile in Drive: ${found.name}${confidenceLine}`,
+              `${quotedSong(resolved)} by ${resolved.artist}\n\nFile in Drive: ${found.name}${confidenceLine}`,
               { title: 'Is this the song?', action: 'Use this file' },
             );
             if (!confirmed) return null;
@@ -1801,10 +1800,10 @@ function App() {
         }
         if (showToast) {
           addToast(result.blocked
-            ? `You deleted “${displayTrackTitle(resolved.track)}” earlier. Use Save to Drive to get it back.`
+            ? `You deleted ${quotedSong(resolved)} earlier. Use Save to Drive to get it back.`
             : result.queued
-            ? `Requested “${displayTrackTitle(resolved.track)}”`
-            : `“${displayTrackTitle(resolved.track)}” is already requested`);
+            ? `Requested ${quotedSong(resolved)}`
+            : `${quotedSong(resolved)} is already requested`);
         }
         return null;
       }
@@ -1956,6 +1955,8 @@ function App() {
       isBlockedForAppPick,
     });
   }, [configurePlayback, handleGetRecommendations, hasAuthorizedSession, hasLocalLibrary, isAuthenticated, isTestSession, resolvePlayableSong, isBlockedForAppPick, signedOutExplicitly]);
+  const stopPlayback = player.stop;
+  useEffect(() => { if (signedOutExplicitly) stopPlayback(); }, [signedOutExplicitly, stopPlayback]); // another tab may have signed out
 
   useAdaptiveDjMode(
     player,
@@ -2012,12 +2013,10 @@ function App() {
         enrichedEventsRef.current.set(playbackEvent.id, event);
       }
       try {
-        await recordPlaybackEvent(event);
-        if (!isOnline || !isAuthenticated || !DRIVE_FOLDER_ID || !driveService.isAuthenticated) {
-          await enqueueSyncOutbox({ entityType: 'playback-event', entityKey: event.id, payload: event });
-        } else {
-          playbackLogSyncer.add(event);
-        }
+        const sendNow = isOnline && isAuthenticated && DRIVE_FOLDER_ID && driveService.isAuthenticated;
+        // The outbox has it from the start, in case the page closes before it is sent.
+        await recordPlaybackEvent(event, sendNow ? { sendAfter: new Date(Date.now() + 60000).toISOString() } : {});
+        if (sendNow) playbackLogSyncer.add(event);
         processedPlaybackEventIdsRef.current.add(event.id);
         enrichedEventsRef.current.delete(event.id);
         pendingEventsRef.current.delete(event.id);
@@ -2045,7 +2044,12 @@ function App() {
     };
   }, [playbackLogSyncer]);
 
-  const handleExportData = useCallback(() => {
+  const handleExportData = useCallback(async () => {
+    let allPlays = drivePlaybackEvents, since = playsSince;
+    if (since !== '' && !isUserDataInDrive()) {
+      addToast('Reading your older plays…');
+      try { allPlays = await loadAllMyPlaybackEvents(); since = ''; } catch (error) { console.warn('Older plays could not be read:', error); }
+    }
     const exportData = buildAnalyticsExport({
       songs: allSongs,
       playlists,
@@ -2053,10 +2057,12 @@ function App() {
       importJobs,
       embeddingJobs,
       playbackEvents,
-      drivePlaybackEvents,
+      drivePlaybackEvents: allPlays,
       syncOutbox,
       playbackSummaries: safeLibraryData.playbackSummaries,
     });
+    // Without the older plays the file says from when on it has them all.
+    exportData.playbackPeriod = { from: since || exportData.playbackEvents[0]?.createdAt || null, to: exportData.playbackEvents.at(-1)?.createdAt || null, olderPlaysMissing: since !== '' };
     const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -2066,8 +2072,8 @@ function App() {
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    addToast(`Exported ${exportData.songs.length} songs and ${exportData.playbackEvents.length} playback events`);
-  }, [addToast, allSongs, drivePlaybackEvents, embeddingJobs, importJobs, playbackEvents, playlists, safeLibraryData.downloadJobs, safeLibraryData.playbackSummaries, syncOutbox]);
+    addToast(`Exported ${countOf(exportData.songs.length, 'song')} and ${countOf(exportData.playbackEvents.length, 'play')}${since ? `. Plays before ${formatDate(since)} could not be read and are missing.` : since === '' ? '' : '. The plays in your account could not be read, so some may be missing.'}`);
+  }, [addToast, allSongs, drivePlaybackEvents, embeddingJobs, importJobs, playbackEvents, playlists, playsSince, safeLibraryData.downloadJobs, safeLibraryData.playbackSummaries, syncOutbox]);
 
   const handleImportGemmaVectors = useCallback(async event => {
     const file = event.target.files?.[0];
@@ -2078,13 +2084,13 @@ function App() {
         || (payload?.model === RECS_V3_MODEL && payload?.dimensions === RECS_V3_DIMENSIONS)
         || (canonicalGemmaModel(payload?.model) === RECS_V4_MODEL && payload?.dimensions === RECS_V4_DIMENSIONS);
       if (!isSupportedModel || !Array.isArray(payload?.songs)) {
-        throw new Error('This file is not a supported EmbeddingGemma vectors export.');
+        throw new Error('It is not a vectors file Sisic can read.');
       }
       const result = await importGemmaVectors(payload, exploreLibrarySongs, { replaceFusionPack: true });
       await reloadGemmaVectors();
-      addToast(`EmbeddingGemma import: ${result.imported} imported · ${result.unmatched} unmatched · ${result.skipped} skipped`);
+      addToast(`Imported vectors for ${countOf(result.imported, 'song')}, ${result.unmatched.toLocaleString()} not in your library, ${result.skipped.toLocaleString()} skipped`);
     } catch (error) {
-      addToast(`EmbeddingGemma import failed: ${errorMessage(error)}`);
+      addToast(`Vectors not imported. ${errorMessage(error)}`);
     } finally {
       event.target.value = '';
     }
@@ -2136,11 +2142,9 @@ function App() {
     } catch (error) {
       if (request !== songClickRequestRef.current) return;
       console.error('Play failed:', error);
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     }
-  }, [addToast, allSongsByKey, jobBySongKey, player, resolvePlayableSong, searchQuery, selectedPlaylistKey, view]);
+  }, [reportError, allSongsByKey, jobBySongKey, player, resolvePlayableSong, searchQuery, selectedPlaylistKey, view]);
 
   // player is a new object each render; its controller methods are stable, so depend on the method itself.
   const logPlayerEvent = player.event;
@@ -2156,7 +2160,7 @@ function App() {
     if (streamSaving.has(songKey)) return;
     setStreamSaving(prev => new Set(prev).add(songKey));
     try {
-      if (await resolvePlayableSong(song, { queueIfMissing: false })) { addToast(`"${displayTrackTitle(song.track)}" is already in your Drive`); return; }
+      if (await resolvePlayableSong(song, { queueIfMissing: false })) { addToast(`${quotedSong(song)} is already in your Drive`); return; }
       setDriveDeletedSongs(prev => prev.filter(item => item.songKey !== songKey));
       await handleQueueDownload({ ...asSongRecord(song), videoUrl: song.videoUrl }, { allowRedownload: true });
     } catch (error) {
@@ -2170,7 +2174,7 @@ function App() {
     const selectedKey = getSongKey(song);
     if (downloadingKeys.has(selectedKey)) return;
     if (!DRIVE_FOLDER_ID) {
-      setActionError('Missing required config: VITE_DRIVE_FOLDER_ID.');
+      setActionError(NO_DRIVE_FOLDER);
       return;
     }
 
@@ -2199,7 +2203,7 @@ function App() {
           await driveService.removeDeletedSong(DRIVE_FOLDER_ID, localSong);
           setDriveDeletedSongs(prev => prev.filter(item => item.songKey !== localSong.songKey));
         }
-        addToast(`"${displayTrackTitle(localSong.track)}" is ready to stream`);
+        addToast(`${quotedSong(localSong)} is ready to play`);
       } else {
         const result = await queueSongForDownload(localSong, { allowRedownload: true });
         if (result.durationLimitExceeded) {
@@ -2207,17 +2211,15 @@ function App() {
         } else {
           setDriveDeletedSongs(prev => prev.filter(item => item.songKey !== localSong.songKey));
           addToast(result.blocked
-          ? `You deleted “${displayTrackTitle(localSong.track)}” earlier, so it is not requested.`
+          ? `You deleted ${quotedSong(localSong)} earlier, so it is not requested.`
           : result.queued
-          ? `Requested “${displayTrackTitle(localSong.track)}”`
-          : `“${displayTrackTitle(localSong.track)}” is already requested`);
+          ? `Requested ${quotedSong(localSong)}`
+          : `${quotedSong(localSong)} is already requested`);
         }
       }
     } catch (error) {
       console.error('Drive preparation request failed:', error);
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     } finally {
       setDownloadingKeys(prev => {
         const next = new Set(prev);
@@ -2225,16 +2227,8 @@ function App() {
         return next;
       });
     }
-  }, [addToast, deletedSongKeySet, downloadingKeys, ensureLocalSong, queueSongForDownload]);
+  }, [addToast, reportError, deletedSongKeySet, downloadingKeys, ensureLocalSong, queueSongForDownload]);
 
-  const persistPlaylistIndex = useCallback(async () => {
-    if (!DRIVE_FOLDER_ID || !driveService.isAuthenticated) return;
-    await saveMyPlaylists({
-      driveService,
-      folderId: DRIVE_FOLDER_ID,
-      snapshot: () => getPlaylistSnapshotForDrive({ excludePlaylistKeys: [LISTENING_HISTORY_KEY] }),
-    });
-  }, []);
 
   const openPlaylistPicker = useCallback((song) => {
     setPlaylistQuery('');
@@ -2275,38 +2269,32 @@ function App() {
     if (!songKey) return;
     try {
       await removeSongFromPlaylist(songKey, selectedPlaylist.playlistKey);
-      await persistPlaylistIndex();
       setActionError('');
-      addToast(`Removed "${displayTrackTitle(song.track)}" from "${selectedPlaylist.name}"`);
+      addToast(`Removed ${quotedSong(song)} from ${quoted(selectedPlaylist.name)}`);
     } catch (error) {
       console.error('Remove from playlist failed:', error);
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     }
-  }, [addToast, persistPlaylistIndex, selectedPlaylist]);
+  }, [addToast, reportError, selectedPlaylist]);
 
   // A cover dropped into one playlist's folder in the open player.
   const handleFileInPlaylist = useCallback(async (song, playlist) => {
-    const songKey = song.songKey || getSongKey(song), title = displayTrackTitle(song.track);
+    const songKey = song.songKey || getSongKey(song);
     if (resolveSongPlaylistKeys(allSongsByKey.get(songKey) || song, visiblePlaylists).includes(playlist.playlistKey)) {
-      addToast(`"${title}" is already in "${playlist.name}"`);
+      addToast(`${quotedSong(song)} is already in ${quoted(playlist.name)}`);
       return;
     }
     try {
       const localSong = await ensureLocalSong(song, '');
       await addSongToPlaylist(localSong, playlist.name, 'sisic');
-      await persistPlaylistIndex();
       setActionError('');
       broadcastTabMessage('library-updated', { reason: 'playlist-update' });
-      addToast(`Added "${title}" to "${playlist.name}"`);
+      addToast(`Added ${quotedSong(song)} to ${quoted(playlist.name)}`);
     } catch (error) {
       console.error('Playlist update failed:', error);
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     }
-  }, [addToast, allSongsByKey, ensureLocalSong, persistPlaylistIndex, visiblePlaylists]);
+  }, [addToast, reportError, allSongsByKey, ensureLocalSong, visiblePlaylists]);
 
   const handlePlaylistPickerConfirm = useCallback(async () => {
     if (!playlistPicker || playlistPicker.busy) return;
@@ -2318,10 +2306,9 @@ function App() {
       setPlaylistPicker(prev => ({ ...prev, validationError: '', busy: true }));
       try {
         const playlist = await createPlaylist(playlistPickerState.trimmedName);
-        await persistPlaylistIndex();
         setActionError('');
         setPlaylistPicker(null); setSelectedPlaylistKey(playlist.playlistKey); setPlaylistFilterQuery('');
-        addToast(`Created "${playlist.name}"`);
+        addToast(`Created ${quoted(playlist.name)}`);
       } catch (error) {
         addToast(errorMessage(error));
         setPlaylistPicker(prev => prev ? { ...prev, busy: false, validationError: errorMessage(error) } : prev);
@@ -2349,41 +2336,37 @@ function App() {
       for (const playlist of removePlaylists) {
         await removeSongFromPlaylist(localSong.songKey || songKey, playlist.playlistKey);
       }
-      await persistPlaylistIndex();
       if (targetAddNames.length > 0 && !localSong.driveFileId && !driveSongKeySet.has(localSong.songKey)) {
         const result = await queueSongForDownload(localSong, { allowRedownload: deletedSongKeySet.has(localSong.songKey) });
         if (result.durationLimitExceeded) {
           addToast(result.message || durationLimitMessage(localSong, result.durationSeconds));
         } else if (result.queued) {
-          addToast(`Requested “${displayTrackTitle(localSong.track)}”`);
+          addToast(`Requested ${quotedSong(localSong)}`);
         }
       }
       setActionError('');
       setPlaylistPicker(null);
       broadcastTabMessage('library-updated', { reason: 'playlist-update' });
       if (targetAddNames.length > 0 && removePlaylists.length > 0) {
-        addToast(`Updated playlists for "${displayTrackTitle(localSong.track)}"`);
+        addToast(`Updated playlists for ${quotedSong(localSong)}`);
       } else if (removePlaylists.length === 1 && targetAddNames.length === 0) {
-        addToast(`Removed "${displayTrackTitle(localSong.track)}" from "${removePlaylists[0].name}"`);
+        addToast(`Removed ${quotedSong(localSong)} from ${quoted(removePlaylists[0].name)}`);
       } else if (removePlaylists.length > 1 && targetAddNames.length === 0) {
-        addToast(`Removed "${displayTrackTitle(localSong.track)}" from ${removePlaylists.length} playlists`);
+        addToast(`Removed ${quotedSong(localSong)} from ${removePlaylists.length} playlists`);
       } else {
-        addToast(`Added "${displayTrackTitle(localSong.track)}" to ${targetAddNames.length} playlist${targetAddNames.length === 1 ? '' : 's'}`);
+        addToast(`Added ${quotedSong(localSong)} to ${targetAddNames.length === 1 ? quoted(targetAddNames[0]) : countOf(targetAddNames.length, 'playlist')}`);
       }
     } catch (error) {
       console.error('Playlist update failed:', error);
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
       setPlaylistPicker(prev => prev ? { ...prev, busy: false } : prev);
     }
   }, [
-    addToast,
+    addToast, reportError,
     allSongsByKey,
     deletedSongKeySet,
     driveSongKeySet,
     ensureLocalSong,
-    persistPlaylistIndex,
     playlistPicker,
     playlistPickerState,
     queueSongForDownload,
@@ -2399,7 +2382,7 @@ function App() {
     player.event(liked ? 'song-like' : 'song-unlike', song, { userInitiated: true });
     // In the open player the heart on the cover already says so; a message would only cover it.
     const heartInView = getSongKey(player.currentSong || {}) === key && document.querySelector('.expanded-player');
-    if (!heartInView) addToast(liked ? `Liked "${displayTrackTitle(song.track)}"` : `Removed "${displayTrackTitle(song.track)}" from liked songs`, !liked && withUndo ? {
+    if (!heartInView) addToast(liked ? `Liked ${quotedSong(song)}` : `Removed ${quotedSong(song)} from Liked Songs`, !liked && withUndo ? {
       duration: TOAST_DURATIONS.undo, actionLabel: 'Undo', onAction: () => setSongLiked(song, true, false),
     } : undefined);
 
@@ -2411,18 +2394,15 @@ function App() {
       updateLikeFeedback(key, { liked, pending: false }, feedback);
       setActionError('');
       broadcastTabMessage('library-updated', { reason: liked ? 'song-like' : 'song-unlike' });
-      await enqueueSyncOutbox({ entityType: 'playlist-index', entityKey: 'playlists' });
     }).catch(error => {
       updateLikeFeedback(key, null, feedback);
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     }).finally(() => {
       if (likeWritesRef.current.get(key) === write) likeWritesRef.current.delete(key);
     });
     likeWritesRef.current.set(key, write);
     return write;
-  }, [addToast, ensureLocalSong, likedPlaylist, player, updateLikeFeedback]);
+  }, [addToast, reportError, ensureLocalSong, likedPlaylist, player, updateLikeFeedback]);
 
   const handleToggleLike = useCallback(song => {
     const key = getSongKey(song);
@@ -2443,51 +2423,15 @@ function App() {
     try {
       const deleted = await deletePlaylist(playlist.playlistKey);
       if (!deleted) {
-        addToast(`Playlist "${playlist.name}" not found.`);
+        addToast(`${quoted(playlist.name)} was already deleted`);
         setPlaylistToDelete(null);
         return;
-      }
-
-      let queuedForDrive = false;
-      if (DRIVE_FOLDER_ID && driveService.isAuthenticated) {
-        try {
-          await saveMyPlaylists({
-            driveService,
-            folderId: DRIVE_FOLDER_ID,
-            deletedKey: playlist.playlistKey,
-            snapshot: () => getPlaylistSnapshotForDrive({ excludePlaylistKeys: [LISTENING_HISTORY_KEY, playlist.playlistKey] }),
-          });
-          await enqueueSyncOutbox({
-            entityType: 'playlist-delete',
-            entityKey: playlist.playlistKey,
-            payload: { playlistKey: playlist.playlistKey, name: playlist.name },
-            status: 'done',
-          });
-        } catch (error) {
-          console.warn('Drive playlist deletion queued for retry:', error);
-          queuedForDrive = true;
-          await enqueueSyncOutbox({
-            entityType: 'playlist-delete',
-            entityKey: playlist.playlistKey,
-            payload: { playlistKey: playlist.playlistKey, name: playlist.name },
-            error: errorMessage(error),
-          });
-        }
-      } else if (DRIVE_FOLDER_ID) {
-        queuedForDrive = true;
-        await enqueueSyncOutbox({
-          entityType: 'playlist-delete',
-          entityKey: playlist.playlistKey,
-          payload: { playlistKey: playlist.playlistKey, name: playlist.name },
-        });
       }
 
       setActionError('');
       setDeletePlaylistError('');
       broadcastTabMessage('library-updated', { reason: 'playlist-delete' });
-      addToast(queuedForDrive
-        ? `Deleted "${playlist.name}" locally · Drive update queued`
-        : `Deleted playlist "${playlist.name}"`);
+      addToast(`Deleted ${quoted(playlist.name)}`);
 
       setPlaylistToDelete(null);
       // In place of the playlist's page, so Back does not return to a list that is gone.
@@ -2504,10 +2448,10 @@ function App() {
 
   const handleDeleteReadySong = useCallback(async (song) => {
     if (!DRIVE_FOLDER_ID) {
-      setActionError('Missing required config: VITE_DRIVE_FOLDER_ID.');
+      setActionError(NO_DRIVE_FOLDER);
       return;
     }
-    const confirmed = await confirmAction(`“${displayTrackTitle(song.track)}” is deleted from Drive and will not be downloaded again by itself.`, { title: 'Delete this song?', action: 'Delete', danger: true });
+    const confirmed = await confirmAction(`${quotedSong(song)} is deleted from Drive and will not be downloaded again by itself.`, { title: 'Delete this song?', action: 'Delete', danger: true });
     if (!confirmed) return;
 
     try {
@@ -2525,21 +2469,19 @@ function App() {
       }
       if (songInfoKeyRef.current === song.songKey) setSongInfo(null);
       setActionError('');
-      addToast(`Deleted "${displayTrackTitle(song.track)}" from Drive`);
+      addToast(`Deleted ${quotedSong(song)} from Drive`);
     } catch (error) {
       console.error('Ready delete failed:', error);
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     }
-  }, [addToast, duplicateSongKeySet, player, confirmAction, setSongInfo]);
+  }, [addToast, reportError, duplicateSongKeySet, player, confirmAction, setSongInfo]);
 
   const handleMarkDuplicate = useCallback(async song => {
     if (!DRIVE_FOLDER_ID) {
-      setActionError('Missing required config: VITE_DRIVE_FOLDER_ID.');
+      setActionError(NO_DRIVE_FOLDER);
       return;
     }
-    const confirmed = await confirmAction(`“${displayTrackTitle(song.track)}” leaves your library. Its file stays in Drive, and you can restore it from Duplicates.`, { title: 'Move to Duplicates?', action: 'Move' });
+    const confirmed = await confirmAction(`${quotedSong(song)} leaves your library. Its file stays in Drive, and you can restore it from Duplicates.`, { title: 'Move to Duplicates?', action: 'Move' });
     if (!confirmed) return;
     try {
       const entry = await driveService.addDuplicateSong(DRIVE_FOLDER_ID, song);
@@ -2547,40 +2489,36 @@ function App() {
       if (player.currentSongKey === song.songKey) player.stop();
       setSongInfo(null);
       setActionError('');
-      addToast(`Moved "${displayTrackTitle(song.track)}" to Duplicates`);
+      addToast(`Moved ${quotedSong(song)} to Duplicates`);
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     }
-  }, [addToast, player, confirmAction, setSongInfo]);
+  }, [addToast, reportError, player, confirmAction, setSongInfo]);
 
   const handleRestoreDuplicate = useCallback(async song => {
     if (!DRIVE_FOLDER_ID) {
-      setActionError('Missing required config: VITE_DRIVE_FOLDER_ID.');
+      setActionError(NO_DRIVE_FOLDER);
       return;
     }
     try {
       await driveService.removeDuplicateSong(DRIVE_FOLDER_ID, song);
       setDriveDuplicateSongs(prev => prev.filter(item => item.songKey !== song.songKey));
       setActionError('');
-      addToast(`Restored "${displayTrackTitle(song.track)}" to Ready`);
+      addToast(`Restored ${quotedSong(song)} to your library`);
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     }
-  }, [addToast]);
+  }, [addToast, reportError]);
 
   const handleRemoveAllDuplicates = useCallback(async () => {
     if (!DRIVE_FOLDER_ID) {
-      setActionError('Missing required config: VITE_DRIVE_FOLDER_ID.');
+      setActionError(NO_DRIVE_FOLDER);
       return;
     }
     if (isRemovingDuplicates) return;
     const targets = removableDuplicateSongs;
     if (!targets.length) return;
-    const confirmed = await confirmAction('The files go to the Drive trash, where you can get them back for 30 days. They will not be downloaded again.', { title: `Remove ${targets.length} ${targets.length === 1 ? 'duplicate' : 'duplicates'} from Drive?`, action: 'Remove', danger: true });
+    const confirmed = await confirmAction('The files go to the Drive trash, where you can get them back for 30 days. They will not be downloaded again.', { title: `Remove ${countOf(targets.length, 'duplicate')} from Drive?`, action: 'Remove', danger: true });
     if (!confirmed) return;
     setIsRemovingDuplicates(true);
     try {
@@ -2589,15 +2527,13 @@ function App() {
       setDriveDuplicateSongs(prev => prev.filter(item => !removedKeys.has(item.songKey)));
       if (removedKeys.has(player.currentSongKey)) player.stop();
       if (!failed.length) setActionError('');
-      addToast(failed.length ? `Removed ${removed.length}, ${failed.length} failed` : `Removed ${removed.length} duplicate${removed.length === 1 ? '' : 's'}`);
+      addToast(failed.length ? `Removed ${countOf(removed.length, 'duplicate')}, ${failed.length.toLocaleString()} failed` : `Removed ${countOf(removed.length, 'duplicate')}`);
     } catch (error) {
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     } finally {
       setIsRemovingDuplicates(false);
     }
-  }, [addToast, isRemovingDuplicates, player, confirmAction, removableDuplicateSongs]);
+  }, [addToast, reportError, isRemovingDuplicates, player, confirmAction, removableDuplicateSongs]);
 
   const handleSaveSongMetadata = useCallback(async (song, updates) => {
     const nextUpdates = Object.fromEntries(
@@ -2605,7 +2541,7 @@ function App() {
         .filter(field => Object.prototype.hasOwnProperty.call(updates || {}, field))
         .map(field => [field, String(updates[field] || '').trim()]),
     );
-    if (!nextUpdates.artist || !nextUpdates.track) {
+    if (nextUpdates.artist === '' || nextUpdates.track === '') {
       addToast('Artist and title are required.');
       return;
     }
@@ -2633,10 +2569,10 @@ function App() {
     setDriveDuplicateSongs(prev => prev.map(item => item.songKey === song.songKey ? { ...item, ...updated } : item));
     if (songInfoKeyRef.current === song.songKey) setSongInfo(updated); // an edit made elsewhere must not open the panel
     addToast(queuedForDrive
-      ? `Saved “${displayTrackTitle(updated.track)}” on this device. Drive follows shortly.`
+      ? `Saved ${quotedSong(updated)} on this device. Drive follows shortly.`
       : DRIVE_FOLDER_ID
-        ? `Saved “${displayTrackTitle(updated.track)}” in Drive`
-        : `Saved “${displayTrackTitle(updated.track)}” on this device only`);
+        ? `Saved ${quotedSong(updated)} in Drive`
+        : `Saved ${quotedSong(updated)} on this device only`);
   }, [addToast, setSongInfo]);
 
   const handleReconcileDriveIndex = useCallback(async () => {
@@ -2645,14 +2581,12 @@ function App() {
       const result = await driveService.syncSongIndex(DRIVE_FOLDER_ID);
       setDriveIndexSongs(prev => selectCanonicalDriveSongs(prev, result.songs, { isDev: import.meta.env.DEV }));
       setActionError('');
-      addToast(`Reconciled ${result.songs?.length || 0} Drive songs`);
+      addToast(`Drive checked, ${countOf(result.songs?.length || 0, 'song')} found`);
     } catch (error) {
       console.error('Drive reconciliation failed:', error);
-      const message = errorMessage(error);
-      setActionError(message);
-      addToast(message);
+      reportError(error);
     }
-  }, [addToast]);
+  }, [addToast, reportError]);
 
   const handleResetLocalLibrary = useCallback(async () => {
     const confirmed = await confirmAction(
@@ -2666,7 +2600,7 @@ function App() {
       window.location.reload();
     } catch (error) {
       console.error('Local library reset failed:', error);
-      setActionError(`Local library reset failed: ${errorMessage(error)}`);
+      setActionError(`This device was not reset. ${errorMessage(error)}`);
     }
   }, [confirmAction]);
 
@@ -2686,8 +2620,12 @@ function App() {
 
   const cardPlay = useEventCallback(handlePlaySong);
   const cardPrepare = useEventCallback(handlePrepare);
-  const cardQueue = useEventCallback(selected => { player.addToQueue(selected); addToast(`Added "${displayTrackTitle(selected.track)}" to queue`); });
-  const cardNext = useEventCallback(selected => { player.enqueueNext(selected); addToast(`Playing "${displayTrackTitle(selected.track)}" next`); });
+  const cardQueue = useEventCallback(selected => {
+    const songs = [selected].flat();
+    songs.forEach(song => player.addToQueue(song));
+    addToast(`Added ${songs.length === 1 ? quotedSong(songs[0]) : countOf(songs.length, 'song')} to queue`);
+  });
+  const cardNext = useEventCallback(selected => { player.enqueueNext(selected); addToast(`Playing ${quotedSong(selected)} next`); });
   const cardPlaylist = useEventCallback(openPlaylistPicker);
   const cardRemoveFromPlaylist = useEventCallback(handleRemoveFromActivePlaylist);
   const cardArtist = useEventCallback(song => goToMetadata('artist', song));
@@ -2701,7 +2639,7 @@ function App() {
   const cardReview = useEventCallback(setReviewSong);
   const cardSimilar = useEventCallback(setRecommendationTarget);
   const cardGetAgain = useEventCallback(async song => {
-    if (await confirmAction(`Your Mac downloads “${displayTrackTitle(song.track)}” and puts it back in Drive.`, { title: 'Get this song again?', action: 'Get it' })) handlePrepare(song);
+    if (await confirmAction(`Your Mac downloads ${quotedSong(song)} and puts it back in Drive.`, { title: 'Get this song again?', action: 'Get it again' })) handlePrepare(song);
   });
   // The song menu, for songs shown anywhere but on a tile.
   const [songMenu, setSongMenu] = useState(null); // { song, play }
@@ -2771,7 +2709,6 @@ function App() {
       .then(() => isAuthenticated && soundPack.syncFromDrive({ driveService, folderId: DRIVE_FOLDER_ID }))
       .catch(error => console.warn('Sound pack sync failed:', error));
   }, [isAskOpen, isAuthenticated]);
-  const playlistUploadRef = useRef(Promise.resolve());
   const saveAskPlaylist = async (name, songs) => {
     const existing = visiblePlaylists.find(playlist => playlist.name.toLowerCase() === name.toLowerCase());
     const inside = new Set((existing && playlistVisibleSongs.get(existing.playlistKey) || []).map(song => song.songKey));
@@ -2780,12 +2717,7 @@ function App() {
     const local = [];
     for (const song of added) local.push(await ensureLocalSong(song, ''));
     await addSongsToPlaylist(local, playlist.name);
-    // Saved on this device already; the Drive copy follows without holding up the answer.
-    const publish = () => {
-      broadcastTabMessage('library-updated', { reason: 'playlist-update' });
-      // One at a time, so a quick Undo cannot be overwritten by the save before it.
-      playlistUploadRef.current = playlistUploadRef.current.then(persistPlaylistIndex).catch(error => addToast(errorMessage(error)));
-    };
+    const publish = () => broadcastTabMessage('library-updated', { reason: 'playlist-update' });
     publish();
     return {
       name: playlist.name, playlistKey: playlist.playlistKey, created: !existing, added: added.length,
@@ -2801,7 +2733,7 @@ function App() {
     try {
       const saved = await saveAskPlaylist(name, songs);
       setSelectedPlaylistKey(saved.playlistKey);
-      addToast(saved.added ? `Saved “${saved.name}”` : `Already in “${saved.name}”`);
+      addToast(saved.added ? `Saved ${quoted(saved.name)}` : `Already in ${quoted(saved.name)}`);
     } catch (error) { addToast(errorMessage(error)); }
   };
   const addAskReply = reply => setAskMessages(list => [...list, { id: crypto.randomUUID(), role: 'assistant', ...reply }]);
@@ -2872,7 +2804,7 @@ function App() {
   const canSignOut = isAuthenticated || hasAuthorizedSession;
   const signOutButton = canSignOut && (
     <button type="button" className="icon-btn" onClick={signOut} disabled={isAuthorizing} title="Sign out of Google Drive" aria-label="Sign out of Google Drive">
-      <LogOut size={17} />
+      <LogOut size={20} />
     </button>
   );
   const playlistRows = (
@@ -2890,8 +2822,8 @@ function App() {
             {playlist.name}
           </button>
           {isDeletablePlaylist(playlist) && (
-            <button type="button" className="playlist-list__delete" onClick={() => setPlaylistToDelete(playlist)} title={`Delete "${playlist.name}"`} aria-label={`Delete "${playlist.name}" playlist`}>
-              <Trash2 size={15} />
+            <button type="button" className="playlist-list__delete" onClick={() => setPlaylistToDelete(playlist)} title={`Delete ${quoted(playlist.name)}`} aria-label={`Delete ${quoted(playlist.name)}`}>
+              <Trash2 size={16} />
             </button>
           )}
         </div>
@@ -2919,7 +2851,7 @@ function App() {
     </div>
   );
   const formatQuota = value => {
-    if (value !== null) return formatOfflineBytes(value);
+    if (value !== null) return formatBytes(value);
     return driveIndexesLoaded ? 'Unknown' : 'Loading…';
   };
   const soundMatch = getSoundMatchDisplay({ model: activeVectorModel, dimensions: activeVectorDimensions, vectorCount: libraryStats.analysed, readyCount: libraryStats.ready });
@@ -2994,12 +2926,12 @@ function App() {
             >
               <item.icon size={20} />
               <span>{item.label}</span>
-              {item.id === VIEWS.DOWNLOADS && activeDownloads > 0 && <small className="nav-item__count" title={`${activeDownloads} in progress`}>{activeDownloads.toLocaleString()}</small>}
+              {item.id === VIEWS.DOWNLOADS && activeDownloads > 0 && <small className="nav-item__count" title={`${activeDownloads.toLocaleString()} in progress`}>{activeDownloads.toLocaleString()}</small>}
             </button>
           ))}
           <button type="button" className={`nav-item${isTasteProfileOpen ? ' is-current' : ''}`} onClick={() => setIsTasteProfileOpen(true)}>
             <UserRound size={20} />
-            <span>Taste</span>
+            <span>Your taste</span>
           </button>
           <button
             type="button"
@@ -3014,7 +2946,7 @@ function App() {
         <section className="sidebar__playlists" aria-label="Playlists">
           <header>
             <h2>Playlists</h2>
-            <button type="button" className="icon-btn" onClick={() => openPlaylistPicker(null)} aria-label="Create playlist" title="Create playlist"><Plus size={18} /></button>
+            <button type="button" className="icon-btn" onClick={() => openPlaylistPicker(null)} aria-label="New playlist" title="New playlist"><Plus size={20} /></button>
           </header>
           {playlistRows}
         </section>
@@ -3041,7 +2973,7 @@ function App() {
           hasLocalData={allSongs.length > 0}
           readyCount={libraryStats.ready}
           searchQuery={searchQuery}
-          placeholder={view === VIEWS.EXPLORE ? 'Search inside Explore' : 'Songs, artists, albums'}
+          placeholder={view === VIEWS.EXPLORE ? 'Search Explore' : 'Songs, artists, albums'}
           onSearchChange={value => {
             const searchesInPlace = view === VIEWS.EXPLORE || (view === VIEWS.LIBRARY && !selectedPlaylistKey && !route.filter);
             if (value.trim() && !searchesInPlace) navigate('/ready', { params: new URLSearchParams({ q: value }), replace: true });
@@ -3057,7 +2989,12 @@ function App() {
         />
         {!isOnline && (
           <div className="sync-banner sync-banner--offline" role="status">
-            <span>You are offline. Songs saved on this device still play.</span>
+            <span>You are offline. Songs saved on this device still play.{waitingPlaylists.length > 0 && ' Your playlist changes are sent when you are back online.'}</span>
+          </div>
+        )}
+        {isOnline && waitingPlaylists.some(item => item.attempts > 0) && (
+          <div className="sync-banner sync-banner--offline" role="status">
+            <span>Your playlist changes are saved on this device. They could not be sent yet and are tried again by themselves.</span>
           </div>
         )}
         {(isSyncing || (bannerError && (localDbError || driveLoadError || actionError || player.error || isTestSession || (!isUiPreview && !String(authError || '').startsWith('Drive connection paused'))))) && (
@@ -3066,7 +3003,7 @@ function App() {
             syncStatus={bannerStatus}
             error={Boolean(bannerError) && !(isTestSession && bannerError === authError)}
             onSync={handleSyncLibrary}
-            actionLabel={!isAuthenticated ? 'Reconnect Drive' : localDbError ? 'Reset local library' : driveLoadError ? 'Retry' : ''}
+            actionLabel={!isAuthenticated ? 'Reconnect Drive' : localDbError ? 'Reset local library' : driveLoadError ? 'Try again' : ''}
             onAction={!isAuthenticated ? login : localDbError ? handleResetLocalLibrary : driveLoadError ? () => { if (driveIndexError) setDriveRetry(tick => tick + 1); if (driveJobError) refreshDownloadJobs(); } : undefined}
             actionDisabled={isAuthorizing}
           />
@@ -3097,7 +3034,7 @@ function App() {
                 title="Your playlists"
                 action={visiblePlaylists.length > 4 ? (
                   <button type="button" className="text-btn" onClick={() => goTo(VIEWS.LIBRARY, 'playlists')}>
-                    See all {visiblePlaylists.length}
+                    Show all {visiblePlaylists.length.toLocaleString()}
                   </button>
                 ) : null}
                 items={visiblePlaylists.slice(0, 12)}
@@ -3128,7 +3065,7 @@ function App() {
                 <Music2 size={40} />
                 <h3>Your library is empty</h3>
                 <p>Songs appear here once your Drive has synced. You can also add your own files.</p>
-                <button type="button" className="btn-primary" onClick={() => fileInputRef.current?.click()} disabled={isImporting}><FolderPlus size={18} />Import music</button>
+                <button type="button" className="btn-primary" onClick={() => fileInputRef.current?.click()} disabled={isImporting}><FolderPlus size={16} /> Import music</button>
               </div>
             )}
           </>
@@ -3142,7 +3079,7 @@ function App() {
                 <p>Your Mac fetches requested songs and puts them in Drive.</p>
               </div>
               <button type="button" className="btn-primary" onClick={() => fileInputRef.current?.click()} disabled={isImporting}>
-                <FolderPlus size={18} /> {isImporting ? 'Importing…' : 'Import a file'}
+                <FolderPlus size={16} /> {isImporting ? 'Importing…' : 'Import music'}
               </button>
             </header>
             <MacWorkerTasksPanel
@@ -3152,7 +3089,7 @@ function App() {
               canonicalRecordCount={(safeLibraryData.downloadJobs || []).length}
               onRetry={song => handleQueueDownload(song, { allowRedownload: true })}
               onReview={song => setReviewSong(allSongsByKey.get(song.songKey) || song)}
-              onRefresh={async () => { if (await refreshDownloadJobs()) addToast('Requests are up to date.', 'success'); }}
+              onRefresh={async () => { if (await refreshDownloadJobs()) addToast('Requests are up to date'); }}
             />
             <DownloadStatusPanel
               playableSongs={driveReadySongs}
@@ -3168,8 +3105,8 @@ function App() {
                 <button type="button" className="text-btn" onClick={() => setShowStoragePanel(true)}>Storage details</button>
               </header>
               <dl className="facts">
-                <div><dt>Ready to play</dt><dd>{libraryStats.ready.toLocaleString()} {libraryStats.ready === 1 ? 'song' : 'songs'}</dd></div>
-                <div><dt>Music folder</dt><dd>{driveIndexesLoaded ? formatOfflineBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
+                <div><dt>Ready to play</dt><dd>{countOf(libraryStats.ready, 'song')}</dd></div>
+                <div><dt>Music folder</dt><dd>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
                 <div><dt>Free in Drive</dt><dd>{formatQuota(quotaFree)}</dd></div>
               </dl>
             </section>
@@ -3223,27 +3160,27 @@ function App() {
                       ? filterLabel
                       : isMissingPlaylist
                         ? 'Playlist not found'
-                        : (selectedPlaylist?.name || (isYouTubeLink ? 'From YouTube' : trimmedLibraryQuery ? `Results for “${trimmedLibraryQuery}”` : 'Library'))}
+                        : (selectedPlaylist?.name || (isYouTubeLink ? 'From YouTube' : trimmedLibraryQuery ? `Results for ${quoted(trimmedLibraryQuery)}` : 'Library'))}
                   </h1>
                   {!isMissingPlaylist && !isYouTubeLink && filteredLibrarySongs.length > 0 && !libraryTab && (
                     <p>
                       {!selectedPlaylist && !route.filter && !trimmedLibraryQuery
-                        ? `${libraryStats.ready.toLocaleString()} ${libraryStats.ready === 1 ? 'song' : 'songs'} ready to play`
-                        : `${filteredLibrarySongs.length.toLocaleString()} ${filteredLibrarySongs.length === 1 ? 'song' : 'songs'}`}
+                        ? `${countOf(libraryStats.ready, 'song')} ready to play`
+                        : `${countOf(filteredLibrarySongs.length, 'song')}`}
                       {showsRequests && (trimmedLibraryQuery || catalogueMatches > 0) && `: ${readyMatches.toLocaleString()} ready, ${catalogueMatches.toLocaleString()} to request`}
                     </p>
                   )}
-                  {libraryTab && <p>{`${libraryGroups.length.toLocaleString()} ${libraryTab}`}</p>}
+                  {libraryTab && <p>{countOf(libraryGroups.length, libraryTab.slice(0, -1))}</p>}
                 </div>
                 {!isMissingPlaylist && (
                   <div className="page-head__tools">
                     {(selectedPlaylist || route.filter) && (
                       <div className="search-box">
-                        <Search size={18} className="search-box__icon" />
+                        <Search size={16} className="search-box__icon" />
                         <input
                           type="search"
                           placeholder="Find in this list"
-                          aria-label={selectedPlaylist ? `Filter songs in ${selectedPlaylist.name}` : 'Filter songs'}
+                          aria-label="Find in this list"
                           value={activeLibraryQuery}
                           onChange={event => setActiveLibraryQuery(event.target.value)}
                           autoComplete="off"
@@ -3251,12 +3188,12 @@ function App() {
                       </div>
                     )}
                     {selectedPlaylist && isDeletablePlaylist(selectedPlaylist) && (
-                      <button type="button" className="icon-btn" onClick={() => setPlaylistToDelete(selectedPlaylist)} title="Delete playlist" aria-label={`Delete playlist "${selectedPlaylist.name}"`}>
-                        <Trash2 size={18} />
+                      <button type="button" className="icon-btn" onClick={() => setPlaylistToDelete(selectedPlaylist)} title={`Delete ${quoted(selectedPlaylist.name)}`} aria-label={`Delete ${quoted(selectedPlaylist.name)}`}>
+                        <Trash2 size={20} />
                       </button>
                     )}
                     {libraryTab === 'playlists' && (
-                      <button type="button" className="panel-action-btn" onClick={() => openPlaylistPicker(null)}><Plus size={18} /> New playlist</button>
+                      <button type="button" className="panel-action-btn" onClick={() => openPlaylistPicker(null)}><Plus size={16} /> New playlist</button>
                     )}
                     {!libraryTab && !isYouTubeLink && filteredLibrarySongs.length > 0 && (
                       <button type="button" className="btn-primary" onClick={() => handlePlaySong(filteredLibrarySongs[0], filteredLibrarySongs)} aria-label="Play all">
@@ -3269,7 +3206,13 @@ function App() {
 
               {!selectedPlaylist && !route.filter && !isMissingPlaylist && !isYouTubeLink && libraryTabs}
 
-              {libraryTab ? (
+              {libraryTab && libraryGroups.length === 0 ? (
+                <div className="empty-state">
+                  <ListMusic size={40} />
+                  <h3>No {libraryTab} yet</h3>
+                  <p>{libraryTab === 'playlists' ? 'Make one with New playlist, or import your music.' : 'They appear here once songs are in your Drive.'}</p>
+                </div>
+              ) : libraryTab ? (
                 <>
                   <VirtualSongGrid
                     songs={libraryGroups}
@@ -3311,14 +3254,14 @@ function App() {
                   <p>
                     {trimmedLibraryQuery
                       ? (selectedPlaylist
-                        ? `No songs matching "${trimmedLibraryQuery}" in ${selectedPlaylist.name}.`
+                        ? `No songs matching ${quoted(trimmedLibraryQuery)} in ${quoted(selectedPlaylist.name)}.`
                         : route.filter
-                          ? `No songs matching "${trimmedLibraryQuery}" in ${filterLabel}.`
+                          ? `No songs matching ${quoted(trimmedLibraryQuery)} in ${quoted(filterLabel)}.`
                           : catalogueLoading
                             ? 'Searching library and catalogue…'
-                            : `No library or catalogue songs matching "${trimmedLibraryQuery}".`)
+                            : `Nothing in your library or the catalogue matches ${quoted(trimmedLibraryQuery)}.`)
                       : (route.filter
-                        ? `No songs found for ${filterLabel}.`
+                        ? `No songs for ${quoted(filterLabel)}.`
                         : selectedPlaylist
                           ? 'Hold or right-click a song and choose Add to playlist.'
                           : 'Songs appear here once they are in your Drive.')}
@@ -3344,12 +3287,12 @@ function App() {
             <header className="page-head">
               <div>
                 <h1>Library</h1>
-                <p>{libraryStats.duplicates.toLocaleString()} {libraryStats.duplicates === 1 ? 'song' : 'songs'} you marked as duplicate, kept out of your library.</p>
+                <p>{countOf(libraryStats.duplicates, 'song')} you marked as {libraryStats.duplicates === 1 ? 'a duplicate' : 'duplicates'}, kept out of your library.</p>
               </div>
               <div className="page-head__tools">
                 <div className="search-box">
-                  <Search size={18} className="search-box__icon" />
-                  <input type="search" placeholder="Find" aria-label="Filter duplicate songs" value={duplicatesFilterQuery} onChange={event => setDuplicatesFilterQuery(event.target.value)} autoComplete="off" />
+                  <Search size={16} className="search-box__icon" />
+                  <input type="search" placeholder="Find in this list" aria-label="Find in duplicates" value={duplicatesFilterQuery} onChange={event => setDuplicatesFilterQuery(event.target.value)} autoComplete="off" />
                 </div>
                 {removableDuplicateSongs.length > 0 && filteredDuplicateSongs.length > 0 && (
                   <button
@@ -3357,7 +3300,7 @@ function App() {
                     className="panel-action-btn panel-action-btn--danger"
                     onClick={handleRemoveAllDuplicates}
                     disabled={isRemovingDuplicates}
-                    title={`Remove ${removableDuplicateSongs.length.toLocaleString()} duplicate ${removableDuplicateSongs.length === 1 ? 'track' : 'tracks'} stored in Drive`}
+                    title={`Remove ${countOf(removableDuplicateSongs.length, 'duplicate song')} from Drive`}
                   >
                     {isRemovingDuplicates ? 'Removing…' : `Remove ${removableDuplicateSongs.length.toLocaleString()} from Drive`}
                   </button>
@@ -3368,8 +3311,8 @@ function App() {
             {filteredDuplicateSongs.length === 0 ? (
               <div className="empty-state">
                 <Copy size={40} />
-                <h3>{trimmedDuplicatesQuery ? 'No matching duplicates' : 'No duplicates'}</h3>
-                <p>{trimmedDuplicatesQuery ? `No duplicate songs matching "${trimmedDuplicatesQuery}".` : 'Hold or right-click a song and choose Mark as duplicate to move it here.'}</p>
+                <h3>{trimmedDuplicatesQuery ? 'Nothing found' : 'No duplicates'}</h3>
+                <p>{trimmedDuplicatesQuery ? `No duplicates matching ${quoted(trimmedDuplicatesQuery)}.` : 'Hold or right-click a song and choose Mark as duplicate to move it here.'}</p>
               </div>
             ) : (
               <>
@@ -3387,12 +3330,12 @@ function App() {
             <header className="page-head">
               <div>
                 <h1>Library</h1>
-                <p>{deletedSongs.length.toLocaleString()} {deletedSongs.length === 1 ? 'song' : 'songs'} you deleted. Tap one to get it again.</p>
+                <p>{countOf(deletedSongs.length, 'song')} you deleted. Tap one to get it again.</p>
               </div>
               <div className="page-head__tools">
                 <div className="search-box">
-                  <Search size={18} className="search-box__icon" />
-                  <input type="search" placeholder="Find" aria-label="Filter deleted songs" value={deletedFilterQuery} onChange={event => setDeletedFilterQuery(event.target.value)} autoComplete="off" />
+                  <Search size={16} className="search-box__icon" />
+                  <input type="search" placeholder="Find in this list" aria-label="Find in deleted" value={deletedFilterQuery} onChange={event => setDeletedFilterQuery(event.target.value)} autoComplete="off" />
                 </div>
               </div>
             </header>
@@ -3400,8 +3343,8 @@ function App() {
             {filteredDeletedSongs.length === 0 ? (
               <div className="empty-state">
                 <Trash2 size={40} />
-                <h3>{deletedFilterQuery.trim() ? 'No matching songs' : 'No deleted songs'}</h3>
-                <p>{deletedFilterQuery.trim() ? `No deleted songs matching "${deletedFilterQuery.trim()}".` : 'Songs you delete are listed here, so you can get them again.'}</p>
+                <h3>{deletedFilterQuery.trim() ? 'Nothing found' : 'No deleted songs'}</h3>
+                <p>{deletedFilterQuery.trim() ? `No deleted songs matching ${quoted(deletedFilterQuery.trim())}.` : 'Songs you delete are listed here, so you can get them again.'}</p>
               </div>
             ) : (
               <VirtualSongGrid songs={filteredDeletedSongs} renderSong={song => renderSongCard(song, null, { onPlay: cardGetAgain })} />
@@ -3423,8 +3366,8 @@ function App() {
                 isQueueOpen={showQueue}
                 onPlaySong={(song) => handlePlaySong(song, driveReadySongs)}
                 onPlayGroup={(groupSongs) => groupSongs.length && handlePlaySong(groupSongs[0], groupSongs)}
-                onAddToQueue={(song) => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
-                onAddAllToQueue={list => { list.forEach(song => player.addToQueue(song)); addToast(`Added ${list.length} ${list.length === 1 ? 'song' : 'songs'} to queue`); }}
+                onAddToQueue={cardQueue}
+                onAddAllToQueue={cardQueue}
               />
             </Suspense>
           </AsyncBoundary>
@@ -3432,22 +3375,15 @@ function App() {
       </main>
 
       {showStoragePanel && (
-        <div className="modal-backdrop" role="presentation" onClick={() => setShowStoragePanel(false)}>
-          <section ref={storageDialogRef} className="storage-panel" role="dialog" aria-modal="true" aria-label="Storage dashboard" tabIndex={-1} onClick={event => event.stopPropagation()}>
-            <div className="panel-header">
-              <h2>Storage</h2>
-              <button data-dialog-autofocus className="icon-btn" onClick={() => setShowStoragePanel(false)} aria-label="Close storage dashboard">
-                <X size={18} />
-              </button>
-            </div>
+        <Dialog className="storage-panel" title="Storage" onClose={() => setShowStoragePanel(false)}>
             <div className="panel-body">
               <dl className="facts">
-                <div><dt>Music folder in Drive</dt><dd>{driveIndexesLoaded ? formatOfflineBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
+                <div><dt>Music folder in Drive</dt><dd>{driveIndexesLoaded ? formatBytes(driveFolderUsedBytes) : 'Loading…'}</dd></div>
                 <div><dt>Drive used</dt><dd>{formatQuota(quotaUsed)}</dd></div>
                 <div><dt>Drive free</dt><dd>{formatQuota(quotaFree)}</dd></div>
                 <div>
                   <dt>Saved on this device</dt>
-                  <dd>{offlineStorageSummary ? `${formatOfflineBytes(offlineStorageSummary.offlineBytes)} of ${formatOfflineBytes(offlineStorageSummary.budget)}, ${offlineStorageSummary.songCount} ${offlineStorageSummary.songCount === 1 ? 'song' : 'songs'}` : 'Loading…'}</dd>
+                  <dd>{offlineStorageSummary ? `${formatBytes(offlineStorageSummary.offlineBytes)} of ${formatBytes(offlineStorageSummary.budget)}, ${countOf(offlineStorageSummary.songCount, 'song')}` : 'Loading…'}</dd>
                 </div>
                 <div><dt>Songs in no playlist</dt><dd>{readyFolderSongs.length.toLocaleString()}</dd></div>
                 <div><dt>Playlist songs not in Drive</dt><dd>{missingRequiredSongs.length.toLocaleString()}</dd></div>
@@ -3465,7 +3401,7 @@ function App() {
                 {largestReadySongs.map(song => (
                   <button key={song.songKey} type="button" className="storage-list__row" onClick={() => setSongInfo(song)}>
                     <span className="track-row__name"><strong>{displayTrackTitle(song.track)}</strong><small>{song.artist}</small></span>
-                    <em>{formatOfflineBytes(song.size)}</em>
+                    <em>{formatBytes(song.size)}</em>
                   </button>
                 ))}
               </div>
@@ -3487,19 +3423,11 @@ function App() {
                 </AsyncBoundary>
               </details>
             </div>
-          </section>
-        </div>
+        </Dialog>
       )}
 
       {playlistPicker && (
-        <div className="modal-backdrop" role="presentation" onClick={() => !playlistPicker.busy && setPlaylistPicker(null)}>
-          <section ref={playlistDialogRef} className="playlist-picker" role="dialog" aria-modal="true" aria-label={playlistPicker.song ? 'Manage playlists' : 'Create playlist'} tabIndex={-1} onClick={event => event.stopPropagation()}>
-            <div className="panel-header">
-              <h2>{playlistPicker.song ? 'Add to playlists' : 'New playlist'}</h2>
-              <button data-dialog-autofocus className="icon-btn" onClick={() => setPlaylistPicker(null)} aria-label="Close playlist picker" disabled={playlistPicker.busy}>
-                <X size={18} />
-              </button>
-            </div>
+        <Dialog className="playlist-picker" title={playlistPicker.song ? 'Add to playlist' : 'New playlist'} busy={playlistPicker.busy} onClose={() => setPlaylistPicker(null)}>
             <form
               className="playlist-picker__form"
               onSubmit={event => {
@@ -3508,7 +3436,7 @@ function App() {
               }}
             >
               {playlistPicker.song && <><div className="playlist-picker__song">
-                <AsyncArtworkImage song={playlistPicker.song} className="playlist-picker__song-art" size={100} sizes="52px" />
+                <AsyncArtworkImage song={playlistPicker.song} className="playlist-picker__song-art" size={96} sizes="48px" alt="" />
                 <div>
                   <strong>{displayTrackTitle(playlistPicker.song.track)}</strong>
                   <span>{playlistPicker.song.artist}</span>
@@ -3616,20 +3544,19 @@ function App() {
                   : (playlistPicker.busy ? 'Creating…' : 'Create')}
               </button>
             </form>
-          </section>
-        </div>
+        </Dialog>
       )}
 
       {route.panel === 'ask' && (
         <AsyncBoundary label="Ask" variant="modal" onDismiss={() => closePanel('ask')}>
-          <Suspense fallback={<div className="queue-loading" role="status">Loading…</div>}>
+          <Suspense fallback={<DialogLoading side />}>
             <AskPanel
               messages={askMessages}
               busy={askBusy}
               suggestions={askSuggestions}
               onSend={sendAsk}
               onPlay={(song, songs) => handlePlaySong(song, songs, { sourceType: 'mix', sourceId: 'ask' })}
-              onQueue={songs => { songs.forEach(song => player.addToQueue(song)); addToast(`Added ${songs.length} songs to queue`); }}
+              onQueue={cardQueue}
               onOpenPlaylist={key => { setSelectedPlaylistKey(key); setPlaylistFilterQuery(''); }}
               onUndo={undoAsk}
               onClose={() => closePanel('ask')}
@@ -3639,8 +3566,8 @@ function App() {
       )}
 
       {showQueue && (
-        <AsyncBoundary label="the Queue panel" variant="modal" onDismiss={() => setShowQueue(false)}>
-          <Suspense fallback={<div className="queue-loading" role="status">Loading queue…</div>}>
+        <AsyncBoundary label="Queue" variant="modal" onDismiss={() => setShowQueue(false)}>
+          <Suspense fallback={<DialogLoading side />}>
             <QueuePanel player={player} jobBySongKey={jobBySongKey} onClose={() => setShowQueue(false)} onRetry={handlePrepare} addToast={addToast} />
           </Suspense>
         </AsyncBoundary>
@@ -3654,8 +3581,8 @@ function App() {
           listeningMemory={listeningMemoryView}
           onClose={() => setSongInfo(null)}
           onPlay={song => handlePlaySong(song, [song])}
-          onPlayNext={song => { player.enqueueNext(song); addToast(`Playing "${displayTrackTitle(song.track)}" next`); }}
-          onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
+          onPlayNext={cardNext}
+          onAddToQueue={cardQueue}
           onAddToPlaylist={openPlaylistPicker}
           onReview={song => { setReviewSong(allSongsByKey.get(song.songKey) || song); }}
           onDelete={songInfo.driveFileId && !songInfo.isDeleted && !deletedSongKeySet.has(songInfo.songKey) ? handleDeleteReadySong : undefined}
@@ -3672,7 +3599,12 @@ function App() {
           onPrepare={handlePrepare}
           isDownloading={downloadingKeys.has(songInfo.songKey)}
         />
-      ) : <ConfirmDialog message="Choose a song to view its information." onConfirm={() => setSongInfo(null)} onClose={() => setSongInfo(null)} />)}
+      ) : (
+        <Dialog className="confirm-dialog" title="Song info" onClose={() => setSongInfo(null)}>
+          <p className="confirm-dialog__message">Nothing is playing. Choose a song to see its details.</p>
+          <div className="modal-footer"><button type="button" data-dialog-autofocus className="btn-primary" onClick={() => setSongInfo(null)}>Close</button></div>
+        </Dialog>
+      ))}
       {reviewSong && (
         <SongReviewPanel
           song={reviewSong}
@@ -3713,7 +3645,7 @@ function App() {
           onDragLeave={() => setDraggedSong({ ...draggedSong, over: false })}
           onDrop={event => { event.preventDefault(); setDraggedSong(null); saveStreamToDrive(draggedSong.song); }}
         >
-          <CloudUpload size={22} /> Drop here to save to Drive
+          <CloudDownload size={22} /> Drop here to save to Drive
         </div>
       )}
       <PlayerBar
@@ -3761,7 +3693,7 @@ function App() {
 
       {isEqOpen && (
         <AsyncBoundary label="Equalizer" variant="modal" onDismiss={() => setIsEqOpen(false)}>
-          <Suspense fallback={<div className="modal-overlay"><div className="async-boundary async-boundary--modal" role="status">Loading equalizer…</div></div>}>
+          <Suspense fallback={<DialogLoading />}>
             <EqualizerModal
               isOpen
               onClose={() => setIsEqOpen(false)}
@@ -3778,30 +3710,31 @@ function App() {
       )}
 
       {recommendationTarget && (
-        <AsyncBoundary label="Recommendations" variant="modal" onDismiss={() => setRecommendationTarget(null)}>
-          <Suspense fallback={null}>
+        <AsyncBoundary label="Similar songs" variant="modal" onDismiss={() => setRecommendationTarget(null)}>
+          <Suspense fallback={<DialogLoading />}>
             <RecommendationsModal
               isOpen
               onClose={() => setRecommendationTarget(null)}
-              targetSong={recommendationTarget}
+              targetSong={allSongsByKey.get(recommendationTarget.songKey) || recommendationTarget}
               librarySongs={exploreLibrarySongs}
               onRecommendationShown={handleRecommendationShown}
               onPlaySong={song => handlePlaySong(song, [song], { sourceType: 'mix', sourceId: getSongKey(recommendationTarget) })}
-              onAddToQueue={song => { player.addToQueue(song); addToast(`Added "${displayTrackTitle(song.track)}" to queue`); }}
+              onAddToQueue={cardQueue}
             />
           </Suspense>
         </AsyncBoundary>
       )}
 
       {isTasteProfileOpen && (
-        <AsyncBoundary label="Taste Profile" variant="modal" onDismiss={() => setIsTasteProfileOpen(false)}>
-          <Suspense fallback={<div className="modal-overlay"><div className="async-boundary async-boundary--modal" role="status">Loading taste profile…</div></div>}>
+        <AsyncBoundary label="Your taste" variant="modal" onDismiss={() => setIsTasteProfileOpen(false)}>
+          <Suspense fallback={<DialogLoading />}>
             <TasteProfileModal
               isOpen
               onClose={() => setIsTasteProfileOpen(false)}
               libraryStats={libraryStats}
               librarySummary={canonicalLibrarySummary}
               listeningMemory={listeningMemoryView}
+              playsSince={playsSince}
               songs={exploreLibrarySongs}
               likedSongKeys={canonicalLikedKeys}
               gemmaVectors={gemmaVectors}
@@ -3819,8 +3752,8 @@ function App() {
       )}
 
       {playlistToDelete && (
-        <AsyncBoundary label="Delete Playlist" variant="modal" onDismiss={() => { if (!isDeletingPlaylist) { setDeletePlaylistError(''); setPlaylistToDelete(null); } }}>
-          <Suspense fallback={null}>
+        <AsyncBoundary label="Delete playlist" variant="modal" onDismiss={() => { if (!isDeletingPlaylist) { setDeletePlaylistError(''); setPlaylistToDelete(null); } }}>
+          <Suspense fallback={<DialogLoading />}>
             <DeletePlaylistModal
               isOpen={Boolean(playlistToDelete)}
               playlist={playlistToDelete}
@@ -3864,23 +3797,23 @@ function App() {
           {[
             { icon: Download, label: 'Downloads', note: activeDownloads ? `${activeDownloads.toLocaleString()} in progress` : '', run: () => goTo(VIEWS.DOWNLOADS) },
             { icon: UserRound, label: 'Your taste', run: () => setIsTasteProfileOpen(true) },
-            { icon: Sliders, label: 'Equalizer', note: player.eqEnabled ? 'On' : 'Off', run: () => setIsEqOpen(true) },
+            { icon: SlidersVertical, label: 'Equalizer', note: player.eqEnabled ? 'On' : 'Off', run: () => setIsEqOpen(true) },
             { icon: HardDrive, label: 'Storage', run: () => setShowStoragePanel(true) },
             { icon: FolderPlus, label: isImporting ? 'Importing…' : 'Import music', disabled: isImporting, run: () => fileInputRef.current?.click() },
             { icon: RefreshCw, label: 'Refresh', note: 'Get the newest version', disabled: isImporting, run: handleRefreshApp },
           ].map(({ icon: Icon, label, note, disabled, run }) => (
             <button key={label} type="button" className="more-list__row" disabled={disabled} onClick={() => { closeMobileMore(); run(); }}>
-              <Icon size={21} />
+              <Icon size={20} />
               <span>{label}</span>
               {note && <small>{note}</small>}
-              <ChevronRight size={18} className="more-list__go" />
+              <ChevronRight size={16} className="more-list__go" />
             </button>
           ))}
           <div className="more-list__foot">
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
             {canSignOut && (
               <button type="button" className="panel-action-btn" onClick={() => { closeMobileMore(); signOut(); }} disabled={isAuthorizing}>
-                <LogOut size={17} /> Sign out
+                <LogOut size={16} /> Sign out
               </button>
             )}
           </div>

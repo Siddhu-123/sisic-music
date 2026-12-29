@@ -1,5 +1,6 @@
 import { getSongKey, normalizeText } from '../songIdentity.js';
 import { displayTrackTitle } from './titleClean.js';
+import { countOf } from '../utils/format.js';
 
 export const CHART_COUNTRIES = [['in', 'India'], ['au', 'Australia'], ['us', 'USA'], ['gb', 'UK']];
 
@@ -14,6 +15,17 @@ export function readYouTubeLink(text) {
   if (list && !list.startsWith('RD')) return { type: 'playlist', id: list };
   const id = host === 'youtu.be' ? url.pathname.slice(1) : url.searchParams.get('v') || url.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)/)?.[1];
   return /^[\w-]{11}$/.test(id || '') ? { type: 'video', id } : null;
+}
+
+/** What a YouTube answer holds, for under its title. How much of a long playlist was looked at is always said. */
+export function youTubeSummary({ missing = 0, partOf = 0, checked = 0 }, songs, isPlaylist) {
+  const read = partOf ? ` from the first ${checked.toLocaleString()} of ${partOf.toLocaleString()}` : '';
+  if (!songs.length) {
+    return missing ? `None of the ${partOf ? `first ${checked.toLocaleString()} of ${partOf.toLocaleString()}` : missing.toLocaleString()} songs of this playlist can be played on YouTube.` : 'No songs found on YouTube.';
+  }
+  const unavailable = missing ? `, ${missing.toLocaleString()} not available on YouTube` : '';
+  if (songs.length === 1 && !isPlaylist) return songs[0].driveFileId ? 'Already in your library' : 'Tap it to play it';
+  return `${countOf(songs.length, 'song')}${read}, ${songs.filter(song => song.driveFileId).length.toLocaleString()} in your library${unavailable}`;
 }
 
 const asked = new Map();

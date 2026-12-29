@@ -1,5 +1,7 @@
 import { displayTrackTitle } from '../services/titleClean.js';
 import { useState } from 'react';
+import { CheckCircle2 } from 'lucide-react';
+import { countOf, showMore } from '../utils/format.js';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { downloadStatusText } from './componentUtils.jsx';
 
@@ -36,7 +38,7 @@ export function DownloadStatusPanel({
             id={`download-tab-${item.id}`}
             aria-controls="download-tabpanel"
             tabIndex={tab === item.id ? 0 : -1}
-            title={`${item.songs.length.toLocaleString()} ${item.songs.length === 1 ? 'song' : 'songs'} in ${item.label.toLowerCase()}`}
+            title={`${countOf(item.songs.length, 'song')} in ${item.label.toLowerCase()}`}
             onKeyDown={event => {
               if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
               event.preventDefault();
@@ -60,9 +62,9 @@ export function DownloadStatusPanel({
         aria-labelledby={`download-tab-${activeTab.id}`}
         tabIndex={0}
       >
-        <p className="block__note">{activeTab.id === 'manual' ? 'Your Mac could not find these. Import an audio file, or let it try again.' : 'Request a song and your Mac will try to find it.'}</p>
+        <p className="block__note">{activeTab.id === 'manual' ? 'Your Mac could not find these. Import an audio file, or let it try again.' : 'Save a song to Drive and your Mac will try to find it.'}</p>
         {activeTab.songs.length === 0 ? (
-          <div className="block__empty">Nothing here.</div>
+          <div className="empty-state is-short"><CheckCircle2 size={40} /><h3>Nothing here</h3></div>
         ) : (
           activeTab.songs.slice(0, limit).map(song => {
             const readySong = playableSongs.find(item => item.songKey === song.songKey) || (song.driveFileId ? song : null);
@@ -80,14 +82,14 @@ export function DownloadStatusPanel({
                 <button type="button" className="panel-action-btn" onClick={() => onRetry(song)}>Try again</button>
               )}
               {activeTab.id === 'notQueued' && onQueue && (
-                <button type="button" className="panel-action-btn" onClick={() => onQueue(song)}>Request</button>
+                <button type="button" className="panel-action-btn" onClick={() => onQueue(song)}>Save to Drive</button>
               )}
               </div>
             </article>
           ); })
         )}
         {activeTab.songs.length > limit && (
-          <button type="button" className="load-more-btn" onClick={() => setLimit(value => value + PAGE_SIZE)}>Show more ({(activeTab.songs.length - limit).toLocaleString()} left)</button>
+          <button type="button" className="load-more-btn" onClick={() => setLimit(value => value + PAGE_SIZE)}>{showMore(activeTab.songs.length - limit)}</button>
         )}
       </div>
     </section>

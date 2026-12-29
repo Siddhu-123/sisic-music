@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { computeListenedSeconds } from './libraryStats.js';
 import { PlaybackController, QUEUE_STORAGE_KEY, readStoredQueue } from './PlaybackController.js';
 import { MAX_FOLLOW_RATE_STEP, incomingStartPosition, phaseErrorSeconds } from './djBeatMath.js';
 
@@ -1927,4 +1928,84 @@ test('moving a song while shuffled keeps the original order for when shuffle goe
   c.toggleShuffle(); c.toggleShuffle();
   assert.equal(c.state.shuffleMode, 'off');
   assert.deepEqual(c.state.queue.map(song => song.songKey), original);
+});
+
+test('a song picked from a list is that song, wherever the queue has it by then', async t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs, 0); await settle();
+  const [, , picked] = c.state.queue;
+  c.reorderQueue(2, 1);
+  c.playQueueItem(2, picked); await settle();
+  assert.equal(c.state.currentSong.songKey, 'c'); assert.equal(c.state.queueIndex, 1);
+  c.playQueueItem(3, picked); await settle(); // it has started meanwhile: it is not paused
+  assert.equal(c.state.isPlaying, true); assert.equal(c.state.currentSong.songKey, 'c');
+  c.removeFromQueue(3);
+  assert.equal(c.playQueueItem(3, songs[3]), false); await settle();
+  assert.equal(c.state.currentSong.songKey, 'c');
+  c.playQueueItem(c.state.queueIndex); await settle(); // the playing row itself still pauses
+  assert.equal(c.state.isPlaying, false);
+});
+
+test('heard seconds count what sounded, not where the needle ended up', async t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs, 0); await settle();
+  assert.equal(c.event('test-event').heardSeconds, 0);
+  c.audio.duration = 600;
+  const until = (to, step = 0.25) => { while (c.audio.currentTime < to) { c.audio.currentTime += step; c.audio.emit('timeupdate'); } };
+  until(1);
+  c.seek((599 / 600) * 100);
+  assert.equal(c.state.playbackEvent.heardSeconds, 1);
+  until(600);
+  const skipped = c.event('playback-complete');
+  assert.deepEqual([Math.round(skipped.positionSeconds), skipped.heardSeconds], [600, 2]);
+
+  c.select(1, { autoplay: true }); await settle();
+  assert.equal(c.event('test-event').heardSeconds, 0, 'the next song starts at nothing');
+  c.audio.duration = 600;
+  until(600);
+  assert.equal(c.event('playback-complete').heardSeconds, 600);
+
+  c.select(2, { autoplay: true }); await settle();
+  c.audio.targetMotorRate = 1.25;
+  until(50);
+  assert.equal(c.event('playback-pause').heardSeconds, 40, 'a faster record takes less time');
+});
+
+test('picking another song keeps what was heard of the one before, once', async t => {
+  const picks = {
+    'from the library': c => c.setQueueAndPlay([songs[1], songs[2]], 0, { sourceType: 'playlist', sourceId: 'other' }),
+    'from Up Next': c => c.playQueueItem(1, songs[1]),
+    'taken out of the queue': c => c.removeFromQueue(0),
+    next: c => c.playNext({ reason: 'user-next' }),
+    'after it ended': c => { c.event('playback-complete'); c.playQueueItem(1, songs[1]); },
+    'after stop': c => { c.stop(); c.setQueueAndPlay([songs[1]], 0); },
+  };
+  for (const [name, pick] of Object.entries(picks)) {
+    let now = 1000;
+    const { c } = fixture(t, { now: () => (now += 10) });
+    c.setQueueAndPlay(songs, 0, { sourceType: 'playlist', sourceId: 'first' }); await settle();
+    c.audio.duration = 600;
+    c.seek((595 / 600) * 100);
+    while (c.audio.currentTime < 599) { c.audio.currentTime += 0.25; c.audio.emit('timeupdate'); }
+    pick(c); await settle();
+    const ends = c.state.playbackEventQueue.filter(event => event.songKey === songs[0].songKey && ['playback-stop', 'playback-complete', 'user-skip'].includes(event.eventType));
+    assert.deepEqual(ends.map(event => [event.heardSeconds, event.sourceId]), [[4, 'first']], name);
+    const { totalSeconds } = computeListenedSeconds(c.state.playbackEventQueue);
+    assert.equal(totalSeconds, 4, name);
+  }
+  // A song that never sounded says nothing.
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs, 0);
+  c.playQueueItem(1, songs[1]);
+  assert.equal(c.state.playbackEventQueue.filter(event => event.eventType === 'playback-stop').length, 0);
+});
+
+test('a song taken out of the queue is the one that was seen, also when the queue has moved', t => {
+  const { c } = fixture(t);
+  c.setQueueAndPlay(songs, 0);
+  assert.equal(c.removeFromQueue(2, songs[2]), true);
+  assert.equal(c.removeFromQueue(2, songs[1]), true); // seen at 2 before, now at 1
+  assert.deepEqual(c.state.queue.map(song => song.songKey), ['a', 'd']);
+  assert.equal(c.removeFromQueue(1, songs[2]), false, 'already gone');
+  assert.deepEqual(c.state.queue.map(song => song.songKey), ['a', 'd']);
 });

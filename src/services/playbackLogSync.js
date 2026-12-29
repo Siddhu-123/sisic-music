@@ -1,3 +1,4 @@
+import { accountStorage } from './accountStore.js';
 // Playback-log helpers shared by GoogleDriveService (pure merge/compaction) and
 // App.jsx (serialized, batched flush). No browser or Drive dependencies.
 
@@ -25,7 +26,7 @@ const COUNTED_PLAYBACK_KEY = 'sisic:counted-playback:v1';
 
 export function createCountedPlaybackSet({ storage, getSessionId, getListenSeconds, limit = 500 } = {}) {
   if (!storage) {
-    try { storage = globalThis.localStorage; } catch { /* storage can be unavailable */ }
+    storage = accountStorage();
   }
   let session = '';
   let keys = new Set();
@@ -199,6 +200,7 @@ export function compactEventsIntoSummaries(summaries, events) {
       ...(event.sourceType ? { sourceType: event.sourceType } : {}),
       ...(posNum != null ? { positionSeconds: posNum } : {}),
       ...(durNum != null ? { durationSeconds: durNum } : {}),
+      ...(Number.isFinite(event.heardSeconds) ? { heardSeconds: event.heardSeconds } : {}),
     };
     if (eventId) seenIds.add(eventId);
     if (isSnapshot) {
@@ -306,6 +308,7 @@ export function summariesToEvents(dailySummaries) {
             ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
             ...(entry.positionSeconds != null ? { positionSeconds: entry.positionSeconds, secondsPlayed: entry.positionSeconds } : {}),
             ...(entry.durationSeconds != null ? { durationSeconds: entry.durationSeconds } : {}),
+            ...(entry.heardSeconds != null ? { heardSeconds: entry.heardSeconds } : {}),
           };
           const pickerExtra = { ...(entry.pickedBy ? { pickedBy: entry.pickedBy } : {}), ...(entry.sourceType ? { sourceType: entry.sourceType } : {}) };
           if (entry.kind === 'snapshot') {

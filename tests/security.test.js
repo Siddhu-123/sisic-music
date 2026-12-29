@@ -58,12 +58,13 @@ test('Finding 1: refresh tokens are purged from persistent localStorage in brows
     const service = new GoogleDriveService();
     assert.equal(local.getItem(REFRESH_TOKEN_STORAGE_KEY), null);
 
-    // Setting a refresh token when sessionStorage exists never writes to localStorage
+    // Setting a refresh token never writes to either store, and removes what older builds left there
     local.setItem(REFRESH_TOKEN_STORAGE_KEY, 'stale-local-token');
-    setStoredRefreshToken('session-only-token');
+    session.setItem(REFRESH_TOKEN_STORAGE_KEY, 'stale-session-token');
+    setStoredRefreshToken('memory-only-token');
     assert.equal(local.getItem(REFRESH_TOKEN_STORAGE_KEY), null);
-    assert.equal(session.getItem(REFRESH_TOKEN_STORAGE_KEY), 'session-only-token');
-    assert.equal(getStoredRefreshToken(), 'session-only-token');
+    assert.equal(session.getItem(REFRESH_TOKEN_STORAGE_KEY), null);
+    assert.equal(getStoredRefreshToken(), 'memory-only-token');
 
     // adoptStoredToken also purges any legacy localStorage refresh token
     local.setItem(REFRESH_TOKEN_STORAGE_KEY, 'another-stale-token');

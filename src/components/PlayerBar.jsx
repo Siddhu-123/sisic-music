@@ -4,7 +4,8 @@ import { usePlaybackProgress } from '../hooks/usePlaybackProgress.js';
 import { useHashRoute } from '../hooks/useHashRoute.js';
 import { useSongMenu } from '../hooks/useSongMenu.js';
 import { Heart, Info, ListMusic, LoaderCircle, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, SlidersVertical, Volume2, VolumeX } from 'lucide-react';
-import { formatTime } from './componentUtils.jsx';
+import { formatTime } from '../utils/format.js';
+import { REPEAT_LABELS, SHUFFLE_LABELS } from './componentUtils.jsx';
 import { AsyncArtworkImage } from './AsyncArtworkImage.jsx';
 import { ProgressSlider } from './ProgressSlider.jsx';
 import { PlaybackSettings } from './PlaybackSettings.jsx';
@@ -85,10 +86,10 @@ export function PlayerBar({
               aria-pressed={Boolean(isLiked)}
               title={isLiked ? 'Unlike' : 'Like'}
             >
-              <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
+              <Heart size={20} fill={isLiked ? 'currentColor' : 'none'} />
             </button>
             <button type="button" className="icon-btn player-info-btn" onClick={() => onOpenSongInfo?.(currentSong)} aria-label="Song info" title="Song info">
-              <Info size={18} />
+              <Info size={20} />
             </button>
           </>
         ) : (
@@ -102,22 +103,22 @@ export function PlayerBar({
             type="button"
             className={`icon-btn player-btn--shuffle ${shuffleMode !== 'off' ? 'icon-btn--active' : ''}`}
             onClick={toggleShuffle}
-            aria-label={`Shuffle: ${shuffleMode}`}
-            title={`Shuffle: ${shuffleMode}`}
+            aria-label={SHUFFLE_LABELS[shuffleMode]}
+            title={SHUFFLE_LABELS[shuffleMode]}
           >
-            <Shuffle size={18} />
+            <Shuffle size={20} />
           </button>
           <button type="button" className="icon-btn player-btn--prev" onClick={() => playPrev({ reason: 'user-prev' })} aria-label="Previous" title="Previous">
             <SkipBack size={20} fill="currentColor" />
           </button>
           <button type="button" className="play-btn" disabled={!player.queue.length} onClick={togglePlay} aria-label={playActionLabel} title={playActionLabel}>
-            {isLoadingPlayback ? <LoaderCircle className="spin" size={22} /> : isPlaying ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
+            {isLoadingPlayback ? <LoaderCircle className="is-spinning" size={20} /> : isPlaying ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}
           </button>
           <button type="button" className="icon-btn player-btn--next" onClick={() => playNext({ reason: 'user-next' })} aria-label="Next" title="Next">
             <SkipForward size={20} fill="currentColor" />
           </button>
-          <button type="button" className={`icon-btn player-btn--repeat ${player.repeatMode !== 'off' ? 'icon-btn--active' : ''}`} onClick={player.toggleRepeat} aria-label={`Repeat: ${player.repeatMode}`} title={`Repeat: ${player.repeatMode}`}>
-            {player.repeatMode === 'one' ? <Repeat1 size={18} /> : <Repeat size={18} />}
+          <button type="button" className={`icon-btn player-btn--repeat ${player.repeatMode !== 'off' ? 'icon-btn--active' : ''}`} onClick={player.toggleRepeat} aria-label={REPEAT_LABELS[player.repeatMode]} title={REPEAT_LABELS[player.repeatMode]}>
+            {player.repeatMode === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
           </button>
         </div>
         <div className={`progress-row${currentSong ? '' : ' progress-row--idle'}`}>
@@ -139,14 +140,14 @@ export function PlayerBar({
         >
           DJ {player.djModeEnabled ? 'on' : 'off'}
         </button>
-        <button type="button" className={`icon-btn player-btn--eq${player.eqEnabled ? ' icon-btn--active' : ''}`} onClick={() => onOpenEqualizer?.()} aria-label="Open audio equalizer" title="Equalizer">
-          <SlidersVertical size={18} />
+        <button type="button" className={`icon-btn player-btn--eq${player.eqEnabled ? ' icon-btn--active' : ''}`} onClick={() => onOpenEqualizer?.()} aria-label="Equalizer" title="Equalizer">
+          <SlidersVertical size={20} />
         </button>
         <button type="button" className="icon-btn player-btn--queue" onClick={onToggleQueue} aria-label="Queue" title="Queue">
-          <ListMusic size={19} />
+          <ListMusic size={20} />
         </button>
         <div className="player-volume">
-          <button type="button" className="icon-btn" onClick={player.toggleMute} aria-label={player.muted ? 'Unmute' : 'Mute'} title={player.muted ? 'Unmute' : 'Mute'}>{player.muted || volume === 0 ? <VolumeX size={19} /> : <Volume2 size={19} />}</button>
+          <button type="button" className="icon-btn" onClick={player.toggleMute} aria-label={player.muted ? 'Unmute' : 'Mute'} title={player.muted ? 'Unmute' : 'Mute'}>{player.muted || volume === 0 ? <VolumeX size={20} /> : <Volume2 size={20} />}</button>
           <input
             type="range"
             className="volume-bar"

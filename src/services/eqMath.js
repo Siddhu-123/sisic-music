@@ -193,11 +193,11 @@ export function migrateLegacyGains(legacyGains) {
 // The original five-band presets, carried over by matching their response.
 const LEGACY_PRESETS = {
   flat: ['Flat', [0, 0, 0, 0, 0]],
-  bass_boost: ['Bass Boost', [6, 4, 0, 0, -1]],
+  bass_boost: ['Bass boost', [6, 4, 0, 0, -1]],
   electronic: ['Electronic', [5, 3, -1, 3, 4]],
   acoustic: ['Acoustic', [3, 2, 0, 2, 3]],
-  vocal: ['Vocal Boost', [-2, 1, 4, 3, 1]],
-  treble_boost: ['Treble Boost', [-1, 0, 1, 4, 6]],
+  vocal: ['Vocal boost', [-2, 1, 4, 3, 1]],
+  treble_boost: ['Treble boost', [-1, 0, 1, 4, 6]],
   rock: ['Rock', [5, 2, -1, 2, 5]],
 };
 export const LEGACY_PRESET_GAINS = Object.fromEntries(Object.entries(LEGACY_PRESETS).map(([key, [, gains]]) => [key, gains]));

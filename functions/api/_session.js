@@ -1,6 +1,9 @@
-import { parseCookies, sessionCookieName } from './auth/_vault.js';
+import { parseCookies, sessionCookieName, sha256Base64Url } from './auth/_vault.js';
 
 export { parseCookies, sessionCookieName };
+
+/** A name for the account that says nothing about it, so the browser can keep each person's data apart. */
+export const accountKey = async userSub => (userSub ? (await sha256Base64Url(`sisic-account:${userSub}`)).slice(0, 22) : null);
 
 /**
  * Resolve the authenticated user from the first-party HttpOnly session cookie.

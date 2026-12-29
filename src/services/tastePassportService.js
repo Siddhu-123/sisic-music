@@ -26,6 +26,7 @@ import { getSongGenres, getSongMoods } from './exploreService.js';
 import { EMBEDDING_DIMENSIONS, METADATA_EMBEDDING_MODEL, getSongEmbedding } from './tasteEmbeddingService.js';
 import { buildInterests, dot, interestAffinity, unit } from './tasteInterests.js';
 import { dropShadowedSynthetic } from './playbackLogSync.js';
+import { playFinder } from './libraryStats.js';
 import { expandPlaybackSummaries } from './playbackRetention.js';
 
 export const TASTE_PASSPORT_SCHEMA = 'sisic.taste-passport';
@@ -48,7 +49,7 @@ export function signedTasteBarHeight(value, maxAbs) {
 }
 
 const LISTENING_TIME_EVENTS = new Set([
-  'playback-stop', 'playback-complete', 'playback-short-ended', 'user-skip', 'user-prev', 'playback-stream-error',
+  'playback-stop', 'playback-complete', 'playback-short-ended', 'user-skip', 'user-prev', 'playback-stream-error', 'dj-transition',
 ]);
 
 /** Returns qualified artist listen counts, merged case-insensitively and split at collaboration markers. */
@@ -88,22 +89,27 @@ function playbackSegments(...sources) {
   ));
   const active = new Map();
   const segments = [];
+  const playOf = playFinder();
   for (const { event, index: row } of ordered) {
     const type = event.eventType;
-    const session = event.sessionId || event.playSessionId || '';
     const explicit = event.playbackInstanceId || event.playInstanceId;
-    const key = explicit ? `instance:${explicit}` : event.songKey ? `song:${session}:${event.songKey}` : `row:${row}`;
+    const key = playOf(event, row);
     let segment = active.get(key);
     if (!explicit && (type === 'playback-start' || (type === 'playback-complete' && segment?.completed))) segment = null;
     if (!segment) {
-      segment = { songKey: event.songKey, position: 0, qualified: false, completed: false };
+      segment = { songKey: event.songKey, heard: 0, qualified: false, completed: false };
       active.set(key, segment);
       segments.push(segment);
     }
     const position = Number(event.positionSeconds ?? event.currentTime);
     const duration = Number(event.durationSeconds ?? event.duration) || 0;
     const ratio = duration > 0 && Number.isFinite(position) ? position / duration : 0;
-    if (LISTENING_TIME_EVENTS.has(type) && Number.isFinite(position) && position >= 0) segment.position = Math.max(segment.position, position);
+    const heard = Number(event.heardSeconds ?? position); // plays from before it was measured only have the position
+    if (LISTENING_TIME_EVENTS.has(type) && heard > segment.heard) {
+      segment.heard = heard;
+      // Spotify's export says how long a song sounded; a position alone only says where it ended.
+      segment.guessed = event.heardSeconds == null && !String(event.sourceType || '').startsWith('spotify');
+    }
     if (type === 'playback-complete' || type === 'complete'
       || (type === 'playback-replay' && !segment.completed)
       || (['playback-pause', 'playback-stop'].includes(type) && ratio >= 0.65)
@@ -116,14 +122,15 @@ function playbackSegments(...sources) {
 function collectEventListenedSeconds(events, externalEvents, options = {}) {
   if (!Array.isArray(events) && !Array.isArray(externalEvents) && !options?.playbackSummaries) return null;
   const summaryEvents = options?.playbackSummaries ? expandPlaybackSummaries(options.playbackSummaries) : [];
-  return playbackSegments(summaryEvents, events || [], externalEvents || []).reduce((sum, segment) => sum + segment.position, 0);
+  const segments = playbackSegments(summaryEvents, events || [], externalEvents || []);
+  return { seconds: segments.reduce((sum, segment) => sum + segment.heard, 0), guessed: segments.some(segment => segment.guessed) };
 }
 
-/** Sum terminal listening positions, excluding intermediate pause snapshots. */
+const wholeMinutes = seconds => (seconds > 0 ? Math.max(1, Math.round(seconds / 60)) : null);
+
+/** Sum the seconds heard at the end of each play, excluding intermediate pause snapshots. */
 export function estimateListeningMinutes(events, externalEvents, options = {}) {
-  const totalSeconds = collectEventListenedSeconds(events, externalEvents, options);
-  if (totalSeconds === null || !(totalSeconds > 0)) return null;
-  return Math.max(1, Math.round(totalSeconds / 60));
+  return wholeMinutes(collectEventListenedSeconds(events, externalEvents, options)?.seconds);
 }
 
 function positiveDurationSeconds(record) {
@@ -133,13 +140,13 @@ function positiveDurationSeconds(record) {
 
 /**
  * Resolve Taste Profile listening time from real listened seconds when events
- * carry positions, falling back to an estimate from completed play durations,
+ * carry them (an estimate as soon as some only carry positions), falling back to an estimate from completed play durations,
  * or null when no listening data exists.
  */
 export function resolveListeningTime({ events, externalEvents, songs = [], fallbackMinutes = null, playbackSummaries = null } = {}) {
-  const realMinutes = estimateListeningMinutes(events, externalEvents, { playbackSummaries });
-  if (realMinutes !== null) {
-    return { minutes: realMinutes, estimated: false };
+  const listened = collectEventListenedSeconds(events, externalEvents, { playbackSummaries });
+  if (listened?.seconds > 0) {
+    return { minutes: wholeMinutes(listened.seconds), estimated: listened.guessed };
   }
   if (typeof fallbackMinutes === 'number' && Number.isFinite(fallbackMinutes) && fallbackMinutes > 0) {
     return { minutes: Math.round(fallbackMinutes), estimated: false };

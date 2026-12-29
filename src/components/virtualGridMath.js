@@ -27,7 +27,6 @@ export function computeVirtualSlice({
   viewportHeight = 800,
   containerTop = 0,
   overscanRows = 2,
-  pinnedIndex = -1,
 }) {
   if (!totalItems || totalItems <= 0) {
     return {
@@ -52,17 +51,10 @@ export function computeVirtualSlice({
   const relativeScrollTop = Math.max(0, scrollTop - containerTop);
 
   const rawStartRow = Math.floor((relativeScrollTop - overscanRows * rowHeightWithGap) / rowHeightWithGap);
-  let startRow = Math.max(0, rawStartRow);
+  const startRow = Math.max(0, rawStartRow);
 
   const rawEndRow = Math.ceil((relativeScrollTop + viewportHeight + overscanRows * rowHeightWithGap) / rowHeightWithGap);
-  let endRow = Math.min(totalRows - 1, Math.max(startRow, rawEndRow));
-
-  // Pinned item (e.g. keyboard focus or active context menu) must stay mounted
-  if (pinnedIndex >= 0 && pinnedIndex < totalItems) {
-    const pinnedRow = Math.floor(pinnedIndex / safeColumns);
-    startRow = Math.min(startRow, pinnedRow);
-    endRow = Math.max(endRow, pinnedRow);
-  }
+  const endRow = Math.min(totalRows - 1, Math.max(startRow, rawEndRow));
 
   const startIndex = startRow * safeColumns;
   const endIndex = Math.min(totalItems, (endRow + 1) * safeColumns);
@@ -77,4 +69,15 @@ export function computeVirtualSlice({
     totalHeight,
     topOffset,
   };
+}
+
+/**
+ * The items to mount, in order: the slice, and the one that has the keyboard even when it is far outside. That one is
+ * mounted with the one before and after it, where Tab goes next, not with every row in between.
+ */
+export function mountedIndexes({ startIndex, endIndex }, focusedIndex = -1, totalItems = Infinity) {
+  const indexes = Array.from({ length: endIndex - startIndex }, (_, i) => startIndex + i);
+  if (focusedIndex < 0) return indexes;
+  const around = [focusedIndex - 1, focusedIndex, focusedIndex + 1].filter(index => index >= 0 && index < totalItems);
+  return [...around.filter(index => index < startIndex), ...indexes, ...around.filter(index => index >= endIndex)];
 }

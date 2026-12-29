@@ -17,6 +17,7 @@ function makeService({ aboutFails = false, jobs = [] } = {}) {
   let queue = { storageMode: 'canonical', jobs };
   let aboutCalls = 0;
   let writes = 0;
+  service.driveList = async () => []; // no source left by an earlier try
   service.driveGet = async url => {
     assert.equal(url, 'https://www.googleapis.com/drive/v3/about?fields=user(permissionId,displayName)');
     aboutCalls++;
@@ -94,18 +95,12 @@ test('looked-up details fill only what the song does not say itself', async () =
   assert.deepEqual([job.album, job.genre, job.releaseDate, job.coverArtUrl, job.durationSeconds], ['Own', 'Pop', '2020-01-01', 'https://img/1.jpg', 200]);
 });
 
-test('file-based job creation also stores the requester in its uploaded JSON', async () => {
-  const { service } = makeService();
+test('a job made in an old folder also stores the requester, in the one list', async () => {
+  const { service, queue } = makeService();
   service.readQueueIndex = async () => ({ jobs: [] });
-  let uploaded;
-  service.authorizedFetch = async (_url, options) => {
-    uploaded = JSON.parse(await options.body.get('file').text());
-    return { ok: true, json: async () => ({ id: 'job-file' }) };
-  };
   const created = await service.createJobFile({ ...song, jobId: 'file-job', requestedBy: 'browser' }, 'folder');
-  assert.deepEqual(uploaded.requester, requester);
   assert.deepEqual(created.requester, requester);
-  assert.equal(created.jobFileId, 'job-file');
+  assert.deepEqual([queue().storageMode, queue().jobs.map(job => job.requester)], ['canonical', [requester]]);
 });
 
 test('about lookup is shared by concurrent callers and cached until the token changes', async () => {

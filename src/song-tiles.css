@@ -153,9 +153,9 @@
 /* Default -> Variant2: buttons spring out from behind the card. */
 .song-prototype-portal:is(.is-open, .is-settled) .song-prototype-action { transform: translate(0, 0); }
 .song-prototype-portal:is(.is-open, .is-settled) .song-prototype-scrim { opacity: 1; }
-/* Variant2 -> Variant3: once landed, buttons move above the card layer. */
+/* Variant2 -> Variant3: once landed, buttons move above the card layer. A pressed one stays there too, or its release lands on the cover. */
 .song-prototype-portal.is-settled .song-prototype-actions,
-.song-prototype-actions:has(:focus-visible) { z-index: 3; }
+.song-prototype-actions:has(:focus-visible, :active) { z-index: 3; }
 /* Variant3 -> Default: 0.3s ease-out dissolve back to the tile in the grid. */
 .song-prototype-stage { transition: opacity .3s ease-out; }
 .song-prototype-portal.is-closing .song-prototype-actions { z-index: 3; }

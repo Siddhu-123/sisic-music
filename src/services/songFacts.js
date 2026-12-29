@@ -1,23 +1,11 @@
+import { formatBytes, formatLength } from '../utils/format.js';
+
 // Plain-language facts for the details view: [label, value] rows, with unknown ones left out.
 const FORMATS = { 'audio/mpeg': 'MP3', 'audio/mp3': 'MP3', 'audio/mp4': 'AAC (M4A)', 'audio/x-m4a': 'AAC (M4A)', 'audio/aac': 'AAC', 'audio/flac': 'FLAC', 'audio/ogg': 'Ogg', 'audio/opus': 'Opus', 'audio/webm': 'WebM' };
-
-export function formatBytes(bytes) {
-  const value = Number(bytes);
-  if (!Number.isFinite(value) || value <= 0) return '';
-  if (value < 1024 * 1024) return `${Math.max(1, Math.round(value / 1024))} KB`;
-  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 const number = value => Number(value).toLocaleString();
 const positive = value => Number.isFinite(Number(value)) && Number(value) > 0;
 const known = rows => rows.filter(([, value]) => (Array.isArray(value) ? value.length : value !== '' && value !== null && value !== undefined && value !== false));
-
-export function formatLength(seconds) {
-  if (!positive(seconds)) return '';
-  const whole = Math.round(Number(seconds));
-  const [hours, minutes, rest] = [Math.floor(whole / 3600), Math.floor((whole % 3600) / 60), String(whole % 60).padStart(2, '0')];
-  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${rest}` : `${minutes}:${rest}`;
-}
 
 /** "2021-12-06" and timestamps as "6 Dec 2021"; a bare year or odd text stays as it is. */
 export function formatDate(value) {
@@ -141,7 +129,7 @@ export function fileFacts(song = {}) {
   const seconds = Number(song.sourceDuration);
   const bytes = Number(song.size);
   return known([
-    ['File', [FORMATS[String(song.mimeType || '').toLowerCase()] || '', formatBytes(song.size)].filter(Boolean).join(' · ')],
+    ['File', [FORMATS[String(song.mimeType || '').toLowerCase()] || '', positive(song.size) && formatBytes(song.size)].filter(Boolean).join(' · ')],
     ['Bitrate', positive(seconds) && positive(bytes) && `about ${Math.round((bytes * 8) / seconds / 1000)} kbps`],
     ['Name in Drive', song.filename || song.driveFileId || 'Not in Drive yet'],
     ['Changed in Drive', formatDate(song.modifiedTime)],

@@ -144,3 +144,13 @@ it('computeListenedSeconds does not double count events present in both raw even
   assert.equal(computeListenedSeconds(overlap, songByKey).totalSeconds, 180);
   assert.equal(computeListenedSeconds(rawEvents, songByKey, { playbackSummaries: summaries }).totalSeconds, 180);
 });
+
+it('computeListenedSeconds counts what sounded, not where the needle ended up', () => {
+  const plays = [
+    { songKey: 'a', artist: 'A', eventType: 'playback-start', createdAt: '2026-12-01T10:00:00Z', positionSeconds: 0, heardSeconds: 0 },
+    { songKey: 'a', artist: 'A', eventType: 'playback-seek', createdAt: '2026-12-01T10:00:01Z', positionSeconds: 599, heardSeconds: 1 },
+    { songKey: 'a', artist: 'A', eventType: 'playback-complete', createdAt: '2026-12-01T10:00:02Z', positionSeconds: 600, heardSeconds: 2 },
+  ];
+  assert.equal(computeListenedSeconds(plays).totalSeconds, 2);
+  assert.deepEqual(computeListenedSeconds(plays).byArtist, { A: 2 });
+});

@@ -9,6 +9,7 @@ import { decodeWindow, openSong } from './songWindow.js';
 export const TURN_SECONDS = 60 / 45;
 const BEFORE = 5, AFTER = 7; // seconds decoded on each side of the needle
 const EDGE = 2;              // closer than this to the end of them, the next ones are fetched
+const FLING = 2.5;           // a fast hand has them fetched up to this much sooner and further on
 const REST_MS = 6000;        // unused this long, the sound is dropped and the audio thread sleeps
 const IN_STEP = 0.006;       // seconds the two may differ when the sound changes over
 const modules = new WeakMap();
@@ -64,7 +65,9 @@ export class PlatterVoice {
         const { duration } = this.engine, from = Math.max(0, seconds - BEFORE), to = Math.min(duration, seconds + AFTER);
         const { left, right, rate, start, exact } = await decodeWindow(this.song, from, to);
         this.stop.signal.throwIfAborted();
+        const last = this.window, here = this.holds ? this.seconds : this.engine.currentTime, hadIt = this.covers(here);
         this.window = { from: from && Math.max(from, start / rate), to: to < duration ? Math.min(to, (start + left.length) / rate) : Infinity, exact };
+        if (hadIt && !this.covers(here)) { this.window = last; this.filling = null; return; } // the hand has turned round: follow() asks again
         this.tell({ type: 'record', left, right, rate, start, turns: duration / TURN_SECONDS }, left === right ? [left.buffer] : [left.buffer, right.buffer]);
         this.filling = null;
         this.engine.recordArrived();
@@ -79,13 +82,16 @@ export class PlatterVoice {
     })();
   }
 
+  /** A hand has turned to `seconds` before there was any sound to hear. */
+  reach(seconds) { if (this.context && !this.failed && !this.covers(seconds)) this.fill(seconds); }
+
   covers(seconds) { return Boolean(this.window) && seconds >= this.window.from && seconds < this.window.to - 0.5; }
   /**
-   * True when the sound at `seconds` can come from here now. `exact`: at the very place the element has it. Some
+   * True when the sound at `seconds` can come from here now, which it never does unseen. `exact`: at the very place the element has it. Some
    * .mp3 files only allow an estimate, which is good enough for a hand but would jump when only the motor stops.
    */
   readyAt(seconds, { exact = false } = {}) {
-    return this.context?.state === 'running' && this.covers(seconds) && (!exact || (this.window.exact && !(this.song.counted && this.engine.jumped)));
+    return this.context?.state === 'running' && !globalThis.document?.hidden && this.covers(seconds) && (!exact || (this.window.exact && !(this.song.counted && this.engine.jumped)));
   }
   /** Forgets the sound when nobody has touched the record for a while. */
   rest() {
@@ -173,11 +179,13 @@ export class PlatterVoice {
     const element = this.engine.element;
     if (align && element) { this.engine.position = seconds; try { element.currentTime = seconds; } catch { /* the source is changing */ } }
     this.engine._applyOutputVolume();
+    this.engine.soundReturned();
     this.rest();
   }
 
   finish() {
     const { engine } = this;
+    engine.playRequested = false; // it is over: nothing is to go on
     this.giveBack();
     engine.element?.pause();
     engine.handleNativeEnded();
@@ -189,9 +197,9 @@ export class PlatterVoice {
     if (!this.holds || !element) return;
     this.ticks = (this.ticks || 0) + 1;
     // Turned towards the end of what is decoded: fetch around the place it is heading for.
-    const { seconds } = this, { window } = this, ahead = this.rate < 0 ? -1 : 1;
-    if (!this.failed && (!this.covers(seconds) || (window.from > 0 && seconds - window.from < EDGE && ahead < 0) || (window.to - seconds < EDGE && ahead > 0))) this.fill(seconds + (ahead * EDGE));
-    if (this.failed && this.handPlace == null && !this.covers(seconds)) { this.giveBack({ align: true }); if (engine.playRequested) element.playbackRate = this.motorRate; return; }
+    const { seconds, window, rate } = this, ahead = rate < 0 ? -1 : 1, sooner = EDGE + Math.min(FLING, Math.max(0, Math.abs(rate) - 1) * 0.3);
+    if (!this.failed && (!this.covers(seconds) || (window.from > 0 && seconds - window.from < sooner && ahead < 0) || (window.to - seconds < sooner && ahead > 0))) this.fill(seconds + (ahead * sooner));
+    if (this.failed && this.handPlace == null && !this.covers(seconds)) { this.giveBack({ align: true }); return; }
     if (this.ticks % 4 === 0 && (this.handPlace != null || !engine.playRequested)) engine._emit('timeupdate');
     if (this.handPlace != null) { if (!element.paused && this.carries) element.pause(); return; }
     if (!engine.playRequested) {

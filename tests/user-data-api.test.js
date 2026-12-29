@@ -1,4 +1,7 @@
+import { accountKey } from '../functions/api/_session.js';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 import { resolveUser } from '../functions/api/_session.js';
@@ -13,11 +16,9 @@ import {
   fetchMyEvents,
   getMyPlaylists,
   getMyTaste,
-  isUserDataApiAvailable,
   postMyEvents,
   putMyPlaylists,
   putMyTaste,
-  resetUserDataApiAvailabilityCache,
 } from '../src/services/userDataApi.js';
 
 function playEventKey(userSub, id) {
@@ -149,9 +150,10 @@ function createFakeD1() {
     }
 
     if (normalized.startsWith('INSERT INTO user_playlists')) {
-      const [user_sub, playlists_json, updated_at] = params;
+      const [user_sub, playlists_json, now] = params;
+      const updated_at = Math.max(now, (userPlaylists.get(user_sub)?.updated_at ?? -1) + 1);
       userPlaylists.set(user_sub, { user_sub, playlists_json, updated_at });
-      return { kind: 'run', result: { success: true, meta: { changes: 1 } } };
+      return { kind: 'first', row: { updated_at } };
     }
 
     throw new Error(`Unsupported SQL in fake D1: ${normalized}`);
@@ -564,6 +566,28 @@ test('users u1 and u2 can store events with the same id and each sees only their
   ]);
 });
 
+test('older plays come page by page, none twice or left out, also when many share one time', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(readFileSync(new URL('../migrations/0002_user_data.sql', import.meta.url), 'utf8'));
+  const sessions = createFakeD1(), now = 1_796_850_000_000;
+  makeSession(sessions, { sid: 'sid-1', userSub: 'u1', expiresAt: now + 100000 });
+  const db = { ...sessions, prepare: sql => (sql.includes('play_events') ? { bind: (...values) => ({ all: async () => ({ results: sqlite.prepare(sql).all(...values) }) }) } : sessions.prepare(sql)) };
+  const insert = sqlite.prepare('INSERT INTO play_events (id, user_sub, created_at) VALUES (?, ?, ?)');
+  for (let i = 0; i < 50; i += 1) { insert.run(`Ev-${i}é`, 'u1', now - Math.floor(i / 9) * 1000); insert.run(`other-${i}`, 'u2', now); }
+  const get = query => handleMeRequest({ request: httpsRequest(`/api/me/events?${query}`, { sid: 'sid-1' }), env: { AUTH_DB: db }, now: () => now });
+  for (const [since, expected] of [[0, 50], [now - 2000, 27]]) {
+    const seen = [];
+    for (let page = ''; ;) {
+      const { events } = await (await get(`since=${since}&limit=7${page}`)).json();
+      seen.push(...events.map(event => event.id));
+      if (events.length < 7) break;
+      page = `&before=${events.at(-1).created_at}&beforeId=${encodeURIComponent(events.at(-1).id)}`;
+    }
+    assert.deepEqual([seen.length, new Set(seen).size, seen.some(id => id.startsWith('other'))], [expected, expected, false]);
+  }
+  for (const wrong of ['before=5', 'before=-1&beforeId=a', 'before=x&beforeId=a', `before=5&beforeId=${'a'.repeat(200)}`]) assert.equal((await get(wrong)).status, 400, wrong);
+});
+
 test('time-based retention deletes old u1 events while keeping recent u1 and all u2 events in one batch', async () => {
   const db = createFakeD1();
   const now = 1_700_000_000_000;
@@ -616,24 +640,7 @@ test('time-based retention deletes old u1 events while keeping recent u1 and all
   assert.equal(db.playEvents.has(playEventKey('u2', 'other-recent')), true);
 });
 
-test('userDataApi client probes once, caches availability, and sends same-origin credentials', async () => {
-  resetUserDataApiAvailabilityCache();
-  let calls = 0;
-  const mock404Fetch = async () => {
-    calls++;
-    return new Response('Not found', { status: 404 });
-  };
-  assert.equal(await isUserDataApiAvailable({ fetchImpl: mock404Fetch, baseUrl: '/' }), false);
-  assert.equal(await isUserDataApiAvailable({ fetchImpl: mock404Fetch, baseUrl: '/' }), false);
-  assert.equal(calls, 1);
-
-  resetUserDataApiAvailabilityCache();
-  const mockNetworkErrorFetch = async () => {
-    throw new Error('offline');
-  };
-  assert.equal(await isUserDataApiAvailable({ fetchImpl: mockNetworkErrorFetch, baseUrl: '/' }), false);
-
-  resetUserDataApiAvailabilityCache();
+test('userDataApi client sends same-origin credentials', async () => {
   const seen = [];
   const mockOkFetch = async (url, init) => {
     seen.push({ url, init });
@@ -667,22 +674,18 @@ test('userDataApi client probes once, caches availability, and sends same-origin
     });
   };
 
-  assert.equal(await isUserDataApiAvailable({ fetchImpl: mockOkFetch, baseUrl: '/sub/' }), true);
-  assert.equal(seen[0].url, '/sub/api/me/taste');
-  assert.equal(seen[0].init.credentials, 'same-origin');
-
   const events = await fetchMyEvents({ since: 500, limit: 25 }, { fetchImpl: mockOkFetch, baseUrl: '/sub/' });
   assert.deepEqual(events, [{ id: 'e1' }]);
-  assert.equal(seen[1].url, '/sub/api/me/events?since=500&limit=25');
-  assert.equal(seen[1].init.credentials, 'same-origin');
+  assert.equal(seen[0].url, '/sub/api/me/events?since=500&limit=25');
+  assert.equal(seen[0].init.credentials, 'same-origin');
 
   await postMyEvents([{ id: 'e2' }], { fetchImpl: mockOkFetch, baseUrl: '/sub/' });
-  assert.equal(seen[2].init.method, 'POST');
-  assert.equal(seen[2].init.credentials, 'same-origin');
+  assert.equal(seen[1].init.method, 'POST');
+  assert.equal(seen[1].init.credentials, 'same-origin');
 
   await putMyTaste({ top: 'jazz' }, { fetchImpl: mockOkFetch, baseUrl: '/sub/' });
-  assert.equal(seen[3].init.method, 'PUT');
-  assert.equal(seen[3].init.credentials, 'same-origin');
+  assert.equal(seen[2].init.method, 'PUT');
+  assert.equal(seen[2].init.credentials, 'same-origin');
 
   const taste = await getMyTaste({ fetchImpl: mockOkFetch, baseUrl: '/sub/' });
   assert.deepEqual(taste, { ok: true });
@@ -692,24 +695,24 @@ test('userDataApi client probes once, caches availability, and sends same-origin
     playlists: [{ playlistKey: 'liked-songs', songKeys: ['s1'] }],
     updatedAt: 1234,
   });
-  assert.equal(seen[5].url, '/sub/api/me/playlists');
-  assert.equal(seen[5].init.credentials, 'same-origin');
+  assert.equal(seen[4].url, '/sub/api/me/playlists');
+  assert.equal(seen[4].init.credentials, 'same-origin');
 
   const putNoBase = await putMyPlaylists([{ playlistKey: 'p1', songKeys: ['a'] }], undefined, {
     fetchImpl: mockOkFetch,
     baseUrl: '/sub/',
   });
   assert.deepEqual(putNoBase, { ok: true, updatedAt: 5678 });
-  assert.deepEqual(JSON.parse(seen[6].init.body), {
+  assert.deepEqual(JSON.parse(seen[5].init.body), {
     playlists: [{ playlistKey: 'p1', songKeys: ['a'] }],
   });
-  assert.equal(seen[6].init.credentials, 'same-origin');
+  assert.equal(seen[5].init.credentials, 'same-origin');
 
   await putMyPlaylists([{ playlistKey: 'p1', songKeys: ['a', 'b'] }], 5678, {
     fetchImpl: mockOkFetch,
     baseUrl: '/sub/',
   });
-  assert.deepEqual(JSON.parse(seen[7].init.body), {
+  assert.deepEqual(JSON.parse(seen[6].init.body), {
     playlists: [{ playlistKey: 'p1', songKeys: ['a', 'b'] }],
     baseUpdatedAt: 5678,
   });
@@ -758,7 +761,7 @@ test('playlists GET/PUT isolation, validation, 413 size limit, and 409 optimisti
     request: httpsRequest('/api/me/playlists', {
       method: 'PUT',
       sid: 'sid-owner',
-      body: { playlists: [{ playlistKey: 'liked-songs', songKeys: ['s1'] }], baseUpdatedAt: 12345 },
+      body: { playlists: [{ playlistKey: 'liked-songs', name: 'Liked Songs', songKeys: ['s1'] }], baseUpdatedAt: 12345 },
     }),
     env: { AUTH_DB: db },
     now: () => currentNow,
@@ -883,4 +886,47 @@ test('playlists GET/PUT isolation, validation, 413 size limit, and 409 optimisti
     now: () => currentNow,
   });
   assert.deepEqual((await verifyOwner.json()).playlists, updatedOwnerPlaylists);
+});
+
+test('playlists saved twice in the same millisecond, or after the clock went back, still get a newer revision', async () => {
+  const db = createFakeD1();
+  makeSession(db, { sid: 's', userSub: 'u', expiresAt: 9e15 });
+  const put = async (body, now) => {
+    const response = await handleMeRequest({ request: httpsRequest('/api/me/playlists', { method: 'PUT', sid: 's', body }), env: { AUTH_DB: db }, now: () => now });
+    return { status: response.status, ...(await response.json()) };
+  };
+  const first = await put({ playlists: [], baseUpdatedAt: null }, 1000);
+  const second = await put({ playlists: [{ playlistKey: 'a', name: 'A', songKeys: [] }], baseUpdatedAt: first.updatedAt }, 1000);
+  assert.equal(second.updatedAt, 1001);
+  assert.equal((await put({ playlists: [], baseUpdatedAt: first.updatedAt }, 1000)).status, 409, 'the other device was behind');
+  const third = await put({ playlists: [], baseUpdatedAt: second.updatedAt }, 500);
+  assert.equal(third.updatedAt, 1002);
+  assert.equal((await put({ playlists: [] }, 700)).updatedAt, 1003);
+});
+
+test('a page showing one account is refused once another is signed in', async () => {
+  const db = createFakeD1();
+  makeSession(db, { sid: 's', userSub: 'u2', expiresAt: 9e15 });
+  const ask = async account => {
+    const request = httpsRequest('/api/me/playlists', { sid: 's' });
+    if (account) request.headers.set('X-Sisic-Account', account);
+    return (await handleMeRequest({ request, env: { AUTH_DB: db }, now: () => 1 })).status;
+  };
+  assert.deepEqual([await ask(''), await ask(await accountKey('u2')), await ask(await accountKey('u1'))], [200, 200, 401]);
+});
+
+test('a playlist that is not one is refused, and one saved earlier does not break the others', async () => {
+  const db = createFakeD1();
+  makeSession(db, { sid: 's', userSub: 'u', expiresAt: 9e15 });
+  const good = { playlistKey: 'a', name: 'A', songKeys: ['x::y'] };
+  const ask = async (method, body) => {
+    const response = await handleMeRequest({ request: httpsRequest('/api/me/playlists', { method, sid: 's', ...(body && { body }) }), env: { AUTH_DB: db }, now: () => 1000 });
+    return { status: response.status, ...(await response.json()) };
+  };
+  for (const bad of [null, 1, 'a', [], {}, { ...good, songKeys: null }, { ...good, songKeys: 'x::y' }, { ...good, songKeys: ['x::y', 3] }, { ...good, playlistKey: '' }, { ...good, name: undefined }]) {
+    const answer = await ask('PUT', { playlists: [good, bad], baseUpdatedAt: null });
+    assert.deepEqual([answer.status, answer.error], [400, 'invalid_body'], JSON.stringify(bad));
+  }
+  assert.deepEqual((await ask('GET')).playlists, []);
+  assert.equal((await ask('PUT', { playlists: [good], baseUpdatedAt: null })).status, 200);
 });

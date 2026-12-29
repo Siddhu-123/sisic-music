@@ -1,7 +1,7 @@
 import { createDrivePack } from './drivePack.js';
 import { filterExploreSongs, rankedExploreSearch } from './exploreService.js';
 import { dot } from './tasteInterests.js';
-import { displayTrackTitle } from './titleClean.js';
+import { countOf, quoted, quotedSong } from '../utils/format.js';
 import { normalizeText } from '../songIdentity.js';
 
 // Sound fingerprints for "calm solo piano" style requests, written by mac-app/build_sound_pack.py:
@@ -139,7 +139,6 @@ export function pickSongs(action, { songs = [], vector = null, sounds = soundPac
   }).slice(0, count);
 }
 
-const plural = count => `${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}`;
 const HELP = 'Ask for songs, moods or playlists: “play something calm”, “queue 10 Arijit Singh songs”, “make a road trip playlist”.';
 
 /** Carries out one action and says what really happened. `app` holds the player and playlist functions. */
@@ -158,15 +157,15 @@ export async function runAction({ action, vector }, app) {
   }
   if (action.action === 'play') {
     await app.play(songs);
-    return { text: songs.length === 1 ? `Playing “${displayTrackTitle(songs[0].track)}” by ${songs[0].artist}.` : `Playing ${plural(songs.length)}.`, songs };
+    return { text: songs.length === 1 ? `Playing ${quotedSong(songs[0])} by ${songs[0].artist}.` : `Playing ${countOf(songs.length, 'song')}.`, songs };
   }
   if (action.action === 'queue') {
     app.queue(songs);
-    return { text: `Added ${plural(songs.length)} to the queue.`, songs };
+    return { text: `Added ${countOf(songs.length, 'song')} to the queue.`, songs };
   }
   if (!action.playlist && action.action === 'add_to_playlist') return { text: 'Which playlist should they go in?', songs };
   const name = action.playlist || 'New mix';
   const saved = await app.savePlaylist(name, songs);
-  if (!saved.added) return { text: `Already in “${saved.name}”.`, songs };
-  return { text: saved.created ? `Made “${saved.name}” with ${plural(saved.added)}.` : `Added ${plural(saved.added)} to “${saved.name}”.`, songs, undo: saved.undo, playlistKey: saved.playlistKey };
+  if (!saved.added) return { text: `Already in ${quoted(saved.name)}.`, songs };
+  return { text: saved.created ? `Made ${quoted(saved.name)} with ${countOf(saved.added, 'song')}.` : `Added ${countOf(saved.added, 'song')} to ${quoted(saved.name)}.`, songs, undo: saved.undo, playlistKey: saved.playlistKey };
 }

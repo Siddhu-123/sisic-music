@@ -6,6 +6,7 @@ import {
   isQuotaExceededError,
   notifyStorageQuotaExceeded,
 } from './storageQuota.js';
+import { formatBytes } from '../utils/format.js';
 
 export const OFFLINE_AUDIO_CACHE = 'sisic-offline-audio-v1';
 const META_CACHE = 'sisic-offline-metadata-v1';
@@ -223,20 +224,6 @@ export function setActiveOfflineSong(song) {
   }
 }
 
-export function formatOfflineBytes(bytes) {
-  const num = bytes == null ? NaN : Number(bytes);
-  if (!Number.isFinite(num) || num < 0) return '—';
-  if (num === 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let value = num;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  return `${value >= 10 || unitIndex < 2 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`;
-}
-
 async function readMetadata(cache, fileId) {
   if (!cache?.match) return null;
   const response = await cache.match(metadataUrl(fileId));
@@ -440,14 +427,14 @@ export function offlineStatusDetails(state) {
       actionLabel: hasProgress ? `Saving ${state.progress}%` : 'Saving…',
       badgeText: hasProgress ? `Saving ${state.progress}%` : 'Saving offline…',
       badgeTitle: hasTotals
-        ? `Saving offline: ${formatOfflineBytes(state.loaded)} / ${formatOfflineBytes(state.total)}`
+        ? `Saving offline: ${formatBytes(state.loaded)} / ${formatBytes(state.total)}`
         : 'Saving offline…',
       busy: true,
       failed: false,
     };
   }
   if (status === 'saved') {
-    const sizeText = Number(state.bytes) > 0 ? formatOfflineBytes(state.bytes) : '';
+    const sizeText = Number(state.bytes) > 0 ? formatBytes(state.bytes) : '';
     return {
       status,
       actionLabel: 'Remove offline',
@@ -460,7 +447,7 @@ export function offlineStatusDetails(state) {
   if (status === 'failed') {
     return {
       status,
-      actionLabel: 'Retry offline',
+      actionLabel: 'Try offline again',
       badgeText: 'Offline failed',
       badgeTitle: state.error || 'Could not update offline storage.',
       busy: false,

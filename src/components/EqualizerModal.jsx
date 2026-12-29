@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { X, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { RotateCcw, Save, Trash2 } from 'lucide-react';
 import { audioGraph, EQ_FREQUENCIES, EQ_PRESETS } from '../services/audioGraph.js';
 import {
   EQ_CURVE_FREQUENCIES,
@@ -17,7 +17,8 @@ import {
   sameGains,
   saveUserPresetToStorage,
 } from '../services/eqUserPresets.js';
-import { useDialogFocus } from '../hooks/useDialogFocus.js';
+import { quoted } from '../utils/format.js';
+import { Dialog } from './Dialog.jsx';
 import { broadcastTabMessage, subscribeStorageKey, subscribeTabMessages } from '../services/tabSync.js';
 
 // The curve is drawn over +-15 dB so a +12 dB slider never touches the frame.
@@ -64,7 +65,6 @@ function ResponseCurve({ response, bandDb, enabled }) {
 }
 
 export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled = true, onSetPreset, onSetGain, onSetGains, onSetEnabled }) {
-  const dialogRef = useDialogFocus(isOpen, onClose);
   const [userPresets, setUserPresets] = useState(() => loadUserPresets(safeStorage()));
   const [saving, setSaving] = useState(false);
   const [presetName, setPresetName] = useState('');
@@ -105,34 +105,16 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
     broadcastTabMessage('eq-presets-updated');
     setSaving(false);
     setPresetName('');
-    setMessage(`Saved "${result.saved.name}".`);
+    setMessage(`Saved ${quoted(result.saved.name)}.`);
   };
   const deletePreset = name => {
     setUserPresets(deleteUserPresetFromStorage(safeStorage(), name));
     broadcastTabMessage('eq-presets-updated');
-    setMessage(`Deleted "${name}".`);
+    setMessage(`Deleted ${quoted(name)}.`);
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div
-        ref={dialogRef}
-        className="modal-content equalizer-modal eq-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="equalizer-title"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-header">
-          <div className="modal-title-row">
-            <h2 id="equalizer-title" className="modal-title">Equalizer</h2>
-          </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close Equalizer">
-            <X size={20} />
-          </button>
-        </div>
-
+    <Dialog className="eq-modal" title="Equalizer" onClose={onClose}>
         <div className="eq-toolbar">
           <button
             type="button"
@@ -162,7 +144,7 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
               <button
                 key={key}
                 type="button"
-                className={`preset-button eq-preset-btn ${eqPreset === key ? 'preset-button--active eq-preset-btn--active' : ''}`}
+                className={`explore-chip${eqPreset === key ? ' is-active' : ''}`}
                 aria-pressed={eqPreset === key}
                 onClick={() => onSetPreset(key)}
               >
@@ -172,22 +154,22 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
             {userPresets.map(preset => {
               const active = eqPreset === 'custom' && sameGains(preset.gains, gains);
               return (
-              <span key={preset.name} className={`preset-button eq-preset-btn preset-button--user ${active ? 'preset-button--active eq-preset-btn--active' : ''}`}>
+              <span key={preset.name} className={`explore-chip explore-chip--user${active ? ' is-active' : ''}`}>
                   <button type="button" className="preset-button__apply" aria-pressed={active} onClick={() => onSetGains?.(preset.gains)}>{preset.name}</button>
                   <button
                     type="button"
                     className="preset-button__delete"
-                    aria-label={`Delete preset ${preset.name}`}
+                    aria-label={`Delete preset ${quoted(preset.name)}`}
                     onClick={() => deletePreset(preset.name)}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={16} />
                   </button>
                 </span>
               );
             })}
             {!saving && (
-              <button type="button" className="preset-button eq-preset-btn preset-button--add" onClick={() => { setSaving(true); setMessage(''); }}>
-                <Save size={13} /> Save current
+              <button type="button" className="explore-chip explore-chip--add" onClick={() => { setSaving(true); setMessage(''); }}>
+                <Save size={16} /> Save current
               </button>
             )}
           </div>
@@ -251,7 +233,6 @@ export function EqualizerModal({ isOpen, onClose, eqPreset, eqGains, eqEnabled =
             Done
           </button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }
