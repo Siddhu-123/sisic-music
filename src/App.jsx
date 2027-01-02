@@ -28,7 +28,7 @@ import {
 import { driveService } from './services/GoogleDriveService.js';
 import { isUserDataInDrive } from './services/userDataApi.js';
 import { formatDate } from './services/songFacts.js';
-import { loadAllMyPlaybackEvents, loadMyPlaybackEvents, migrateLegacyDriveHistoryOnce, writePlaybackEvents } from './services/playbackHistory.js';
+import { ACCOUNT_KEEPS_DAYS, loadAllMyPlaybackEvents, loadMyPlaybackEvents, migrateLegacyDriveHistoryOnce, playsLeftOut, writePlaybackEvents } from './services/playbackHistory.js';
 import { bringInMyPlaylists, migrateLegacyPlaylistsOnce } from './services/playlistStore.js';
 import { isRealListen, isVerificationFresh, rememberVerification } from './services/playbackSource.js';
 import { createCountedPlaybackSet, createPlaybackLogSyncer, dropShadowedSynthetic } from './services/playbackLogSync.js';
@@ -390,8 +390,13 @@ function playableStatus(song) {
 
 function usePanelValue(name, { route, openPanel, closePanel }) {
   const [selection, setSelection] = useState(null);
+  const shownRef = useRef({});
   const setValue = useCallback(value => {
-    if (typeof value === 'function') { setSelection(value); return; }
+    if (typeof value === 'function') {
+      // A change starts from what the panel shows, which after a reload comes from the address and not from a selection.
+      setSelection(before => value(before === shownRef.current.selection ? shownRef.current.value : before));
+      return;
+    }
     if (!value) { closePanel(name); return; }
     setSelection(value);
     const params = {};
@@ -404,6 +409,7 @@ function usePanelValue(name, { route, openPanel, closePanel }) {
   if (name === 'playlist') Object.assign(fallback, { song: null, selectedKeys: [], newPlaylistName: '', busy: false });
   if (name === 'info' && !fallback.songKey) fallback.songKey = route.params.get('song') || '';
   const matches = selection && (selection.songKey || selection.playlistKey || '') === (fallback.songKey || fallback.playlistKey || '');
+  useLayoutEffect(() => { shownRef.current = { selection, value: matches ? selection : fallback }; });
   // A question asked from this panel stands above it and must not take away what is typed in it.
   const top = route.panel === 'confirm' ? route.panels.at(-2) : route.panel;
   return [top === name ? (matches ? selection : fallback) : null, setValue];
@@ -2061,8 +2067,12 @@ function App() {
       syncOutbox,
       playbackSummaries: safeLibraryData.playbackSummaries,
     });
-    // Without the older plays the file says from when on it has them all.
-    exportData.playbackPeriod = { from: since || exportData.playbackEvents[0]?.createdAt || null, to: exportData.playbackEvents.at(-1)?.createdAt || null, olderPlaysMissing: since !== '' };
+    // Without the older plays the file says from when on it has them all. The account forgets plays after two years.
+    const leftOut = isUserDataInDrive() ? 0 : playsLeftOut();
+    exportData.playbackPeriod = {
+      from: since || exportData.playbackEvents[0]?.createdAt || null, to: exportData.playbackEvents.at(-1)?.createdAt || null, olderPlaysMissing: since !== '' || leftOut > 0,
+      ...(!isUserDataInDrive() && { accountKeepsDays: ACCOUNT_KEEPS_DAYS, tooOldForAccount: leftOut }),
+    };
     const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -2072,7 +2082,7 @@ function App() {
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    addToast(`Exported ${countOf(exportData.songs.length, 'song')} and ${countOf(exportData.playbackEvents.length, 'play')}${since ? `. Plays before ${formatDate(since)} could not be read and are missing.` : since === '' ? '' : '. The plays in your account could not be read, so some may be missing.'}`);
+    addToast(`Exported ${countOf(exportData.songs.length, 'song')} and ${countOf(exportData.playbackEvents.length, 'play')}${since ? `. Plays before ${formatDate(since)} could not be read and are missing.` : since === '' ? '' : '. The plays in your account could not be read, so some may be missing.'}${leftOut ? `${since === '' ? '.' : ''} ${countOf(leftOut, 'play')} from more than two years ago ${leftOut === 1 ? 'is' : 'are'} only in the old log in your Drive.` : ''}`);
   }, [addToast, allSongs, drivePlaybackEvents, embeddingJobs, importJobs, playbackEvents, playlists, playsSince, safeLibraryData.downloadJobs, safeLibraryData.playbackSummaries, syncOutbox]);
 
   const handleImportGemmaVectors = useCallback(async event => {

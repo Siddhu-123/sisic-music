@@ -856,6 +856,9 @@ async function changePlaylists(before, after) {
 /** The playlists this device and the account last agreed on: `{ playlists, updatedAt }`. */
 export const readPlaylistBase = async () => (await db.metadata.get('playlistBase'))?.value || null;
 export const writePlaylistBase = value => db.metadata.put({ key: 'playlistBase', value });
+/** What this device sent to the account and has no answer to yet: `{ playlists, base }`, `base` being the version it was sent for. */
+export const readPlaylistsSent = async () => (await db.metadata.get('playlistsSent'))?.value || null;
+export const writePlaylistsSent = value => (value ? db.metadata.put({ key: 'playlistsSent', value }) : db.metadata.delete('playlistsSent'));
 /** Reads and writes the playlists and that base as one step, which another tab cannot come between. */
 export const withPlaylists = work => db.transaction('rw', db.playlists, db.playlistSongs, db.syncOutbox, db.metadata, work);
 

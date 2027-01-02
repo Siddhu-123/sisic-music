@@ -756,6 +756,7 @@ export function ConstellationView({
 
     const handleKeyDown = event => {
       if (isTypingTarget(event.target)) return;
+      if (event.code === 'Space' && event.target?.closest?.('button, a, summary, label, [role="button"], [role="option"], [role="menuitem"]')) return; // it presses that
       if (event.code === 'Space' && !spacePressedRef.current) {
         spacePressedRef.current = true;
         setSpacePanActive(true);

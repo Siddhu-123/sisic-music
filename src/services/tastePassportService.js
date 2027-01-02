@@ -141,10 +141,10 @@ function positiveDurationSeconds(record) {
 /**
  * Resolve Taste Profile listening time from real listened seconds when events
  * carry them (an estimate as soon as some only carry positions), falling back to an estimate from completed play durations,
- * or null when no listening data exists.
+ * or null when no listening data exists. `events` are all plays, imported ones too, each once.
  */
-export function resolveListeningTime({ events, externalEvents, songs = [], fallbackMinutes = null, playbackSummaries = null } = {}) {
-  const listened = collectEventListenedSeconds(events, externalEvents, { playbackSummaries });
+export function resolveListeningTime({ events, songs = [], fallbackMinutes = null, playbackSummaries = null } = {}) {
+  const listened = collectEventListenedSeconds(events, null, { playbackSummaries });
   if (listened?.seconds > 0) {
     return { minutes: wholeMinutes(listened.seconds), estimated: listened.guessed };
   }
@@ -156,7 +156,6 @@ export function resolveListeningTime({ events, externalEvents, songs = [], fallb
   const merged = dropShadowedSynthetic([
     ...(playbackSummaries ? expandPlaybackSummaries(playbackSummaries) : []),
     ...(events || []),
-    ...(externalEvents || []),
   ]);
   for (const event of merged) {
     if (!event || !COMPLETED_PLAY_EVENTS.has(event.eventType)) continue;

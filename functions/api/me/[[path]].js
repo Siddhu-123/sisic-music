@@ -266,7 +266,9 @@ async function handlePostEvents(request, env, user, currentNow) {
     normalized.push(res.event);
   }
 
-  const statements = normalized.map(ev =>
+  // Too old to be kept: said in the answer, not stored and thrown away again under the name of "inserted".
+  const kept = normalized.filter(ev => ev.created_at >= currentNow - RETENTION_MS);
+  const statements = kept.map(ev =>
     env.AUTH_DB.prepare(INSERT_EVENT_SQL).bind(
       ev.id,
       user.userSub,
@@ -288,11 +290,11 @@ async function handlePostEvents(request, env, user, currentNow) {
 
   const results = await env.AUTH_DB.batch(statements);
   let inserted = 0;
-  for (let i = 0; i < normalized.length; i++) {
+  for (let i = 0; i < kept.length; i++) {
     inserted += Number(results?.[i]?.meta?.changes || 0);
   }
 
-  return jsonResponse({ ok: true, accepted: normalized.length, inserted }, 200);
+  return jsonResponse({ ok: true, accepted: kept.length, inserted, tooOld: normalized.length - kept.length }, 200);
 }
 
 async function handleGetTaste(env, user) {

@@ -1,4 +1,5 @@
 import { db } from '../db.js';
+import { runWithQuotaGuard } from './storageQuota.js';
 import { CONTEXTUAL_PRIOR_WEIGHTS, resolveRankerWeights } from './contextualRecommendationService.js';
 import { outcomeWeight, clearSkipPredictor, createSkipPredictorFromWeights, registerSkipPredictor, SKIP_PRIOR_WEIGHTS, MAP_PRIOR_WEIGHTS } from './behaviourLearning.js';
 import { deserializeCooccurrenceGraph } from './sessionCooccurrence.js';
@@ -40,14 +41,9 @@ export async function loadExternalHistoryPack() {
   }
 }
 
+/** Rejects when it could not be stored, so nobody is told that an import is done that the next start does not have. */
 export async function saveExternalHistoryPack(pack) {
-  try {
-    if (!db?.metadata || !pack) return false;
-    await db.metadata.put({ key: EXTERNAL_HISTORY_STORAGE_KEY, value: pack });
-    return true;
-  } catch {
-    return false;
-  }
+  await runWithQuotaGuard(() => db.metadata.put({ key: EXTERNAL_HISTORY_STORAGE_KEY, value: pack }));
 }
 
 export function applyPersonalRankerState(state) {

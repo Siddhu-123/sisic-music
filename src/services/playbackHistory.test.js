@@ -2,11 +2,14 @@ import process from 'node:process';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 import { GoogleDriveService } from './GoogleDriveService.js';
+import { RETENTION_MS } from '../../functions/api/me/[[path]].js';
 import {
+  ACCOUNT_KEEPS_DAYS,
   loadAllMyPlaybackEvents,
   loadMyPlaybackEvents,
   migrateLegacyDriveHistoryOnce,
   playbackEventToApi,
+  playsLeftOut,
   rowToPlaybackEvent,
   writePlaybackEvent,
 } from './playbackHistory.js';
@@ -238,6 +241,21 @@ test('empty owner history migrates in chunks of 200 and persists a done flag', a
   await migrateLegacyDriveHistoryOnce(options(drive));
   assert.equal(requests.length, count);
   assert.equal(drive.calls.reads.length, 1);
+});
+
+test('old plays the account does not keep are counted, so an export can say that they are missing', async () => {
+  assert.equal(ACCOUNT_KEEPS_DAYS * 86400000, RETENTION_MS);
+  const cutoff = Date.now() - RETENTION_MS;
+  globalThis.fetch = async (_url, { body }) => { const { events } = JSON.parse(body); return Response.json({ ok: true, tooOld: events.filter(event => event.created_at < cutoff).length }); };
+  const at = (count, days) => Array.from({ length: count }, (_, i) => ({ ...rowToPlaybackEvent(row), id: `${days}-${i}`, createdAt: new Date(Date.now() - days * 86400000).toISOString() }));
+  const drive = () => fakeDrive({ events: [...at(250, 731), ...at(3, 10)] });
+  assert.equal(playsLeftOut(), 0);
+  await migrateLegacyDriveHistoryOnce(options(drive()));
+  assert.equal(playsLeftOut(), 250);
+  storage.clear();
+  storage.set(MIGRATION_KEY, '1'); // the single plays were sent by an earlier version, which said nothing
+  await migrateLegacyDriveHistoryOnce(options(drive()));
+  assert.equal(playsLeftOut(), 250);
 });
 
 test('non-owner never reads or migrates the shared Drive log', async () => {

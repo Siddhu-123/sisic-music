@@ -385,6 +385,7 @@ def create_app(db_path: str, spool_dir: str, embedder):
         if not 1 <= dims <= core.DIMENSIONS:
             raise HTTPException(422, "dims must be between 1 and 768")
         con = db()
+        con.execute("BEGIN")  # all reads see one moment, so the cursor never passes a clip that is not in the answer
         touched = con.execute("SELECT DISTINCT file_hash FROM clips WHERE model=? AND created_at>?",
                               (core.MODEL_ID, since)).fetchall()
         out, cursor = [], since

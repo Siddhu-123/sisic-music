@@ -2,7 +2,7 @@
 // one is read from here instead. Copies are kept packed (about a seventh of the size), on disk and in memory.
 import { forAccount } from './accountStore.js';
 
-const CACHE = 'sisic-index-copies-v1';
+const CACHE = 'sisic-index-copies-v2';
 const copyUrl = fileId => new URL(`./index-copy/${encodeURIComponent(fileId)}`, globalThis.location?.href || 'http://localhost/').href;
 const openCache = async () => (typeof caches === 'undefined' ? null : caches.open(forAccount(CACHE)).catch(() => null));
 

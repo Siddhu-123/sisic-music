@@ -14,6 +14,8 @@ import {
   validateTastePassport,
 } from './tastePassportService.js';
 import { computeListenedSeconds } from './libraryStats.js';
+import { mergeExternalAndNativeEvents } from './libraryViewModel.js';
+import { convertSpotifyStreamsToPlaybackEvents } from './spotifyHistory.js';
 import { dot } from './tasteInterests.js';
 import { compactPlaybackBatch, expandPlaybackSummaries } from './playbackRetention.js';
 
@@ -78,8 +80,14 @@ test('resolveListeningTime prefers real positions, falls back to completed plays
   assert.deepEqual(real, { minutes: 3, estimated: true }); // only where it ended is known
   const measured = { eventType: 'playback-complete', sessionId: 's2', songKey: 'b', positionSeconds: 180, heardSeconds: 180 };
   const spotify = { eventType: 'playback-complete', songKey: 'c', positionSeconds: 180, sourceType: 'spotify-export' };
-  assert.deepEqual(resolveListeningTime({ events: [measured], externalEvents: [spotify] }), { minutes: 6, estimated: false });
+  assert.deepEqual(resolveListeningTime({ events: [measured, spotify] }), { minutes: 6, estimated: false });
   assert.deepEqual(resolveListeningTime({ events: [measured, { ...measured, sessionId: 's3', heardSeconds: undefined }] }), { minutes: 6, estimated: true });
+
+  // An imported play has no id, and Your taste gets it among the others: three minutes are three minutes.
+  const library = [{ songKey: 'artist::song', artist: 'Artist', track: 'Song', durationSeconds: 180 }];
+  const stream = { ts: '2026-01-01T00:00:00Z', ms_played: 180000, reason_end: 'trackdone', master_metadata_track_name: 'Song', master_metadata_album_artist_name: 'Artist' };
+  const { events: imported } = convertSpotifyStreamsToPlaybackEvents([stream], library);
+  assert.equal(resolveListeningTime({ events: mergeExternalAndNativeEvents(imported, []) }).minutes, 3);
 
   // Events with 0s errors fall back to completed-play durations from songs
   const fromSongs = resolveListeningTime({

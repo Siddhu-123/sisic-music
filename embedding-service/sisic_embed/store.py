@@ -5,6 +5,7 @@ songs holds metadata per file hash; song_key is the web app's getSongKey().
 """
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 import stat
@@ -102,14 +103,17 @@ def done_offsets(con: sqlite3.Connection, file_hash: str, model: str = MODEL_ID)
 
 def put_clips(con: sqlite3.Connection, file_hash: str, offsets: Iterable[float], vectors: np.ndarray,
               model: str = MODEL_ID, source: str = "mac") -> int:
-    now = time.time()
     rows = [
-        (file_hash, float(o), model, int(v.shape[-1]), np.asarray(v, dtype=np.float32).tobytes(), source, now)
+        (file_hash, float(o), model, int(v.shape[-1]), np.asarray(v, dtype=np.float32).tobytes(), source)
         for o, v in zip(offsets, vectors)
     ]
     con.execute("BEGIN IMMEDIATE")
     try:
-        con.executemany("INSERT OR IGNORE INTO clips VALUES (?,?,?,?,?,?,?)", rows)
+        # Later than everything stored before it, also when it waited for its turn or the clock was set back:
+        # /vectors is asked for what is newer than the newest a reader has.
+        newest = con.execute("SELECT MAX(created_at) FROM clips").fetchone()[0]
+        now = max(time.time(), math.nextafter(newest or 0, math.inf))
+        con.executemany("INSERT OR IGNORE INTO clips VALUES (?,?,?,?,?,?,?)", [(*row, now) for row in rows])
         con.execute("COMMIT")
     except Exception:
         con.execute("ROLLBACK")

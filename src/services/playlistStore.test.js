@@ -104,6 +104,8 @@ function fakeDevice(playlists, base = null) {
     async apply(before, after) { this.playlists = after; },
     readBase: async function () { return this.base; },
     writeBase: async function (value) { this.base = value; },
+    readSent: async function () { return this.sent; },
+    writeSent: async function (value) { this.sent = value; },
     atOnce: work => work(),
   };
 }
@@ -439,4 +441,99 @@ test('the account remembers that the export is in it, also when its playlists we
   await save(phone);
   assert.deepEqual([account.playlists.length, settings, puts], [1, { other: 1, exportLinked: true }, 1]);
   assert.deepEqual(await rights(), { ownsSpotifyExport: true, alreadyLinked: true });
+});
+
+/** An account whose first save is stored, with the answer to it held back until `release()`. */
+function heldAnswer() {
+  const { fetch } = globalThis;
+  let release, first = true;
+  const held = new Promise(resolve => { release = resolve; }), stored = Promise.withResolvers();
+  globalThis.fetch = async (url, options = {}) => {
+    const answer = await fetch(url, options);
+    if (options.method === 'PUT' && first) { first = false; stored.resolve(); await held; }
+    return answer;
+  };
+  return { release, stored: stored.promise };
+}
+
+test('what is taken out here while the answer to adding it is on its way stays out', async () => {
+  for (const [name, change, after] of [
+    ['a song', device => { device.playlists = [list('gym', 'a')]; return {}; }, { gym: 'a' }],
+    ['a playlist that is new', device => { device.playlists = [list('gym', 'a', 'b')]; return { deletedKey: 'new' }; }, { gym: 'ab' }],
+  ]) {
+    for (const meanwhile of ['saved', 'brought in first', 'saved, with an addition of another device']) {
+      const start = [list('gym', 'a')], account = fakeAccount(start), { release, stored } = heldAnswer();
+      const device = fakeDevice([list('gym', 'a', 'b'), list('new', 'n')], { playlists: start, updatedAt: 1 });
+      const otherTab = await import('./playlistStore.js?tab=4');
+      const first = save(device);
+      await stored;
+      assert.deepEqual(songsOf(account.playlists), { gym: 'ab', new: 'n' });
+      const extra = change(device);
+      const wanted = { ...(name === 'a song' ? { new: 'n' } : {}), ...after };
+      if (name === 'a song') device.playlists = [...device.playlists, list('new', 'n')];
+      if (meanwhile === 'brought in first') { await otherTab.bringInMyPlaylists(device); assert.deepEqual(songsOf(device.playlists), wanted); }
+      if (meanwhile.includes('another')) { account.playlists = account.playlists.map(item => (item.playlistKey === 'gym' ? list('gym', ...item.songKeys, 'z') : item)); account.updatedAt += 1; wanted.gym += 'z'; }
+      await otherTab.saveMyPlaylists({ ...options(fakeDrive()), snapshot: () => device.snapshot(), device, ...extra });
+      release();
+      await first;
+      assert.deepEqual([songsOf(account.playlists), songsOf(device.playlists)], [wanted, wanted], `${name}, ${meanwhile}`);
+      assert.equal(device.sent ?? null, null, 'nothing is on its way any more');
+      await bringInMyPlaylists(device);
+      assert.deepEqual(songsOf(device.playlists), wanted);
+    }
+  }
+});
+
+test('a save that never arrived takes nothing out: what was added here is still added, and what others added stays', async () => {
+  const start = [list('gym', 'a')], account = fakeAccount(start), { fetch } = globalThis;
+  const device = fakeDevice([list('gym', 'a', 'b')], { playlists: start, updatedAt: 1 });
+  globalThis.fetch = async (url, options = {}) => { if (options.method === 'PUT') throw new TypeError('offline'); return fetch(url, options); };
+  account.playlists = [list('gym', 'a', 'c')]; account.updatedAt = 2;
+  await assert.rejects(save(device), /offline/);
+  globalThis.fetch = async (url, options = {}) => { if (options.method === 'PUT' && JSON.parse(options.body).baseUpdatedAt === 2) throw new TypeError('offline'); return fetch(url, options); };
+  await assert.rejects(save(device), /offline/); // sent with what the other device added, which never came here
+  globalThis.fetch = fetch;
+  await save(device);
+  assert.deepEqual([songsOf(account.playlists), songsOf(device.playlists)], [{ gym: 'abc' }, { gym: 'abc' }]);
+  // Taken out here and added elsewhere long after: that is an addition.
+  device.playlists = [list('gym', 'a')];
+  await save(device);
+  account.playlists = [list('gym', 'a', 'b')]; account.updatedAt += 1;
+  await bringInMyPlaylists(device);
+  assert.deepEqual(songsOf(device.playlists), { gym: 'ab' });
+});
+
+test('what is still on its way when the account is looked at is remembered until it has arrived', async () => {
+  const start = [list('gym', 'a')], account = fakeAccount(start), { fetch } = globalThis;
+  const device = fakeDevice([list('gym', 'a', 'b')], { playlists: start, updatedAt: 1 });
+  let arrive;
+  globalThis.fetch = async (url, options = {}) => { if (options.method === 'PUT') { arrive = () => fetch(url, options); throw new TypeError('timeout'); } return fetch(url, options); };
+  await assert.rejects(save(device), /timeout/);
+  await bringInMyPlaylists(device);
+  assert.deepEqual([songsOf(account.playlists), songsOf(device.playlists)], [{ gym: 'a' }, { gym: 'ab' }]);
+  device.playlists = [list('gym', 'a')]; // taken out again, and only now the first save gets there
+  await arrive();
+  assert.deepEqual(songsOf(account.playlists), { gym: 'ab' });
+  globalThis.fetch = fetch;
+  await bringInMyPlaylists(device);
+  assert.deepEqual(songsOf(device.playlists), { gym: 'a' });
+});
+
+test('the last imported playlist is only deleted from the account once that has a note of the import', async () => {
+  const imported = { ...list('liked songs', 'a', 'b'), source: 'spotify' }, start = [list('own', 'a'), imported];
+  const account = fakeAccount(start), { fetch } = globalThis;
+  let settings = {}, down = true;
+  globalThis.fetch = async (url, options = {}) => {
+    if (!String(url).endsWith('/taste')) return fetch(url, options);
+    if (down) return Response.json({}, { status: 503 });
+    if (options.method === 'PUT') settings = JSON.parse(options.body);
+    return Response.json(settings);
+  };
+  const device = fakeDevice([list('own', 'a')], { playlists: start, updatedAt: 1 });
+  await assert.rejects(save(device, { deletedKey: 'liked songs' }), /503/);
+  const rights = () => exportRights({ isOwner: async () => true, knowsImportedLinks: async () => false });
+  down = false;
+  assert.equal((await rights()).alreadyLinked, true);
+  await save(device, { deletedKey: 'liked songs' });
+  assert.deepEqual([songsOf(account.playlists), (await rights()).alreadyLinked], [{ own: 'a' }, true]);
 });

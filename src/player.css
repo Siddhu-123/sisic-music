@@ -91,7 +91,7 @@
 @keyframes sticker-on { from { transform: rotate(-16deg) scale(2.1); opacity: 0; } }
 /* A slip of paper with the song's name on it. No font is fetched for the hand: every system has one. */
 .sleeve__label { position: absolute; z-index: 2; left: 4cqw; top: 4cqw; max-width: 60cqw; padding: 1.5cqw 3.4cqw 1.7cqw 3cqw; transform: rotate(-1.6deg); border-radius: 1px 2px 2px 1px; background: linear-gradient(100deg, rgba(255, 255, 255, .5), transparent 30% 72%, rgba(120, 96, 40, .1)), #f3ecd8; box-shadow: 0 .3cqw .5cqw rgba(0, 0, 0, .28), 0 1.2cqw 2.6cqw rgba(0, 0, 0, .26); color: #1f2a55; font-family: "Bradley Hand", "Segoe Print", "Ink Free", casual, "Comic Sans MS", cursive; pointer-events: none; }
-.sleeve__label h2 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; padding-bottom: .1em; font-size: 5.4cqw; font-weight: 700; line-height: 1.08; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.sleeve__label h2 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin-block: -.05em; font-size: 5.4cqw; font-weight: 700; line-height: 1.18; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .sleeve__label :is(a, span) { display: block; width: fit-content; max-width: 100%; overflow: hidden; color: inherit; font-size: 4.1cqw; font-weight: 600; line-height: 1.3; opacity: .86; text-overflow: ellipsis; white-space: nowrap; pointer-events: auto; }
 .sleeve__tools { display: flex; flex: none; align-items: center; margin: -6px -10px 0 0; }
 .sleeve__tool { display: grid; place-items: center; width: var(--control); height: var(--control); border-radius: 50%; color: var(--muted); }
@@ -235,10 +235,9 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
 /* Lyrics */
 .expanded-lyrics-box { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: var(--s4) 0 var(--s5); color: var(--muted); font-size: var(--fs-17); line-height: 1.6; white-space: pre-line; outline-offset: -2px; }
 .expanded-lyrics-box--synced { padding-bottom: 12vh; }
-.synced-lyric-line { display: block; width: 100%; padding: 6px 0; text-align: left; font-size: clamp(1.25rem, 1.7vw, 1.625rem); font-weight: 700; line-height: 1.25; letter-spacing: -.012em; color: var(--faint); opacity: .72; transition: color .25s, opacity .25s; text-wrap: pretty; }
-.synced-lyric-line:hover { opacity: 1; }
-.synced-lyric-line--past { opacity: .45; }
-.synced-lyric-line--active { color: var(--text); opacity: 1; }
+.synced-lyric-line { display: block; width: 100%; padding: 6px 0; text-align: left; font-size: clamp(1.25rem, 1.7vw, 1.625rem); font-weight: 700; line-height: 1.25; letter-spacing: -.012em; color: var(--muted); transition: color .25s, opacity .25s; text-wrap: pretty; }
+.synced-lyric-line--past { color: var(--faint); }
+.synced-lyric-line:hover, .synced-lyric-line--active { color: var(--text); opacity: 1; }
 
 /* --- The deck -------------------------------------------------------------------
    Drawn to a real direct-drive deck's proportions. All positions on the top are % of 100 x 78:
@@ -389,8 +388,8 @@ circle.print__disc-groove { stroke-width: .6; opacity: .5; }
   .deck-panel__lines .sung-lines strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; padding-bottom: 0; margin-bottom: 3px; }
   .deck-panel__words { flex: 1; min-height: 0; margin-top: 8px; animation: putaway-fade .4s .1s backwards; -webkit-mask: linear-gradient(transparent, #000 24px calc(100% - 24px), transparent); mask: linear-gradient(transparent, #000 24px calc(100% - 24px), transparent); }
   .deck-panel__words .expanded-lyrics-box { padding: 18px 0 30vh; color: inherit; scrollbar-width: none; }
-  .deck-panel__words .synced-lyric-line { color: #ffb74a; opacity: .5; font-size: 1.1875rem; }
-  .deck-panel__words .synced-lyric-line--past { opacity: .34; }
+  .deck-panel__words .synced-lyric-line { color: #ffb74a; opacity: .8; font-size: 1.1875rem; }
+  .deck-panel__words .synced-lyric-line--past { opacity: .62; }
   .deck-panel__words .synced-lyric-line--active { color: #ffd9a0; opacity: 1; }
   .deck-panel .expanded-progress { flex: none; width: auto; margin: -6px 0 0; }
   .deck-panel .expanded-progress input.playback-progress { --line-strong: #4a3818; --faint: #6d5423; }

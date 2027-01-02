@@ -83,6 +83,31 @@ const SOURCE_KEEP_MS = 24 * 60 * 60 * 1000;
 const CLIENT_INSTANCE_STORAGE_KEY = 'sisic_client_instance_id';
 const JOB_FILE_FIELDS = 'files(id,name,modifiedTime,appProperties)';
 const ACTIVE_JOB_STATUSES = ['queued', 'downloading'];
+const MAC_WORKER = 'mac-worker'; // how it signs the lists it writes
+const revisionNumber = body => Number(body?.revision) || 0;
+/**
+ * One waiting download per song, the same one on every device. One the Mac has taken up, or that brings its own file,
+ * is never left out; one that replaces a file goes before one that only fetches the song.
+ */
+function oneJobPerSong(queue) {
+  const bySong = new Map();
+  for (const job of queue.jobs || []) if (job.songKey && ACTIVE_JOB_STATUSES.includes(job.status)) bySong.set(job.songKey, [...(bySong.get(job.songKey) || []), job]);
+  const extra = new Set();
+  for (const jobs of bySong.values()) {
+    if (jobs.length < 2) continue;
+    const [, ...others] = jobs.sort((a, b) => (
+      (b.status === 'downloading') - (a.status === 'downloading')
+      || Boolean(b.sourceFileId) - Boolean(a.sourceFileId)
+      || Boolean(b.replacementForFileId) - Boolean(a.replacementForFileId)
+      || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      || String(a.jobId).localeCompare(String(b.jobId))
+    ));
+    for (const job of others) if (job.status === 'queued' && !job.sourceFileId) extra.add(job);
+  }
+  return extra.size ? { ...queue, jobs: queue.jobs.filter(job => !extra.has(job)) } : queue;
+}
+/** What keeps a list in order after a merge. */
+const tidyFor = filename => (filename === QUEUE_INDEX_FILENAME ? oneJobPerSong : list => list);
 const AUDIO_FILE_FIELDS = 'files(id,name,mimeType,size,modifiedTime,appProperties)';
 const FILE_METADATA_FIELDS = 'id,name,mimeType,size,appProperties,trashed';
 
@@ -442,6 +467,8 @@ export class GoogleDriveService {
       if (storedToken) safeStorageSet(AUTH_HISTORY_STORAGE_KEY, 'true');
     }
     this.indexFileCache = new Map();
+    this.checkedWrites = new Set(); // revisions known to miss nothing that they replaced
+    this.unseenHistory = new Set(); // lists whose earlier versions Drive refused to show
     this.extraIndexFiles = new Map();
     this.startListing = null;
     this.songIndexCache = null;
@@ -998,8 +1025,8 @@ export class GoogleDriveService {
     return ids;
   }
 
-  async readIndexContent(fileId, label, revision = '') {
-    const resp = await this.indexFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}${revision && `/revisions/${encodeURIComponent(revision)}`}?alt=media`, {}, label);
+  async readIndexContent(fileId, label, revision = '', firstBytes = 0) {
+    const resp = await this.indexFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}${revision && `/revisions/${encodeURIComponent(revision)}`}?alt=media`, firstBytes ? { headers: { Range: `bytes=0-${firstBytes - 1}` } } : {}, label);
     if (!resp.ok) throw new Error(`Drive index read failed: ${resp.status} ${await resp.text()}`);
     return await resp.text();
   }
@@ -1037,23 +1064,41 @@ export class GoogleDriveService {
       if (!contents.has(revision)) contents.set(revision, JSON.parse(await this.readIndexContent(fileId, label, revision)));
       return contents.get(revision);
     };
-    /** What a revision was made from, which is not always the one before it. Unknown: nothing counts as taken out. */
-    const madeFrom = async (ids, revision) => {
-      const content = await read(revision);
-      const { id, as } = content.madeFrom || {};
-      if (id && as === content.revision && ids.includes(id)) return await read(id);
-      // The Mac worker does not say, but counts one up from the list it read.
-      const at = ids.indexOf(revision);
-      for (const earlier of ids.slice(Math.max(0, at - 6), at).reverse()) {
-        const older = await read(earlier);
-        if (Number(older.revision) === Number(content.revision) - 1) return older;
-      }
-      return {};
+    /** Number and writer of a revision. They stand before the entries, so the library's 14 MB are not read for them. */
+    const signature = async revision => {
+      if (contents.has(revision)) return contents.get(revision);
+      const start = (await this.readIndexContent(fileId, label, revision, 400)).slice(0, 400).split('[')[0];
+      const [number, updatedBy] = [/"revision":\s*(\d+)/, /"updatedBy":\s*"([^"]*)"/].map(find => find.exec(start)?.[1]);
+      return number ? { revision: number, updatedBy } : read(revision);
     };
-    /** What the device that wrote `head` replaced and never looked at, because it was closed right after writing. */
-    const leftBehind = (ids, head, content) => {
+    /** The revision that one was made from, which is not always the one before it. Null when that cannot be told. */
+    const baseOf = async (ids, revision, content) => {
       const { id, as } = content?.madeFrom || {};
-      return id && as === content.revision && ids.includes(id) && ids.includes(head) ? ids.slice(ids.indexOf(id) + 1, ids.indexOf(head)) : [];
+      if (id && as === content.revision) return ids.includes(id) ? id : null;
+      // The Mac worker does not say, but counts one up from the list it read. Two that were written at one moment have
+      // the same number: the first of them is taken, so that what is in the other is looked at and not lost.
+      const number = revisionNumber(content) - 1, at = ids.indexOf(revision);
+      let base = null;
+      for (let i = at - 1; number >= 0 && i >= Math.max(0, at - 30); i -= 1) {
+        const older = await signature(ids[i]);
+        if (revisionNumber(older) !== number) {
+          if (base || revisionNumber(older) < number) break;
+          continue;
+        }
+        base = ids[i];
+        if (content.updatedBy === MAC_WORKER && older.updatedBy === MAC_WORKER) break; // it does not write beside itself
+      }
+      return base;
+    };
+    /** Unknown: nothing counts as taken out. */
+    const madeFrom = async (ids, revision) => {
+      const base = await baseOf(ids, revision, await read(revision));
+      return base ? await read(base) : {};
+    };
+    /** What the one who wrote `head` replaced and never looked at: a device closed right after writing, or the Mac worker. */
+    const leftBehind = async (ids, head, content) => {
+      const base = ids.includes(head) ? await baseOf(ids, head, content) : null;
+      return base ? ids.slice(ids.indexOf(base) + 1, ids.indexOf(head)) : [];
     };
     /** `candidate` with the changes of the revisions it replaced. `dropped`: `settle` left something out of them on purpose. */
     const putBack = async (ids, replaced, candidate, settle = list => list) => {
@@ -1069,22 +1114,22 @@ export class GoogleDriveService {
   }
 
   /**
-   * A device can be closed right after writing over a change that another one had been told was saved. Its write says
-   * what it was made from, so whoever reads it next sees that and puts the change back.
+   * A device can be closed right after writing over a change that another one had been told was saved, and the Mac worker
+   * never looks. A write shows what it was made from, so whoever reads it next sees that and puts the change back.
    * `checked` is false when that could not be seen yet; `body` is the whole list if something was missing.
    */
   async withOverwritten(fileId, label, revision, body) {
-    const { id, as } = body.madeFrom || {};
-    this.checkedWrites ||= new Set();
-    if (!id || as !== body.revision || this.checkedWrites.has(`${fileId} ${revision}`)) return { checked: true };
+    if ((!body.madeFrom && !revisionNumber(body)) || this.checkedWrites.has(`${fileId} ${revision}`)) return { checked: true };
     let ids;
     try { ids = await this.revisionIds(fileId); } catch (error) {
-      return { checked: /: 40[34]\b/.test(error.message) }; // someone who may only read cannot see the revisions
+      const denied = /: 40[34]\b/.test(error.message); // someone who may only read cannot see the revisions, and cannot write
+      if (denied) this.unseenHistory.add(fileId);
+      return { checked: denied };
     }
     if (ids.at(-1) !== revision) return { checked: false }; // written again meanwhile: the next look reads that
     const { contents, leftBehind, putBack } = this.indexHistory(fileId, label);
     contents.set(revision, body);
-    const { whole } = await putBack(ids, leftBehind(ids, revision, body), body);
+    const { whole } = await putBack(ids, await leftBehind(ids, revision, body), body, tidyFor(label));
     if (!sameIndex(whole, body)) return { checked: false, body: whole };
     this.checkedWrites.add(`${fileId} ${revision}`);
     return { checked: true };
@@ -1097,7 +1142,8 @@ export class GoogleDriveService {
     let packed = await readIndexCopy(file.id, metadata.version);
     let body = null;
     if (packed) body = await unpackText(packed).then(JSON.parse).catch(() => null);
-    if (!body) {
+    if (body) this.checkedWrites.add(`${file.id} ${metadata.revision}`); // only what was checked is kept
+    else {
       const text = await this.readIndexContent(file.id, filename);
       body = JSON.parse(text);
       packed = await packText(text);
@@ -1126,9 +1172,9 @@ export class GoogleDriveService {
   /**
    * Drive has no "write only if unchanged", so two devices can both pass the version check and the later write
    * replaces the earlier. Every write therefore looks at what it replaced, and puts another device's changes back.
-   * `settle` tidies a list after a merge.
    */
-  async writeJsonIndex(folderId, filename, body, source, settle = list => list, tries = 0, late = []) {
+  async writeJsonIndex(folderId, filename, body, source, tries = 0, late = []) {
+    const settle = tidyFor(filename);
     const cacheKey = `${folderId}:${filename}`;
     const lookAgain = () => {
       this.startListing = null;
@@ -1139,7 +1185,7 @@ export class GoogleDriveService {
       if (tries >= 3) throw new Error('Another device kept changing the same list in Drive. Try again in a moment.');
       this.startListing = null;
       this.indexFileCache.delete(cacheKey);
-      return this.writeJsonIndex(folderId, filename, body, from, settle, tries + 1, changed);
+      return this.writeJsonIndex(folderId, filename, body, from, tries + 1, changed);
     };
     let file = await this.findJsonIndexFile(folderId, filename) || await lookAgain(); // another device may have made it since the listing
     if (!file) {
@@ -1200,6 +1246,11 @@ export class GoogleDriveService {
     const snapshot = (source && this.indexSnapshots?.get(source)) || this.latestIndexSnapshots?.get(cacheKey);
     let { version, revision, trashed } = await this.indexMetadata(fileId);
     if (trashed) return null;
+    if (this.unseenHistory.has(fileId)) {
+      // The list may miss a change that was written over. Writing without seeing that would bury it.
+      await this.revisionIds(fileId).catch(cause => { throw new Error('Drive does not show this account the earlier versions of the list, so nothing was changed.', { cause }); });
+      this.unseenHistory.delete(fileId);
+    }
     if (!snapshot || snapshot.fileId !== fileId || snapshot.version !== version) {
       const base = snapshot?.packed ? JSON.parse(await unpackText(snapshot.packed)) : snapshot?.body;
       candidate = settle(mergeDriveIndexes(await read(revision), candidate, base));
@@ -1207,6 +1258,9 @@ export class GoogleDriveService {
     let looked = false; // `revision` is a write of our own, and what it replaced is merged in
     for (let attempt = 0; attempt < 5; attempt++) {
       if (attempt) await new Promise(resolve => setTimeout(resolve, 100 * 2 ** attempt * (0.5 + Math.random()))); // apart from the other device's next try
+      // Every write counts up, so the number tells what a writer that only counts has read.
+      const number = revisionNumber(contents.get(revision) || source) + 1;
+      if (revisionNumber(candidate) < number) candidate = { ...candidate, revision: number };
       const content = { ...candidate, madeFrom: { id: revision, as: candidate.revision } };
       let written;
       try {
@@ -1224,12 +1278,13 @@ export class GoogleDriveService {
       if (gone) return null;
       if (headRevisionId) contents.set(headRevisionId, content);
       const { ids, replaced } = await this.overwrittenRevisions(fileId, revision, headRevisionId);
-      if (!looked) replaced.unshift(...leftBehind(ids, revision, contents.get(revision) || source));
+      if (!looked && !this.checkedWrites.has(`${fileId} ${revision}`)) replaced.unshift(...await leftBehind(ids, revision, contents.get(revision) || source));
       const { whole, dropped } = await putBack(ids, replaced, candidate, settle);
       // Nothing of theirs is missing from what was written: writing again would only make them do the same. Something left
       // out on purpose needs a second write, or the next device would take it for forgotten and put it back.
       if (!replaced.length || (!dropped && sameIndex(whole, candidate))) {
         keepCopy();
+        this.checkedWrites.add(`${fileId} ${headRevisionId}`);
         return { file, content: candidate };
       }
       candidate = whole;
@@ -2085,7 +2140,8 @@ export class GoogleDriveService {
     const indexed = [...(queueIndex.jobs || [])]
       .filter(job => job.songKey === songKey)
       .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
-    if (indexed) return indexed;
+    // The old files stay when they are taken into the one list, so from then on only the list counts.
+    if (indexed || queueIndex.storageMode === CANONICAL_QUEUE_STORAGE_MODE) return indexed || null;
 
     const escapedFolder = escapeDriveQuery(folderId);
     const escapedKey = escapeDriveQuery(songKey);
@@ -2110,10 +2166,10 @@ export class GoogleDriveService {
   }
 
   /**
-   * `onePerSong`: a job of the same song that is already waiting is returned instead of adding a second one.
+   * A job of the same song that is already waiting is returned instead of adding a second one; see oneJobPerSong.
    * `unless(row)`: whether the job of this name that is in Drive by now is to be returned instead of written over.
    */
-  async createJobFile(job, folderId, { onePerSong = false, unless = () => false } = {}) {
+  async createJobFile(job, folderId, { unless = () => false } = {}) {
     const requester = await this.getCurrentDriveUser();
     const currentQueue = await this.queueForChange(folderId);
     // Two devices that ask for a song at one moment see the same jobs, and so give theirs the same name: it is one job.
@@ -2125,20 +2181,9 @@ export class GoogleDriveService {
       id: `queue:${job.jobId}`,
       name: QUEUE_INDEX_FILENAME,
     });
-    const waiting = item => item.songKey === normalized.songKey && ACTIVE_JOB_STATUSES.includes(item.status);
-    const settle = list => {
-      if (!onePerSong) return list;
-      // The same order on every device, so two that asked at once keep the same job.
-      const [kept, ...others] = list.jobs.filter(waiting).sort((a, b) => (
-        (b.status === 'downloading') - (a.status === 'downloading')
-        || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
-        || String(a.jobId).localeCompare(String(b.jobId))
-      ));
-      return others.length ? { ...list, jobs: list.jobs.filter(item => item === kept || !waiting(item)) } : list;
-    };
     const jobsById = new Map((currentQueue.jobs || []).map(item => [item.jobId, item]));
     jobsById.set(normalized.jobId, normalized);
-    const body = settle(indexBody(
+    const body = oneJobPerSong(indexBody(
       'jobs',
       [...jobsById.values()].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))),
       currentQueue,
@@ -2146,9 +2191,9 @@ export class GoogleDriveService {
     const mine = () => body.jobs.find(item => item.jobId === normalized.jobId);
     if (mine()) {
       body.storageMode = CANONICAL_QUEUE_STORAGE_MODE;
-      await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, currentQueue, settle);
+      await this.writeJsonIndex(folderId, QUEUE_INDEX_FILENAME, body, currentQueue);
     }
-    return { ...normalized, ...(mine() || body.jobs.find(waiting)) }; // as it stands in Drive, which another device may have decided
+    return { ...normalized, ...(mine() || body.jobs.find(item => item.songKey === normalized.songKey && ACTIVE_JOB_STATUSES.includes(item.status))) }; // as it stands in Drive, which another device may have decided
   }
 
   async uploadImportSource(file, folderId, jobId) {
@@ -2342,7 +2387,7 @@ export class GoogleDriveService {
       requestedBy: auto ? 'playlist-readiness' : 'browser',
       allowRedownload: Boolean(allowRedownload),
     };
-    const created = await this.createJobFile(job, folderId, { onePerSong: true });
+    const created = await this.createJobFile(job, folderId);
     if (created.createdAt !== job.createdAt) return { queued: false, alreadyQueued: true, job: created };
     return { queued: true, alreadyQueued: false, job: created };
   }

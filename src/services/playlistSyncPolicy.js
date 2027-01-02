@@ -23,13 +23,17 @@ const samePlaylist = (one, other) => one.name === other.name && one.songs.size =
  * Playlists changed on two devices. `base` is what this device and the account last agreed on, so a song missing on one
  * side was either taken out there or never known there. Without a base nothing is taken out.
  * A playlist deleted on one device and changed on another since stays, with all its songs, whichever of them saves first.
+ * `sent` was here and is on its way to the account, or arrived there with the answer lost: what is in it and not here
+ * any more was taken out here.
  */
-export function mergePlaylists(base, local, remote) {
+export function mergePlaylists(base, local, remote, sent) {
   const index = list => new Map((list || []).filter(item => item?.playlistKey && Array.isArray(item.songKeys)).map(item => [item.playlistKey, { ...item, songs: new Set(item.songKeys) }]));
-  const known = index(base), here = index(local), there = index(remote);
+  const known = index(base), here = index(local), there = index(remote), told = index(sent);
   const merged = [];
   for (const playlistKey of new Set([...there.keys(), ...here.keys()])) {
     const before = known.get(playlistKey), mine = here.get(playlistKey), theirs = there.get(playlistKey);
+    const wasHere = key => Boolean(before?.songs.has(key) || told.get(playlistKey)?.songs.has(key));
+    if (!mine && told.has(playlistKey) && theirs.songKeys.every(wasHere)) continue; // deleted here
     if (before && !(mine && theirs)) {
       const left = mine || theirs;
       if (samePlaylist(left, before)) continue;
@@ -42,7 +46,7 @@ export function mergePlaylists(base, local, remote) {
     merged.push({
       ...playlist,
       name: mine && before && mine.name !== before.name ? mine.name : playlist.name,
-      songKeys: [...(theirs ? theirs.songKeys.filter(key => !mine || mine.songs.has(key) || !before?.songs.has(key)) : []), ...added],
+      songKeys: [...(theirs ? theirs.songKeys.filter(key => !mine || mine.songs.has(key) || !wasHere(key)) : []), ...added],
     });
   }
   return merged;

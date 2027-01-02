@@ -11,10 +11,12 @@ import {
   CONTEXTUAL_PRIOR_WEIGHTS,
   rankContextualSongs,
 } from './contextualRecommendationService.js';
+import { db } from '../db.js';
 import { rankDjCandidates } from './djModeService.js';
 import {
   applyPersonalRankerState,
   fitAndEvaluatePersonalRanker,
+  saveExternalHistoryPack,
   sortEventsChronologically,
 } from './personalRanker.js';
 
@@ -250,4 +252,13 @@ test('a ranker saved under the old promotion rule is refit once', async () => {
   const cached = { outcomeCount: 100, vectorSpace: 'gemma:256' };
   assert.equal(shouldFitRanker(cached, 100, false, `gemma:256:${RANKER_RULES_VERSION}`), true);
   assert.equal(shouldFitRanker({ ...cached, vectorSpace: `gemma:256:${RANKER_RULES_VERSION}` }, 100, false, `gemma:256:${RANKER_RULES_VERSION}`), false);
+});
+
+test('an imported history that could not be stored is an error, not a success', async t => {
+  const put = t.mock.method(db.metadata, 'put', async () => { throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); });
+  await assert.rejects(saveExternalHistoryPack({ events: [] }), /Browser storage is full/);
+  put.mock.mockImplementation(async () => { throw new Error('closed'); });
+  await assert.rejects(saveExternalHistoryPack({ events: [] }), /closed/);
+  put.mock.mockImplementation(async () => {});
+  await saveExternalHistoryPack({ events: [] });
 });

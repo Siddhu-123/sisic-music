@@ -169,8 +169,9 @@ export async function refreshAccessTokenWithWorker(storedRefreshToken = getStore
 /**
  * Revoke the Google OAuth token/grant remotely (via the Option H /api/auth/logout vault delete +
  * upstream revoke, or legacy worker /auth/revoke + Google OAuth2 revoke) and clear local state.
+ * `session`: only this session of the server's, as checkServerSession named it. Someone may have signed in since.
  */
-export async function revokeGoogleToken(token = getStoredRefreshToken(), { fetchImpl = fetch } = {}) {
+export async function revokeGoogleToken(token = getStoredRefreshToken(), { fetchImpl = fetch, session } = {}) {
   const targetToken = String(token || getStoredRefreshToken() || '').trim();
   clearStoredRefreshToken();
 
@@ -192,7 +193,7 @@ export async function revokeGoogleToken(token = getStoredRefreshToken(), { fetch
           'Content-Type': 'application/json',
           ...(sameOrigin ? { 'Cache-Control': 'no-store', 'X-Sisic-SW': '1' } : {}),
         },
-        body: JSON.stringify(targetToken ? { token: targetToken } : {}),
+        body: JSON.stringify({ ...(targetToken && { token: targetToken }), ...(session && { session }) }),
       });
       if (workerRes?.ok) {
         const body = await workerRes.json().catch(() => ({}));

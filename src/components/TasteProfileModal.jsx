@@ -116,8 +116,8 @@ export function TasteProfileModal({
 
   // Real listens only (30 s or half the song): song.playCount, not raw starts, so skipped songs do not inflate an artist.
   const rankedArtists = useMemo(
-    () => rankCoreArtists(songs, [...(playbackEvents || []), ...(externalHistoryPack?.events || [])]),
-    [songs, playbackEvents, externalHistoryPack],
+    () => rankCoreArtists(songs, playbackEvents || []), // imported plays are in these
+    [songs, playbackEvents],
   );
   const coreArtistCount = rankedArtists.length;
   const topArtists = rankedArtists.slice(0, 8);
@@ -141,10 +141,9 @@ export function TasteProfileModal({
 
   const listeningTime = useMemo(() => resolveListeningTime({
     events: playbackEvents,
-    externalEvents: externalHistoryPack?.events,
     songs,
     fallbackMinutes: metrics.estimatedListeningMinutes,
-  }), [playbackEvents, externalHistoryPack, songs, metrics.estimatedListeningMinutes]);
+  }), [playbackEvents, songs, metrics.estimatedListeningMinutes]);
 
   const oldestPlay = useMemo(() => (playbackEvents || []).reduce((oldest, { createdAt }) => (createdAt && (!oldest || createdAt < oldest) ? createdAt : oldest), ''), [playbackEvents]);
 

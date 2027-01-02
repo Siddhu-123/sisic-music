@@ -58,7 +58,7 @@ async function hasOwnSession() {
   const session = await checkServerSession();
   if (!session?.authenticatedSession) return false;
   if (isSignedOut() && !loginReturned) {
-    await revokeGoogleToken(''); // the sign-out that did not get through is finished now
+    await revokeGoogleToken('', { session: session.session }); // the sign-out that did not get through is finished now
     return false;
   }
   loginSettled();

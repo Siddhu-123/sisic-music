@@ -1,4 +1,4 @@
-import { accountKey } from '../_session.js';
+import { accountKey, sessionTag } from '../_session.js';
 import {
   SESSION_TTL_MS,
   SESSION_TTL_SECONDS,
@@ -137,6 +137,7 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
       expiresAt: row.expires_at,
       scope: row.scope,
       account: await accountKey(row.user_sub),
+      session: await sessionTag(sid),
     }, 200);
   }
 
@@ -451,9 +452,12 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
 
   // 6. POST /api/auth/logout (or /revoke) — Delete D1 vault row, revoke upstream grant.
   // The cookie names a row that is gone, so it opens nothing. It is not cleared here: this answer waits for Google and
-  // may arrive after someone has signed in again, whose cookie has the same name.
+  // may arrive after someone has signed in again, whose cookie has the same name. For the same reason a page that ends
+  // the session it was told of says which: `session` from /api/auth/session. Another one by now stays.
   if (request.method === 'POST' && (action === 'logout' || action === 'revoke')) {
     const sid = cookies.get(sessCookie);
+    const body = await request.json().catch(() => ({}));
+    if (body?.session && body.session !== await sessionTag(sid)) return jsonResponse({ signedOut: false, revoked: false }, 200);
     let tokenToRevoke = '';
     if (sid) {
       const row = await store.get(sid);
@@ -471,7 +475,6 @@ export async function handleAuthRequest({ request, env, fetchImpl = fetch, sessi
         await store.delete(sid);
       }
     }
-    const body = await request.json().catch(() => ({}));
     if (!tokenToRevoke && body?.token) tokenToRevoke = String(body.token);
 
     let revoked = false;

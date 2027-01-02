@@ -4,6 +4,8 @@ import { driveLogToEvents } from './playbackLogSync.js';
 import { keepIndexCopy, packText, readIndexCopy, unpackText } from './indexCopies.js';
 
 const MIGRATION_KEY = 'sisic_history_migrated_v1'; // '1': single plays only; '2': also those folded into days
+const LEFT_OUT_KEY = 'sisic_history_left_out_v1'; // how many of them were too old for the account
+export const ACCOUNT_KEEPS_DAYS = 730; // as RETENTION_MS in functions/api/me
 let migrationInFlight = null;
 
 function parseContext(value) {
@@ -153,11 +155,15 @@ async function migrateLegacyDriveHistory({ driveService, folderId }) {
   const folded = driveLogToEvents(log).filter(event => event.synthetic).map(foldedPlay);
   const single = moved === '1' ? [] : log.events.map(event => (event.id ? event : { ...event, id: `legacy ${event.createdAt} ${event.eventType} ${event.songKey}`.slice(0, 128) }));
   const events = [...single, ...folded];
+  let leftOut = moved === '1' ? log.events.filter(event => Date.parse(event.createdAt) < Date.now() - ACCOUNT_KEEPS_DAYS * DAY).length : 0;
   for (let offset = 0; offset < events.length; offset += 200) {
-    await postMyEvents(events.slice(offset, offset + 200).map(playbackEventToApi));
+    leftOut += (await postMyEvents(events.slice(offset, offset + 200).map(playbackEventToApi))).tooOld || 0;
   }
-  try { storage?.setItem(MIGRATION_KEY, '2'); } catch { /* must not block history loading */ }
+  try { storage?.setItem(LEFT_OUT_KEY, String(leftOut)); storage?.setItem(MIGRATION_KEY, '2'); } catch { /* must not block history loading */ }
 }
+
+/** How many plays of the old log in Drive the account did not take, because they are older than what it keeps. */
+export const playsLeftOut = () => Number(accountStorage()?.getItem(LEFT_OUT_KEY)) || 0;
 
 export async function migrateLegacyDriveHistoryOnce(options) {
   if (!migrationInFlight) {

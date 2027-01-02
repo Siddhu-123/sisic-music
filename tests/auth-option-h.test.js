@@ -512,6 +512,31 @@ test('signing out while Google answers a refresh leaves no session and no token'
   }
 });
 
+test('a sign-out that is finished late ends the session it was meant for, not one that was started since', async () => {
+  const env = makeEnv(), store = createMemorySessionStore();
+  const add = async sid => {
+    const sealed = await sealRefreshToken(TEST_ENC_KEY, { sid, epoch: 1, refreshToken: `rt-${sid}` });
+    await store.put({ sid, user_sub: 'same person', enc_refresh_token: sealed.ciphertext, nonce: sealed.nonce, scope: '', token_epoch: 1, expires_at: 2_000_000_000_000, created_at: 1, last_used_at: 1 });
+  };
+  const revoked = [];
+  const ask = (action, sid, body) => handleAuthRequest({
+    request: new Request(`https://sisic-music.pages.dev/api/auth/${action}`, {
+      method: action === 'session' ? 'GET' : 'POST', headers: { Origin: 'https://sisic-music.pages.dev', Cookie: `__Host-sisic_session=${sid}` }, ...(body && { body: JSON.stringify(body) }),
+    }),
+    env, fetchImpl: async (_url, { body: sent }) => { revoked.push(sent); return new Response('{}'); }, sessionStore: store, now: () => 1_700_000_000_000,
+  }).then(answer => answer.json());
+  await add('sid-old');
+  const { session } = await ask('session', 'sid-old');
+  assert.match(session, /^[\w-]{22}$/);
+  assert.ok(!session.includes('sid-old'));
+  await store.delete('sid-old'); await add('sid-new'); // signed in again before the page got to it
+  assert.deepEqual(await ask('logout', 'sid-new', { session }), { signedOut: false, revoked: false });
+  assert.deepEqual([[...store.rows.keys()], revoked], [['sid-new'], []]);
+  const { session: current } = await ask('session', 'sid-new');
+  assert.deepEqual(await ask('logout', 'sid-new', { session: current }), { signedOut: true, revoked: true });
+  assert.equal(store.rows.size, 0);
+});
+
 test('the answer to a sign-out that comes after the next person has signed in leaves that person signed in', async () => {
   const env = makeEnv(), store = createMemorySessionStore(), jar = new Map();
   const add = async (sid, user) => {

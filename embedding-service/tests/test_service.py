@@ -97,6 +97,41 @@ def test_vectors_since_cursor_and_neighbors_order(service):
     assert near[0]["fileHash"] == "b"*64
 
 
+def test_vectors_misses_no_song_that_is_stored_while_it_answers(service, monkeypatch):
+    from sisic_embed import jobqueue, store
+    c, tmp = service
+    headers = {"Authorization": "Bearer test-only-token"}
+    writer = jobqueue.connect(str(tmp / "clips.sqlite"))
+    clip = np.ones((1, 768), np.float32)
+    store.put_clips(writer, "a" * 64, [0.0], clip)
+    real, late = store.clip_vectors, [True]
+
+    def slow(*args, **kwargs):
+        if late.pop() if late else False:
+            store.put_clips(writer, "b" * 64, [0.0], clip)
+            store.put_clips(writer, "a" * 64, [30.0], clip)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "clip_vectors", slow)
+    first = c.get("/vectors?since=0", headers=headers).json()
+    second = c.get(f"/vectors?since={first['cursor']}", headers=headers).json()
+    assert not late
+    seen = {(song["fileHash"][0], offset) for answer in (first, second) for song in answer["songs"] for offset in song["clipOffsets"]}
+    assert seen == {("a", 0.0), ("b", 0.0), ("a", 30.0)}
+    assert c.get(f"/vectors?since={second['cursor']}", headers=headers).json()["songs"] == []
+
+
+def test_clips_are_dated_in_the_order_they_are_stored(tmp_path, monkeypatch):
+    from sisic_embed import store
+    con = store.connect(str(tmp_path / "db.sqlite"))
+    for name, clock in (("a", 100.0), ("b", 100.0), ("c", 50.0)):
+        monkeypatch.setattr(store.time, "time", lambda clock=clock: clock)
+        store.put_clips(con, name, [0.0], np.ones((1, 768), np.float32))
+    assert [row[0] for row in con.execute("SELECT file_hash FROM clips ORDER BY created_at")] == ["a", "b", "c"]
+    assert con.execute("SELECT COUNT(DISTINCT created_at) FROM clips").fetchone()[0] == 3
+    con.close()
+
+
 def test_query_shape_and_validation(service):
     c, _ = service
     headers = {"Authorization": "Bearer test-only-token"}

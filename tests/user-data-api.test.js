@@ -391,7 +391,7 @@ test('idempotent repeat POST uses a single D1 batch and ignores duplicate ids', 
     now: () => now,
   });
   assert.equal(firstResp.status, 200);
-  assert.deepEqual(await firstResp.json(), { ok: true, accepted: 2, inserted: 2 });
+  assert.deepEqual(await firstResp.json(), { ok: true, accepted: 2, inserted: 2, tooOld: 0 });
   assert.equal(db.getBatchCalls(), 1);
 
   const repeatResp = await handleMeRequest({
@@ -409,7 +409,7 @@ test('idempotent repeat POST uses a single D1 batch and ignores duplicate ids', 
     now: () => now,
   });
   assert.equal(repeatResp.status, 200);
-  assert.deepEqual(await repeatResp.json(), { ok: true, accepted: 2, inserted: 1 });
+  assert.deepEqual(await repeatResp.json(), { ok: true, accepted: 2, inserted: 1, tooOld: 0 });
   assert.equal(db.getBatchCalls(), 2);
   assert.equal(db.playEvents.get(playEventKey('u1', 'e1')).song_key, 's1');
 
@@ -527,7 +527,7 @@ test('users u1 and u2 can store events with the same id and each sees only their
     now: () => now,
   });
   assert.equal(postU1.status, 200);
-  assert.deepEqual(await postU1.json(), { ok: true, accepted: 1, inserted: 1 });
+  assert.deepEqual(await postU1.json(), { ok: true, accepted: 1, inserted: 1, tooOld: 0 });
 
   const postU2 = await handleMeRequest({
     request: httpsRequest('/api/me/events', {
@@ -539,7 +539,7 @@ test('users u1 and u2 can store events with the same id and each sees only their
     now: () => now,
   });
   assert.equal(postU2.status, 200);
-  assert.deepEqual(await postU2.json(), { ok: true, accepted: 1, inserted: 1 });
+  assert.deepEqual(await postU2.json(), { ok: true, accepted: 1, inserted: 1, tooOld: 0 });
 
   assert.equal(db.playEvents.size, 2);
   assert.equal(db.playEvents.get(playEventKey('u1', 'shared-ev-1')).song_key, 'u1-song');
@@ -622,15 +622,17 @@ test('time-based retention deletes old u1 events while keeping recent u1 and all
       method: 'POST',
       sid: 'sid-1',
       body: {
-        events: [{ id: 'new-1', songKey: 'new-song', createdAt: now }],
+        events: [{ id: 'new-1', songKey: 'new-song', createdAt: now }, { id: 'too-old', songKey: 'old-song', createdAt: cutoff - 1 }, { id: 'just-kept', songKey: 'old-song', createdAt: cutoff }],
       },
     }),
     env: { AUTH_DB: db },
     now: () => now,
   });
   assert.equal(resp.status, 200);
+  assert.deepEqual(await resp.json(), { ok: true, accepted: 2, inserted: 2, tooOld: 1 });
   assert.equal(db.getBatchCalls(), 1);
 
+  assert.equal(db.playEvents.has(playEventKey('u1', 'just-kept')), true);
   assert.equal(db.playEvents.has(playEventKey('u1', 'old-1')), false);
   assert.equal(db.playEvents.has(playEventKey('u1', 'old-2')), false);
   assert.equal(db.playEvents.has(playEventKey('u1', 'boundary')), true);

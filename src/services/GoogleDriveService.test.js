@@ -742,6 +742,166 @@ test('a tab closed right after writing over another device\'s change: the next c
   assert.equal(reads, 0, 'looked at once');
 });
 
+/** The Mac worker as it is: it reads the whole list, changes it, and writes it back one number up, without looking. */
+const macWorker = drive => {
+  const file = drive.files.get('sisic-queue.json');
+  return {
+    read: () => drive.body('sisic-queue.json'),
+    write: (read, change) => {
+      const { storageMode } = read;
+      file.version += 1;
+      file.revisions.push({ id: `mac-${file.revisions.length}`, text: JSON.stringify({ schemaVersion: 1, revision: (read.revision || 0) + 1, updatedAt: '2026-01-02T00:00:00Z', updatedBy: 'mac-worker', jobs: change(read.jobs), ...(storageMode ? { storageMode } : {}) }) });
+    },
+  };
+};
+const queued = (jobId, more = {}) => ({ jobId, songKey: `artist::${jobId}`, artist: 'Artist', track: jobId, status: 'queued', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', ...more });
+const states = jobs => Object.fromEntries(jobs.map(job => [job.jobId, job.status]));
+const taking = jobId => jobs => jobs.map(job => (job.jobId === jobId ? { ...job, status: 'downloading', updatedAt: '2026-01-02T00:00:00.000Z' } : job));
+
+test('a change that was saved while the Mac worker held an older list is there again for every device', async t => {
+  t.mock.method(globalThis, 'setTimeout', run => { queueMicrotask(run); });
+  for (const next of ['opens', 'changes the list']) {
+    for (const saved of [1, 2]) {
+      const drive = fakeDrive({ ...emptyFolder, 'sisic-queue.json': { revision: 7, storageMode: 'canonical', jobs: [queued('x'), queued('cancelled here')] } });
+      const mac = macWorker(drive), read = mac.read();
+      const a = drive.device();
+      await a.createJobFile(queued('ack'), 'folder');
+      if (saved === 2) await drive.device().updateQueueIndexJob('folder', queued('cancelled here'), { status: 'cancelled' });
+      mac.write(read, taking('x'));
+      const wanted = { x: 'downloading', ack: 'queued', 'cancelled here': saved === 2 ? 'cancelled' : 'queued' };
+      const third = drive.device();
+      if (next === 'opens') assert.deepEqual(states((await third.readQueueIndex('folder')).jobs), wanted);
+      else { await third.createJobFile(queued('later'), 'folder'); wanted.later = 'queued'; }
+      assert.deepEqual(states(drive.body('sisic-queue.json').jobs), wanted, `${next}, ${saved}`);
+    }
+  }
+});
+
+test('what the Mac worker takes out of the list it read stays out, and its writes in a row are not looked through', async t => {
+  t.mock.method(globalThis, 'setTimeout', run => { queueMicrotask(run); });
+  const drive = fakeDrive({ ...emptyFolder, 'sisic-queue.json': { revision: 7, storageMode: 'canonical', jobs: [queued('x'), queued('y')] } });
+  const mac = macWorker(drive);
+  await drive.device().createJobFile(queued('ack'), 'folder');
+  mac.write(mac.read(), jobs => jobs.filter(job => job.jobId !== 'y'));
+  assert.deepEqual(states((await drive.device().readQueueIndex('folder')).jobs), { ack: 'queued', x: 'queued' });
+  for (let i = 0; i < 20; i += 1) mac.write(mac.read(), taking('x'));
+  const { version } = drive.files.get('sisic-queue.json');
+  let looks = 0;
+  drive.fail = ({ url, options }) => { if (url.includes('/revisions/')) { looks += 1; assert.match(options.headers.Range, /^bytes=0-\d+$/, 'only the beginning'); } return null; };
+  assert.deepEqual(states((await drive.device().readQueueIndex('folder')).jobs), { ack: 'queued', x: 'downloading' });
+  assert.equal(looks, 1);
+  assert.equal(drive.files.get('sisic-queue.json').version, version, 'nothing was missing, nothing is written');
+});
+
+test('where Drive refuses to show the earlier versions, the list can be read but is not written over', async t => {
+  t.mock.method(globalThis, 'setTimeout', run => { queueMicrotask(run); });
+  const drive = fakeDrive({ ...emptyFolder, 'sisic-queue.json': { revision: 7, storageMode: 'canonical', jobs: [queued('x')] } });
+  const mac = macWorker(drive), read = mac.read();
+  await drive.device().createJobFile(queued('ack'), 'folder');
+  mac.write(read, taking('x'));
+  const { version } = drive.files.get('sisic-queue.json'), device = drive.device();
+  let denied = true;
+  drive.fail = ({ url, service }) => (denied && service === device && url.includes('/revisions') ? 403 : null);
+  assert.deepEqual(states((await device.readQueueIndex('folder')).jobs), { x: 'downloading' });
+  await assert.rejects(device.createJobFile(queued('mine'), 'folder'), /nothing was changed/);
+  assert.equal(drive.files.get('sisic-queue.json').version, version);
+  denied = false;
+  await device.createJobFile(queued('mine'), 'folder');
+  assert.deepEqual(states(drive.body('sisic-queue.json').jobs), { x: 'downloading', ack: 'queued', mine: 'queued' });
+});
+
+test('two devices and the Mac worker that all read the same list each keep their change', async t => {
+  t.mock.method(globalThis, 'setTimeout', run => { queueMicrotask(run); });
+  const drive = fakeDrive({ ...emptyFolder, 'sisic-queue.json': { revision: 7, storageMode: 'canonical', jobs: [queued('x')] } });
+  const mac = macWorker(drive), read = mac.read(), a = drive.device(), b = drive.device();
+  let closed = false;
+  drive.fail = async ({ options, service }) => {
+    if (service !== b) return null;
+    if (closed) return 500;
+    if (options.method === 'PATCH') { await a.createJobFile(queued('a'), 'folder'); closed = true; } // closed before it looked at what it replaced
+    return null;
+  };
+  await assert.rejects(b.createJobFile(queued('b'), 'folder'), /500/);
+  mac.write(read, taking('x'));
+  await drive.device().readQueueIndex('folder');
+  assert.deepEqual(states(drive.body('sisic-queue.json').jobs), { x: 'downloading', a: 'queued', b: 'queued' });
+});
+
+test('a device that writes between two writes of the Mac worker keeps its change, also when it is closed at once', async t => {
+  t.mock.method(globalThis, 'setTimeout', run => { queueMicrotask(run); });
+  const drive = fakeDrive({ ...emptyFolder, 'sisic-queue.json': { revision: 7, storageMode: 'canonical', jobs: [queued('x')] } });
+  const mac = macWorker(drive), device = drive.device();
+  let closed = false, read;
+  drive.fail = ({ options, service }) => {
+    if (service !== device) return null;
+    if (closed) return 500;
+    if (options.method === 'PATCH') { mac.write(mac.read(), taking('x')); read = mac.read(); closed = true; }
+    return null;
+  };
+  await assert.rejects(device.createJobFile(queued('ack'), 'folder'), /500/);
+  mac.write(read, jobs => jobs.map(job => ({ ...job, progress: 50 }))); // as many up as the device's own write
+  assert.deepEqual(states((await drive.device().readQueueIndex('folder')).jobs), { x: 'downloading', ack: 'queued' });
+});
+
+test('a request left out for another one of the same song does not come back when that one is cancelled', async t => {
+  t.mock.method(globalThis, 'setTimeout', run => { queueMicrotask(run); });
+  const drive = fakeDrive({ ...emptyFolder, 'sisic-queue.json': { revision: 7, storageMode: 'canonical', jobs: [] } }), a = drive.device(), b = drive.device(), c = drive.device();
+  const song = { songKey: 'artist::track' }, kept = queued('kept', { ...song, sourceFileId: 'own file' });
+  let done = false, blind = 1;
+  drive.fail = async ({ url, options, service }) => {
+    if (service === b && options.method === 'PATCH' && !done) { done = true; await a.createJobFile(queued('left out', song), 'folder'); }
+    return service === c && url.includes('/revisions?') && blind-- > 0 ? 500 : null; // it cannot look back when it reads
+  };
+  await b.createJobFile(kept, 'folder');
+  assert.deepEqual(states(drive.body('sisic-queue.json').jobs), { kept: 'queued' });
+  await c.updateQueueIndexJob('folder', kept, { status: 'cancelled' });
+  assert.deepEqual(states((await drive.device().readQueueIndex('folder')).jobs), { kept: 'cancelled' });
+});
+
+test('every write counts higher than the one it replaces, also when it was made from an older list', async t => {
+  t.mock.method(globalThis, 'setTimeout', run => { queueMicrotask(run); });
+  const drive = fakeDrive({ ...emptyFolder, 'sisic-songs.json': { revision: 3, songs: [] } });
+  const a = drive.device(), b = drive.device(), read = await b.readJsonIndex('folder', 'sisic-songs.json');
+  for (const key of ['one', 'two', 'three']) await addSong(a, key);
+  await b.writeJsonIndex('folder', 'sisic-songs.json', { ...read, revision: 4, songs: [{ songKey: 'late' }] }, read);
+  const numbers = drive.files.get('sisic-songs.json').revisions.map(({ text }) => JSON.parse(text).revision);
+  assert.deepEqual(numbers, [3, 4, 5, 6, 7]);
+  assert.deepEqual(songKeys(drive), ['late', 'one', 'three', 'two']);
+});
+
+test('a device closed after writing over another one\'s request for the same song leaves one job, not two', async t => {
+  t.mock.method(globalThis, 'setTimeout', run => { queueMicrotask(run); });
+  const same = { songKey: 'artist::track', track: 'Track' };
+  for (const [first, second, kept] of [
+    [{}, { createdAt: '2026-01-01T00:00:01.000Z' }, ['a']],
+    [{}, { sourceFileId: 'own file', createdAt: '2026-01-01T00:00:01.000Z' }, ['b']],
+    [{ replacementForFileId: 'old file', createdAt: '2026-01-01T00:00:01.000Z' }, {}, ['a']],
+    [{ sourceFileId: 'one' }, { sourceFileId: 'two' }, ['a', 'b']], // two files someone chose: neither is thrown away
+  ]) {
+    const drive = fakeDrive({ ...emptyFolder, 'sisic-queue.json': { revision: 7, storageMode: 'canonical', jobs: [queued('other')] } }), a = drive.device(), b = drive.device();
+    let closed = false;
+    drive.fail = async ({ options, service }) => {
+      if (service !== b) return null;
+      if (closed) return 500;
+      if (options.method === 'PATCH') { await a.createJobFile(queued('a', { ...same, ...first }), 'folder'); closed = true; }
+      return null;
+    };
+    await assert.rejects(b.createJobFile(queued('b', { ...same, ...second }), 'folder'), /500/);
+    const shown = (await drive.device().readQueueIndex('folder')).jobs;
+    for (const jobs of [shown, drive.body('sisic-queue.json').jobs]) assert.deepEqual(jobs.map(job => job.jobId).sort(), [...kept, 'other']);
+  }
+});
+
+test('a job file from before the one list does not stand in the way of a new request', async () => {
+  const song = { artist: 'Artist', track: 'Track', songKey: 'artist::track' };
+  const drive = fakeDrive(emptyFolder), device = drive.device(), list = device.driveList;
+  drive.files.set('old', { id: 'old', name: 'sisic-job-old.json', version: 1, revisions: [{ id: 'old-0', text: JSON.stringify(queued('old', song)) }] });
+  device.driveList = async query => (query.includes('sisic-job-') ? [{ id: 'old', name: 'sisic-job-old.json' }] : list(query));
+  const { alreadyQueued, job } = await device.requestSongDownload(song, 'folder');
+  assert.ok(!alreadyQueued);
+  assert.deepEqual(drive.body('sisic-queue.json').jobs.map(item => item.jobId), [job.jobId]);
+});
+
 test('copies of a list from long ago are left alone, and the newest is used as the Mac worker does', async () => {
   const drive = fakeDrive(emptyFolder), device = drive.device();
   device.driveList = async () => [
@@ -858,7 +1018,7 @@ test('of two jobs made for one song at once, the one left out stays out when ano
     // Named apart: the two did not see the same earlier jobs of this song.
     await Promise.all(['one', 'two'].map((jobId, at) => devices[at].createJobFile({
       jobId, songKey: 'artist::track', artist: 'Artist', track: 'Track', status: 'queued', createdAt: `2026-01-02T00:00:00.00${jobId === first ? 1 : 2}Z`,
-    }, 'folder', { onePerSong: true })));
+    }, 'folder')));
     await drive.device().updateQueueIndexJob('folder', other, { status: 'cancelled' });
     assert.deepEqual(drive.body('sisic-queue.json').jobs.map(job => job.jobId).sort(), [first, 'other'].sort());
   }
